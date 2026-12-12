@@ -105,7 +105,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path python/Cargo.toml -- --check
-      - name: Clippy (workspace & Python extension: abi3-py39, non-abi3, abi3t)
+      - name: "Clippy (workspace & Python extension: abi3-py39, non-abi3, abi3t)"
         run: |
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           cargo clippy --locked --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
@@ -151,9 +151,23 @@ jobs:
           # The container's root does not own the checkout, and git refuses it unless trusted.
           before-script-linux: git config --global --add safe.directory "$GITHUB_WORKSPACE"
           args: --release --locked --out dist -m python/Cargo.toml
-      - name: Verify wheel layout (PEP 639 licenses only under *.dist-info/licenses/)
+      - name: Verify wheel tag and layout (PEP 639 licenses only under *.dist-info/licenses/)
         run: |
-          for whl in dist/*.whl; do
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "Error: expected exactly 1 wheel in dist/, found ${#wheels[@]}: ${wheels[*]}" >&2
+            exit 1
+          fi
+          for whl in "${wheels[@]}"; do
+            base="$(basename "$whl")"
+            case "$base" in
+              *-cp39-abi3-*.whl) ;;
+              *)
+                echo "Error: expected cp39-abi3 wheel, got $base" >&2
+                exit 1
+                ;;
+            esac
             whl_list="$(unzip -l "$whl")"
             if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
               echo "Error: top-level LICENSES/ or NOTICE found in $whl (must reside under *.dist-info/licenses/)" >&2
@@ -164,7 +178,7 @@ jobs:
             printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "wheel-${{ matrix.os }}", path: dist }
+        with: { name: "wheel-abi3-${{ matrix.os }}", path: dist }
 
   # Free-threaded CPython (3.13t / 3.14t) wheels built with `#[pymodule(gil_used = false)]`
   # and `--no-default-features --features pyo3/extension-module`.
@@ -185,8 +199,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: setup-python
         if: runner.os == 'macOS'
         with: { python-version: "${{ matrix.python }}" }
+      - name: Verify macOS interpreter is free-threaded (GIL disabled)
+        if: runner.os == 'macOS'
+        env:
+          PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          "$PYTHON_BIN" -c "import sys; assert not sys._is_gil_enabled(), 'expected free-threaded Python'"
+      # Pin the exact free-threaded interpreter on both Linux (`python3.13t`/`python3.14t` inside
+      # manylinux_2_28) and macOS (exact `setup-python` interpreter path for universal2 builds) so
+      # maturin never silently falls back to system `/usr/bin/python3`.
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: ${{ env.MATURIN }}
@@ -196,11 +220,34 @@ jobs:
           before-script-linux: git config --global --add safe.directory "$GITHUB_WORKSPACE"
           args: >-
             --release --locked --no-default-features --features pyo3/extension-module
-            ${{ runner.os == 'Linux' && format('-i {0}', matrix.python) || '' }}
+            ${{ runner.os == 'Linux' && format('-i python{0}', matrix.python) || format('-i "{0}"', steps.setup-python.outputs.python-path) }}
             --out dist -m python/Cargo.toml
-      - name: Verify free-threaded wheel layout (PEP 639 licenses only under *.dist-info/licenses/)
+      - name: Verify free-threaded wheel tag and layout (PEP 639 licenses only under *.dist-info/licenses/)
+        env:
+          PY_VER: ${{ matrix.python }}
         run: |
-          for whl in dist/*.whl; do
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "Error: expected exactly 1 wheel in dist/, found ${#wheels[@]}: ${wheels[*]}" >&2
+            exit 1
+          fi
+          py_nodot="${PY_VER/./}"
+          py_gil="${py_nodot%t}"
+          expected_tag="-cp${py_gil}-cp${py_nodot}-"
+          for whl in "${wheels[@]}"; do
+            base="$(basename "$whl")"
+            case "$base" in
+              *abi3*)
+                echo "Error: free-threaded build unexpectedly produced abi3 wheel: $base" >&2
+                exit 1
+                ;;
+              *"$expected_tag"*.whl) ;;
+              *)
+                echo "Error: expected free-threaded wheel matching *${expected_tag}*.whl, got $base" >&2
+                exit 1
+                ;;
+            esac
             whl_list="$(unzip -l "$whl")"
             if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
               echo "Error: top-level LICENSES/ or NOTICE found in $whl (must reside under *.dist-info/licenses/)" >&2
@@ -228,7 +275,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "${{ matrix.python }}" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: { pattern: "wheel-*", path: dist, merge-multiple: true }
+        with: { pattern: "wheel-abi3-*", path: dist, merge-multiple: true }
       - name: Install wheel offline with zero dependencies
         run: python -m pip install --no-index --no-deps --find-links dist hep-xsec
       - name: Run Python unittest suite

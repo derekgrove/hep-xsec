@@ -9,12 +9,14 @@ off-node `check_table` audits, and v0.2 CLI subcommands (`ledger`, `reweight`, `
 from __future__ import annotations
 
 import json
+import os
 import pickle
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 import hep_xsec as hx
 
@@ -374,6 +376,422 @@ generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
             )
             self.assertEqual(r_exp_rw.returncode, 0, r_exp_rw.stderr)
             self.assertIn("check: recomputed", r_exp_rw.stdout)
+
+
+CUSTOM_EXACT_PACK_TOML = """\
+schema  = "xsec-pack/0"
+id      = "custom-exact"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "CustomExact:2026"
+
+[[process]]
+id         = "sig"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "lo", label = "LO" }
+source     = "CustomExact:2026"
+origin     = { kind = "transcribed", locator = "Table 1", printed = "12.5 pb" }
+unit       = "pb"
+value      = 12.5
+unc        = { kind = "rel", total_rule = "quadrature", scale = { down = 0.04, up = 0.06, correlation = "custom_scale" } }
+"""
+
+SIGNED_POS_PACK_TOML = """\
+schema  = "xsec-pack/0"
+id      = "signed-pos-demo"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "SignedPos:2026"
+
+[[process]]
+id          = "interf_pos"
+sqrt_s_tev  = 13.6
+cc          = "self"
+order       = { qcd = "lo", label = "LO" }
+signed      = true
+source      = "SignedPos:2026"
+origin      = { kind = "transcribed", locator = "Table 2", printed = "+5.0 pb" }
+unit        = "pb"
+value       = 5.0
+unc         = { kind = "rel", total_rule = "quadrature", scale = { down = 0.10, up = 0.10, correlation = "interf_scale" } }
+"""
+
+
+class TestWave3AuditRegressions(unittest.TestCase):
+    def _run_cli(
+        self, *args: str, cwd: Optional[Path] = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = None
+        if cwd is not None and os.environ.get("PYTHONPATH"):
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.pathsep.join(
+                str(Path(p).resolve()) if p else p
+                for p in env["PYTHONPATH"].split(os.pathsep)
+            )
+        return subprocess.run(
+            [sys.executable, "-m", "hep_xsec", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(cwd) if cwd is not None else None,
+            env=env,
+        )
+
+    def test_unpickle_rejects_forged_payloads_across_all_types(self) -> None:
+        from hep_xsec import _hep_xsec as ext
+
+        # 1. Provenance: forged value / check_recomputed / check_exact.
+        res = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
+        _, (_, prov_json) = res.provenance.__reduce__()
+        prov_dict = json.loads(prov_json)
+
+        forged_val = dict(prov_dict)
+        forged_val["value"] = 1.0
+        forged_val["check_recomputed"] = 1.0
+        forged_val["check_exact"] = True
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("Provenance", json.dumps(forged_val))
+
+        forged_recomp = dict(prov_dict)
+        forged_recomp["check_recomputed"] = 1.0
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("Provenance", json.dumps(forged_recomp))
+
+        forged_exact = dict(prov_dict)
+        forged_exact["check_exact"] = False
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("Provenance", json.dumps(forged_exact))
+
+        # 2. LookupResult: negative unsigned pb, inconsistent fb/nb/mb, bad sqrt_s,
+        # bad unc_down_rel, negative interp_err_pb, and forged provenance.
+        _, (_, lr_json) = res.__reduce__()
+        lr_dict = json.loads(lr_json)
+
+        # Valid baseline round-trips cleanly (including backward-compat omitting is_signed).
+        lr_compat = dict(lr_dict)
+        lr_compat.pop("is_signed", None)
+        rt_compat = ext._unpickle("LookupResult", json.dumps(lr_compat))
+        self.assertEqual(rt_compat, res)
+        self.assertFalse(rt_compat.is_signed)
+
+        bad_pb = dict(lr_dict, pb=-999.0, fb=-999e3, nb=-999e-3, mb=-999e-9)
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle("LookupResult", json.dumps(bad_pb))
+
+        bad_fb = dict(lr_dict, fb=12345.0)
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("LookupResult", json.dumps(bad_fb))
+
+        bad_nb = dict(lr_dict, nb=12345.0)
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("LookupResult", json.dumps(bad_nb))
+
+        bad_mb = dict(lr_dict, mb=12345.0)
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("LookupResult", json.dumps(bad_mb))
+
+        bad_sqrts = dict(lr_dict, sqrt_s_tev=-1.0)
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle("LookupResult", json.dumps(bad_sqrts))
+
+        bad_unc_neg = dict(lr_dict, unc_down_rel=-0.5)
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle("LookupResult", json.dumps(bad_unc_neg))
+
+        bad_unc_mismatch = dict(lr_dict, unc_down_rel=0.99)
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("LookupResult", json.dumps(bad_unc_mismatch))
+
+        bad_interp_err = dict(lr_dict, interp_err_pb=-0.1)
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("LookupResult", json.dumps(bad_interp_err))
+
+        bad_prov_in_lr = dict(lr_dict, provenance=forged_val)
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("LookupResult", json.dumps(bad_prov_in_lr))
+
+        # Valid provenance for a different value cannot be paired with forged pb/fb/nb/mb.
+        other_res = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.09)
+        _, (_, other_prov_json) = other_res.provenance.__reduce__()
+        mismatched_prov_lr = dict(lr_dict, provenance=json.loads(other_prov_json))
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("LookupResult", json.dumps(mismatched_prov_lr))
+
+        # 3. ReweightEntry: status/must_reskim mismatch, negative or missing scale_factor.
+        cat1, _ = hx.lock(MANIFEST_V1)
+        cat2, _ = hx.lock(MANIFEST_V2_SAFE)
+        plan = hx.reweight(cat1, cat2)
+        _, (_, rwe_json) = plan["TT_2L"].__reduce__()
+        rwe_dict = json.loads(rwe_json)
+
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle(
+                "ReweightEntry",
+                json.dumps(
+                    dict(rwe_dict, status="safe", must_reskim=True, scale_factor=-5.0)
+                ),
+            )
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle(
+                "ReweightEntry",
+                json.dumps(
+                    dict(rwe_dict, status="must_reskim", must_reskim=False, scale_factor=None)
+                ),
+            )
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle(
+                "ReweightEntry",
+                json.dumps(
+                    dict(rwe_dict, status="safe", must_reskim=False, scale_factor=None)
+                ),
+            )
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle(
+                "ReweightEntry",
+                json.dumps(
+                    dict(rwe_dict, status="safe", must_reskim=False, scale_factor=-1.5)
+                ),
+            )
+
+        # 4. YieldShift: negative down_rel / up_rel rejected.
+        led, _ = hx.ledger(_ledger_toml(cat1.lock_sha256), cat1)
+        ys = led["TT_2L"].total_yield_shift
+        assert ys is not None
+        _, (_, ys_json) = ys.__reduce__()
+        ys_dict = json.loads(ys_json)
+
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("YieldShift", json.dumps(dict(ys_dict, down_rel=-0.5)))
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("YieldShift", json.dumps(dict(ys_dict, up_rel=-0.2)))
+
+        # 5. CorrelatedYieldShift: empty tag, negative abs/rel, inconsistent shift bounds.
+        cys = next(iter(led.correlated_yield_shifts.values()))
+        _, (_, cys_json) = cys.__reduce__()
+        cys_dict = json.loads(cys_json)
+
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("CorrelatedYieldShift", json.dumps(dict(cys_dict, tag="")))
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("CorrelatedYieldShift", json.dumps(dict(cys_dict, down_abs=-1.0)))
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("CorrelatedYieldShift", json.dumps(dict(cys_dict, up_abs=-1.0)))
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("CorrelatedYieldShift", json.dumps(dict(cys_dict, down_rel=-0.1)))
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle("CorrelatedYieldShift", json.dumps(dict(cys_dict, up_rel=-0.1)))
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle(
+                "CorrelatedYieldShift",
+                json.dumps(dict(cys_dict, down_abs=cys_dict["down_abs"] + 12345.0)),
+            )
+
+        # 6. LintDiagnostic: bogus level rejected.
+        with self.assertRaises(hx.InvalidValueError):
+            ext._unpickle(
+                "LintDiagnostic",
+                json.dumps(
+                    {
+                        "code": "XS010",
+                        "rule": "PROVENANCE_INCOMPLETE",
+                        "level": "BOGUS",
+                        "sample": None,
+                        "message": "forged",
+                    }
+                ),
+            )
+
+        # 7. ReweightPlan: inconsistent blocked_samples rejected.
+        _, (_, plan_json) = plan.__reduce__()
+        plan_dict = json.loads(plan_json)
+        forged_plan = dict(plan_dict, blocked_samples=["TT_2L"])
+        with self.assertRaises(hx.XsecError):
+            ext._unpickle("ReweightPlan", json.dumps(forged_plan))
+
+    def test_custom_pack_exact_node_lockfile_works_without_packs_arg(self) -> None:
+        custom_pack = hx.Pack.from_toml_str(CUSTOM_EXACT_PACK_TOML)
+        manifest_v1 = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Sig"
+dataset = "/Sig/NANOAODSIM"
+campaign = "Summer22EE"
+process = "custom-exact:sig"
+generator = { xsec_pb = 12.0, source = "genxsec", matching = "none" }
+"""
+        manifest_v2 = manifest_v1 + """
+[[override]]
+sample = "Sig"
+set = { xsec_pb = 15.0 }
+reason = "Calibration update"
+source = "Bench:2026"
+"""
+        cat1, _ = hx.lock(manifest_v1, packs=[custom_pack])
+        cat2, _ = hx.lock(manifest_v2, packs=[custom_pack])
+
+        # Reload purely from JSON with NO custom pack registry passed!
+        cat1_rt = hx.Catalog.from_lock_json(cat1.to_canonical_json())
+        cat2_rt = hx.Catalog.from_lock_json(cat2.to_canonical_json())
+
+        # export_json / export_csv work without registry.
+        exp_json = json.loads(cat1_rt.export_json())
+        self.assertEqual(exp_json["samples"][0]["name"], "Sig")
+        self.assertAlmostEqual(exp_json["samples"][0]["xsec_pb"], 12.5, places=10)
+        exp_csv = cat1_rt.export_csv()
+        self.assertIn("Sig,", exp_csv)
+
+        # build_ledger works without packs/registry.
+        led_toml = f"""\
+schema = "xsec-ledger/0"
+lock_sha256 = "{cat1_rt.lock_sha256}"
+lumi = 10.0
+lumi_unit = "inv_fb"
+[[sample]]
+name = "Sig"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"""
+        led, rep = hx.build_ledger(led_toml, cat1_rt, strict=True)
+        self.assertEqual(rep.denied_count, 0)
+        self.assertAlmostEqual(led["Sig"].pb, 12.5, places=10)
+
+        # reweight & plan.explain work without packs/registry.
+        rw = hx.reweight(cat1_rt, cat2_rt)
+        self.assertFalse(rw.any_must_reskim)
+        assert rw["Sig"].scale_factor is not None
+        self.assertAlmostEqual(rw["Sig"].scale_factor, 15.0 / 12.5, places=10)
+        prov = rw.explain("Sig", old_lock=cat1_rt, new_lock=cat2_rt)
+        self.assertTrue(prov.check_exact)
+        self.assertAlmostEqual(prov.check_recomputed, 15.0 / 12.5, places=10)
+
+        # CLI `hep-xsec ledger` also works on the custom-pack exact-node lockfile without `--pack`.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            l1_path = root / "custom.lock.json"
+            led_in = root / "ledger.toml"
+            led_out = root / "ledger.json"
+            l1_path.write_text(cat1_rt.to_canonical_json(), encoding="utf-8")
+            led_in.write_text(led_toml, encoding="utf-8")
+            r = self._run_cli(
+                "ledger", str(led_in), "--lock", str(l1_path), "--strict", "-o", str(led_out)
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(led_out.is_file())
+
+    def test_export_fig_path_and_arg_routing(self) -> None:
+        cat, _ = hx.lock(MANIFEST_V1)
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / "sample.lock.json"
+            lock_path.write_text(cat.to_canonical_json(), encoding="utf-8")
+
+            # Valid lockfile exports via Path and str work cleanly.
+            expected = json.loads(cat.export_fig())
+            self.assertEqual(json.loads(hx.export_fig(lock_path)), expected)
+            self.assertEqual(json.loads(hx.export_fig(str(lock_path))), expected)
+
+            # Passing curve-only args with PathLike or str lockfile path must raise InvalidValueError.
+            with self.assertRaises(hx.InvalidValueError):
+                hx.export_fig(lock_path, sqrt_s=13.6)
+            with self.assertRaises(hx.InvalidValueError):
+                hx.export_fig(lock_path, scan_axis="m_h")
+            with self.assertRaises(hx.InvalidValueError):
+                hx.export_fig(lock_path, m_h=125.09)
+            with self.assertRaises(hx.InvalidValueError):
+                hx.export_fig(str(lock_path), sqrt_s=13.6)
+            with self.assertRaises(hx.InvalidValueError):
+                hx.export_fig("nonexistent_lock.json", sqrt_s=13.6)
+
+            # Overlong non-path string must not leak OSError from Path.is_file().
+            with self.assertRaises(hx.UnknownProcessError):
+                hx.export_fig("unknown_proc_" + ("x" * 5000), sqrt_s=13.6)
+
+    def test_sum_processes_param_validation_and_positive_signed_preservation(self) -> None:
+        # Non-Mapping params in mapping or tuple terms must raise TypeError (never silently become {}).
+        with self.assertRaises(TypeError):
+            hx.sum_processes(
+                [{"process": "lhc-top:ttbar", "sqrt_s": 13.6, "params": "not_a_dict"}]
+            )
+        with self.assertRaises(TypeError):
+            hx.sum_processes(
+                [{"process": "lhc-top:ttbar", "sqrt_s": 13.6, "params": [125.09]}]
+            )
+        with self.assertRaises(TypeError):
+            hx.sum_processes([("lhc-top:ttbar", 13.6, "not_a_dict")])  # type: ignore[list-item]
+
+        # Positive-valued signed_interference LookupResult preserves is_signed across lookup,
+        # pickle, and sum_processes().
+        signed_pack = hx.Pack.from_toml_str(SIGNED_POS_PACK_TOML)
+        reg = hx.PackRegistry.empty()
+        reg.mount(signed_pack)
+        res = reg.lookup("signed-pos-demo:interf_pos", sqrt_s=13.6)
+        self.assertGreater(res.pb, 0.0)
+        self.assertTrue(res.is_signed)
+
+        for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+            rt = pickle.loads(pickle.dumps(res, protocol=proto))
+            self.assertEqual(rt, res)
+            self.assertEqual(hash(rt), hash(res))
+            self.assertTrue(rt.is_signed)
+
+        xs_sum, _, prov = hx.sum_processes([res, res])
+        self.assertAlmostEqual(xs_sum.pb, 10.0, places=12)
+        self.assertTrue(xs_sum.is_signed)
+        self.assertTrue(prov.check_exact)
+
+        # Standard positive lookup has is_signed=False.
+        tt = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
+        self.assertFalse(tt.is_signed)
+
+    def test_cli_minor_fixes_canonical_export_error_and_table_dash(self) -> None:
+        cat, _ = hx.lock(MANIFEST_V1)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            l1 = root / "v1.lock.json"
+            led_in = root / "ledger.toml"
+            led_out = root / "ledger.canon.json"
+            l1.write_text(cat.to_canonical_json(), encoding="utf-8")
+            led_in.write_text(_ledger_toml(cat.lock_sha256), encoding="utf-8")
+
+            # ledger --canonical bytes match across stdout, -o -, and -o <file>.
+            r_std = self._run_cli("ledger", str(led_in), "--lock", str(l1), "--canonical")
+            r_dash = self._run_cli(
+                "ledger", str(led_in), "--lock", str(l1), "--canonical", "-o", "-"
+            )
+            r_file = self._run_cli(
+                "ledger", str(led_in), "--lock", str(l1), "--canonical", "-o", str(led_out)
+            )
+            self.assertEqual(r_std.returncode, 0, r_std.stderr)
+            self.assertEqual(r_dash.returncode, 0, r_dash.stderr)
+            self.assertEqual(r_file.returncode, 0, r_file.stderr)
+            self.assertEqual(r_std.stdout, r_dash.stdout)
+            self.assertEqual(r_std.stdout, led_out.read_text(encoding="utf-8"))
+
+            # export --format fig --sqrt-s without --process gives clarified error.
+            r_fig_err = self._run_cli(
+                "export", str(l1), "--format", "fig", "--sqrt-s", "13.6"
+            )
+            self.assertEqual(r_fig_err.returncode, 1)
+            self.assertIn("--format fig --process <id>", r_fig_err.stderr)
+
+            # table -o - writes to stdout and does NOT create a literal '-' file.
+            r_tbl_plain = self._run_cli(
+                "table", str(l1), "--format", "markdown", cwd=root
+            )
+            r_tbl = self._run_cli(
+                "table", str(l1), "--format", "markdown", "-o", "-", cwd=root
+            )
+            self.assertEqual(r_tbl_plain.returncode, 0, r_tbl_plain.stderr)
+            self.assertEqual(r_tbl.returncode, 0, r_tbl.stderr)
+            self.assertEqual(r_tbl.stdout, r_tbl_plain.stdout)
+            self.assertIn("TT\\_2L", r_tbl.stdout)
+            self.assertFalse((root / "-").exists())
 
 
 if __name__ == "__main__":

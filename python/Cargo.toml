@@ -24,7 +24,6 @@ crate-type = ["cdylib"]
 default = ["abi3-py39"]
 abi3-py39 = ["pyo3/abi3-py39"]
 abi3t = ["pyo3/abi3t-py315"]
-free-threaded = []
 
 [dependencies]
 hep-xsec = { path = "../crates/hep-xsec", default-features = false, features = ["bundled-packs", "cli"] }

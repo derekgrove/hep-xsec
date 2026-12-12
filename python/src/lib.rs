@@ -339,7 +339,10 @@ impl FnvHasher {
             serde_json::Value::Object(map) => {
                 self.write_u8(8);
                 self.write_u64(map.len() as u64);
-                for (k, v) in map {
+                let mut entries: Vec<(&str, &serde_json::Value)> =
+                    map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+                for (k, v) in entries {
                     self.write_str(k);
                     self.write_json(v);
                 }
@@ -1001,24 +1004,34 @@ fn collect_derivation_vars(deriv: &Derivation, rows: &mut Vec<PyVarRow>) {
     }
 }
 
-fn resolve_optional_lock_registry<'a>(
-    lock: &LockFile,
+fn resolve_optional_locks_registry<'a>(
+    locks: &[&LockFile],
     registry: Option<&'a PyPackRegistry>,
 ) -> PyResult<Option<&'a PackRegistry>> {
     if let Some(r) = registry {
         return Ok(Some(&r.inner));
     }
     let bundled = cached_bundled_registry()?;
-    let all_bundled = lock.payload.packs.keys().all(|pack_ed| {
-        pack_ed
-            .split_once('@')
-            .is_some_and(|(id, ed)| bundled.get_pack(id, ed).is_some())
-    });
+    let all_bundled = locks
+        .iter()
+        .flat_map(|lock| lock.payload.packs.keys())
+        .all(|pack_ed| {
+            pack_ed
+                .split_once('@')
+                .is_some_and(|(id, ed)| bundled.get_pack(id, ed).is_some())
+        });
     if all_bundled {
         Ok(Some(bundled))
     } else {
         Ok(None)
     }
+}
+
+fn resolve_optional_lock_registry<'a>(
+    lock: &LockFile,
+    registry: Option<&'a PyPackRegistry>,
+) -> PyResult<Option<&'a PackRegistry>> {
+    resolve_optional_locks_registry(&[lock], registry)
 }
 
 fn explain_locked_sample(
@@ -1069,6 +1082,7 @@ fn lookup_outcome_to_py(out: LookupOutcome<'_>) -> PyResult<PyLookupResult> {
         fb: out.eval.xsec.fb(),
         nb: out.eval.xsec.nb(),
         mb: out.eval.xsec.mb(),
+        is_signed: out.eval.xsec.is_signed(),
         unc: PyTheoryUnc {
             inner: out.eval.unc,
         },
@@ -1509,6 +1523,8 @@ struct PyLookupResult {
     #[pyo3(get)]
     mb: f64,
     #[pyo3(get)]
+    is_signed: bool,
+    #[pyo3(get)]
     unc: PyTheoryUnc,
     #[pyo3(get)]
     unc_down_rel: f64,
@@ -1562,6 +1578,7 @@ impl PyLookupResult {
         h.write_f64(self.fb);
         h.write_f64(self.nb);
         h.write_f64(self.mb);
+        h.write_bool(self.is_signed);
         h.write_json(&serde_json::to_value(&self.unc.inner).unwrap_or(serde_json::Value::Null));
         h.write_f64(self.unc_down_rel);
         h.write_f64(self.unc_up_rel);
@@ -1588,6 +1605,7 @@ impl PyLookupResult {
             "fb": self.fb,
             "nb": self.nb,
             "mb": self.mb,
+            "is_signed": self.is_signed,
             "unc": self.unc.inner,
             "unc_down_rel": self.unc_down_rel,
             "unc_up_rel": self.unc_up_rel,
@@ -2310,20 +2328,18 @@ impl PyCatalog {
 
     #[pyo3(signature = (registry = None))]
     fn export_json(&self, registry: Option<&PyPackRegistry>) -> PyResult<String> {
-        let reg = match registry {
-            Some(r) => &r.inner,
-            None => cached_bundled_registry()?,
-        };
-        export::export_json_resolved(&self.lock, reg).map_err(map_err)
+        match resolve_optional_lock_registry(&self.lock, registry)? {
+            Some(reg) => export::export_json_resolved(&self.lock, reg).map_err(map_err),
+            None => export::export_json(&self.lock).map_err(map_err),
+        }
     }
 
     #[pyo3(signature = (registry = None))]
     fn export_csv(&self, registry: Option<&PyPackRegistry>) -> PyResult<String> {
-        let reg = match registry {
-            Some(r) => &r.inner,
-            None => cached_bundled_registry()?,
-        };
-        export::export_csv_resolved(&self.lock, reg).map_err(map_err)
+        match resolve_optional_lock_registry(&self.lock, registry)? {
+            Some(reg) => export::export_csv_resolved(&self.lock, reg).map_err(map_err),
+            None => export::export_csv(&self.lock).map_err(map_err),
+        }
     }
 
     #[pyo3(signature = (registry = None))]
@@ -3231,10 +3247,14 @@ impl PyReweightPlan {
         new_lock: Option<&PyCatalog>,
         registry: Option<&PyPackRegistry>,
     ) -> PyResult<PyProvenance> {
-        let reg = match registry {
-            Some(r) => Some(&r.inner),
-            None => Some(cached_bundled_registry()?),
-        };
+        let mut locks: Vec<&LockFile> = Vec::with_capacity(2);
+        if let Some(c) = old_lock {
+            locks.push(&c.lock);
+        }
+        if let Some(c) = new_lock {
+            locks.push(&c.lock);
+        }
+        let reg = resolve_optional_locks_registry(&locks, registry)?;
         let report = self
             .plan
             .explain_sample(
@@ -3290,6 +3310,149 @@ fn json_bool_field(obj: &serde_json::Value, key: &str) -> PyResult<bool> {
         .ok_or_else(|| invalid_value_err(format!("malformed pickle payload: missing '{key}'")))
 }
 
+fn approx_eq_rel(actual: f64, expected: f64, rel_tol: f64) -> bool {
+    actual.is_finite()
+        && expected.is_finite()
+        && (actual - expected).abs() <= rel_tol * actual.abs().max(expected.abs()).max(1e-30)
+}
+
+fn validate_explain_report(inner: &ExplainReport) -> PyResult<()> {
+    if let Some(e) = inner.sqrt_s_tev {
+        SqrtSGeV::from_tev(e).map_err(map_err)?;
+    }
+    if !inner.value.is_finite() || !inner.check_recomputed.is_finite() {
+        return Err(invalid_value_err(
+            "malformed Provenance pickle: value and check_recomputed must be finite",
+        ));
+    }
+    let deriv_val = inner.derivation.value();
+    if !deriv_val.is_finite()
+        || (inner.value - deriv_val).abs() > 1e-12 * inner.value.abs().max(1.0)
+        || !approx_eq_rel(inner.value, deriv_val, 1e-12)
+    {
+        return Err(invalid_value_err(format!(
+            "malformed Provenance pickle: value ({}) disagrees with derivation.value() ({deriv_val})",
+            inner.value
+        )));
+    }
+    if let Some(u) = &inner.unc {
+        AsymRel::new(u.total_down_rel, u.total_up_rel).map_err(map_err)?;
+        for (dn, up, _) in u.components.values() {
+            AsymRel::new(*dn, *up).map_err(map_err)?;
+        }
+    }
+    let _ = inner.derivation.recompute_value().map_err(map_err)?;
+    let rebuilt = ExplainReport::from_derivation(
+        inner.title.clone(),
+        inner.sqrt_s_tev,
+        inner.derivation.clone(),
+        inner.unc.clone(),
+        inner.sources.clone(),
+        inner.lock_sha256.clone(),
+        inner.locked_packs.clone(),
+    )
+    .map_err(map_err)?;
+    if rebuilt.unit != inner.unit {
+        return Err(invalid_value_err(
+            "malformed Provenance pickle: unit disagrees with derivation",
+        ));
+    }
+    if !approx_eq_rel(inner.check_recomputed, rebuilt.check_recomputed, 1e-12) {
+        return Err(invalid_value_err(format!(
+            "malformed Provenance pickle: check_recomputed ({}) disagrees with recomputed derivation ({})",
+            inner.check_recomputed, rebuilt.check_recomputed
+        )));
+    }
+    if rebuilt.check_exact != inner.check_exact {
+        return Err(invalid_value_err(format!(
+            "malformed Provenance pickle: check_exact ({}) disagrees with derivation verification ({})",
+            inner.check_exact, rebuilt.check_exact
+        )));
+    }
+    Ok(())
+}
+
+fn validate_yield_shift(inner: &YieldShift) -> PyResult<()> {
+    if !inner.down_yield.is_finite()
+        || !inner.up_yield.is_finite()
+        || !inner.down_rel.is_finite()
+        || !inner.up_rel.is_finite()
+    {
+        return Err(invalid_value_err(
+            "malformed YieldShift pickle: all float fields must be finite",
+        ));
+    }
+    if inner.down_rel < 0.0 || inner.up_rel < 0.0 {
+        return Err(invalid_value_err(format!(
+            "malformed YieldShift pickle: down_rel ({}) and up_rel ({}) must be >= 0",
+            inner.down_rel, inner.up_rel
+        )));
+    }
+    Ok(())
+}
+
+fn validate_correlated_yield_shift(inner: &CorrelatedYieldShift) -> PyResult<()> {
+    if inner.tag.trim().is_empty() {
+        return Err(invalid_value_err(
+            "malformed CorrelatedYieldShift pickle: tag must be non-empty",
+        ));
+    }
+    if !inner.nominal_yield.is_finite()
+        || !inner.down_yield.is_finite()
+        || !inner.up_yield.is_finite()
+        || !inner.down_abs.is_finite()
+        || !inner.up_abs.is_finite()
+        || !inner.down_rel.is_finite()
+        || !inner.up_rel.is_finite()
+    {
+        return Err(invalid_value_err(
+            "malformed CorrelatedYieldShift pickle: all float fields must be finite",
+        ));
+    }
+    if inner.down_abs < 0.0 || inner.up_abs < 0.0 || inner.down_rel < 0.0 || inner.up_rel < 0.0 {
+        return Err(invalid_value_err(
+            "malformed CorrelatedYieldShift pickle: down_abs, up_abs, down_rel, and up_rel must be >= 0",
+        ));
+    }
+    let dn_scale = inner
+        .nominal_yield
+        .abs()
+        .max(inner.down_yield.abs())
+        .max(inner.down_abs)
+        .max(1e-30);
+    if ((inner.down_yield - inner.nominal_yield).abs() - inner.down_abs).abs() > 1e-9 * dn_scale {
+        return Err(invalid_value_err(
+            "malformed CorrelatedYieldShift pickle: down_abs disagrees with |down_yield - nominal_yield|",
+        ));
+    }
+    let up_scale = inner
+        .nominal_yield
+        .abs()
+        .max(inner.up_yield.abs())
+        .max(inner.up_abs)
+        .max(1e-30);
+    if ((inner.up_yield - inner.nominal_yield).abs() - inner.up_abs).abs() > 1e-9 * up_scale {
+        return Err(invalid_value_err(
+            "malformed CorrelatedYieldShift pickle: up_abs disagrees with |up_yield - nominal_yield|",
+        ));
+    }
+    let denom = inner.nominal_yield.abs();
+    if denom > 0.0 {
+        if !approx_eq_rel(inner.down_rel, inner.down_abs / denom, 1e-9)
+            || !approx_eq_rel(inner.up_rel, inner.up_abs / denom, 1e-9)
+        {
+            return Err(invalid_value_err(
+                "malformed CorrelatedYieldShift pickle: down_rel/up_rel disagree with down_abs/up_abs / |nominal_yield|",
+            ));
+        }
+    } else if inner.down_rel != 0.0 || inner.up_rel != 0.0 {
+        return Err(invalid_value_err(
+            "malformed CorrelatedYieldShift pickle: down_rel/up_rel must be 0 when nominal_yield == 0",
+        ));
+    }
+    Ok(())
+}
+
 #[pyfunction]
 fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny>> {
     match tag {
@@ -3307,22 +3470,89 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
         "Provenance" => {
             let inner: ExplainReport =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            validate_explain_report(&inner)?;
             Ok(Py::new(py, PyProvenance { inner })?.into_any())
         }
         "LookupResult" => {
             let v: serde_json::Value =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            let process = json_str_field(&v, "process")?.to_string();
+            let edition = json_str_field(&v, "edition")?.to_string();
+            if process.trim().is_empty() || edition.trim().is_empty() {
+                return Err(invalid_value_err(
+                    "malformed LookupResult pickle: process and edition must be non-empty",
+                ));
+            }
+            let sqrt_s_tev = json_f64_field(&v, "sqrt_s_tev")?;
+            SqrtSGeV::from_tev(sqrt_s_tev).map_err(map_err)?;
+            let is_signed = match v.get("is_signed") {
+                None => false,
+                Some(val) => val.as_bool().ok_or_else(|| {
+                    invalid_value_err("malformed LookupResult pickle: 'is_signed' must be a bool")
+                })?,
+            };
+            let pb = json_f64_field(&v, "pb")?;
+            let fb = json_f64_field(&v, "fb")?;
+            let nb = json_f64_field(&v, "nb")?;
+            let mb = json_f64_field(&v, "mb")?;
+            let xsec = if is_signed {
+                CrossSection::from_unit_signed(pb, XsecUnit::Pb).map_err(map_err)?
+            } else {
+                CrossSection::from_pb(pb).map_err(map_err)?
+            };
+            if !approx_eq_rel(fb, xsec.fb(), 1e-12)
+                || !approx_eq_rel(nb, xsec.nb(), 1e-12)
+                || !approx_eq_rel(mb, xsec.mb(), 1e-12)
+            {
+                return Err(invalid_value_err(
+                    "malformed LookupResult pickle: fb/nb/mb values disagree with pb",
+                ));
+            }
             let unc_val = v
                 .get("unc")
                 .ok_or_else(|| invalid_value_err("malformed LookupResult pickle: missing 'unc'"))?;
             let unc: TheoryUnc = serde_json::from_value(unc_val.clone())
                 .map_err(|e| invalid_value_err(e.to_string()))?;
             unc.validate().map_err(map_err)?;
+            let unc_down_rel = json_f64_field(&v, "unc_down_rel")?;
+            let unc_up_rel = json_f64_field(&v, "unc_up_rel")?;
+            let unc_tot = unc.total().map_err(map_err)?;
+            let rel = AsymRel::new(unc_down_rel, unc_up_rel).map_err(map_err)?;
+            if !approx_eq_rel(rel.down, unc_tot.down, 1e-12)
+                || !approx_eq_rel(rel.up, unc_tot.up, 1e-12)
+            {
+                return Err(invalid_value_err(
+                    "malformed LookupResult pickle: unc_down_rel/unc_up_rel disagree with unc.total()",
+                ));
+            }
+            let interp_err_pb = match v.get("interp_err_pb") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(val) => {
+                    let err = val.as_f64().ok_or_else(|| {
+                        invalid_value_err(
+                            "malformed LookupResult pickle: 'interp_err_pb' must be a number or null",
+                        )
+                    })?;
+                    if !err.is_finite() || err < 0.0 {
+                        return Err(invalid_value_err(format!(
+                            "malformed LookupResult pickle: interp_err_pb ({err}) must be finite and >= 0"
+                        )));
+                    }
+                    Some(err)
+                }
+            };
             let prov_val = v.get("provenance").ok_or_else(|| {
                 invalid_value_err("malformed LookupResult pickle: missing 'provenance'")
             })?;
             let provenance: ExplainReport = serde_json::from_value(prov_val.clone())
                 .map_err(|e| invalid_value_err(e.to_string()))?;
+            validate_explain_report(&provenance)?;
+            if !approx_eq_rel(provenance.value, pb, 1e-12) {
+                return Err(invalid_value_err(format!(
+                    "malformed LookupResult pickle: provenance.value ({}) disagrees with pb ({pb})",
+                    provenance.value
+                )));
+            }
             let refs: Vec<String> = v
                 .get("refs")
                 .and_then(serde_json::Value::as_array)
@@ -3335,19 +3565,20 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
                 })
                 .collect::<PyResult<_>>()?;
             let res = PyLookupResult {
-                process: json_str_field(&v, "process")?.to_string(),
-                edition: json_str_field(&v, "edition")?.to_string(),
-                sqrt_s_tev: json_f64_field(&v, "sqrt_s_tev")?,
-                pb: json_f64_field(&v, "pb")?,
-                fb: json_f64_field(&v, "fb")?,
-                nb: json_f64_field(&v, "nb")?,
-                mb: json_f64_field(&v, "mb")?,
+                process,
+                edition,
+                sqrt_s_tev,
+                pb,
+                fb,
+                nb,
+                mb,
+                is_signed,
                 unc: PyTheoryUnc { inner: unc },
-                unc_down_rel: json_f64_field(&v, "unc_down_rel")?,
-                unc_up_rel: json_f64_field(&v, "unc_up_rel")?,
+                unc_down_rel,
+                unc_up_rel,
                 order_label: json_str_field(&v, "order_label")?.to_string(),
                 exact_node: json_bool_field(&v, "exact_node")?,
-                interp_err_pb: v.get("interp_err_pb").and_then(serde_json::Value::as_f64),
+                interp_err_pb,
                 source: json_str_field(&v, "source")?.to_string(),
                 refs,
                 provenance: PyProvenance { inner: provenance },
@@ -3357,32 +3588,86 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
         "LintDiagnostic" => {
             let v: serde_json::Value =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            let code = json_str_field(&v, "code")?.to_string();
+            let rule = json_str_field(&v, "rule")?.to_string();
+            let level = json_str_field(&v, "level")?.to_string();
+            let message = json_str_field(&v, "message")?.to_string();
+            if code.trim().is_empty() || rule.trim().is_empty() {
+                return Err(invalid_value_err(
+                    "malformed LintDiagnostic pickle: code and rule must be non-empty",
+                ));
+            }
+            if !matches!(level.as_str(), "allow" | "info" | "warn" | "deny") {
+                return Err(invalid_value_err(format!(
+                    "malformed LintDiagnostic pickle: invalid level '{level}' (expected allow, info, warn, or deny)"
+                )));
+            }
+            let sample = match v.get("sample") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(val) => Some(
+                    val.as_str()
+                        .ok_or_else(|| {
+                            invalid_value_err(
+                                "malformed LintDiagnostic pickle: 'sample' must be a string or null",
+                            )
+                        })?
+                        .to_string(),
+                ),
+            };
             let diag = PyLintDiagnostic {
-                code: json_str_field(&v, "code")?.to_string(),
-                rule: json_str_field(&v, "rule")?.to_string(),
-                level: json_str_field(&v, "level")?.to_string(),
-                sample: v
-                    .get("sample")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string),
-                message: json_str_field(&v, "message")?.to_string(),
+                code,
+                rule,
+                level,
+                sample,
+                message,
             };
             Ok(Py::new(py, diag)?.into_any())
         }
         "SuppressedLint" => {
             let v: serde_json::Value =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            let code = json_str_field(&v, "code")?.to_string();
+            let rule = json_str_field(&v, "rule")?.to_string();
+            let sample = json_str_field(&v, "sample")?.to_string();
+            let reason = json_str_field(&v, "reason")?.to_string();
+            if code.trim().is_empty()
+                || rule.trim().is_empty()
+                || sample.trim().is_empty()
+                || reason.trim().is_empty()
+            {
+                return Err(invalid_value_err(
+                    "malformed SuppressedLint pickle: code, rule, sample, and reason must be non-empty",
+                ));
+            }
             let sup = PySuppressedLint {
-                code: json_str_field(&v, "code")?.to_string(),
-                rule: json_str_field(&v, "rule")?.to_string(),
-                sample: json_str_field(&v, "sample")?.to_string(),
-                reason: json_str_field(&v, "reason")?.to_string(),
+                code,
+                rule,
+                sample,
+                reason,
             };
             Ok(Py::new(py, sup)?.into_any())
         }
         "LintReport" => {
             let inner: LintReport =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            for d in &inner.diagnostics {
+                if d.code.trim().is_empty() || d.rule.trim().is_empty() {
+                    return Err(invalid_value_err(
+                        "malformed LintReport pickle: diagnostic code and rule must be non-empty",
+                    ));
+                }
+            }
+            for s in &inner.suppressed {
+                if s.code.trim().is_empty()
+                    || s.rule.trim().is_empty()
+                    || s.sample.trim().is_empty()
+                    || s.reason.trim().is_empty()
+                {
+                    return Err(invalid_value_err(
+                        "malformed LintReport pickle: suppressed entry fields must be non-empty",
+                    ));
+                }
+            }
             Ok(Py::new(py, PyLintReport { inner })?.into_any())
         }
         "Catalog" => {
@@ -3419,11 +3704,13 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
         "YieldShift" => {
             let inner: YieldShift =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            validate_yield_shift(&inner)?;
             Ok(Py::new(py, PyYieldShift { inner })?.into_any())
         }
         "CorrelatedYieldShift" => {
             let inner: CorrelatedYieldShift =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            validate_correlated_yield_shift(&inner)?;
             Ok(Py::new(py, PyCorrelatedYieldShift { inner })?.into_any())
         }
         "NormLedger" => {
@@ -3460,10 +3747,28 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
         "ReweightEntry" => {
             let inner: ReweightEntry =
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
+            if inner.name.trim().is_empty() {
+                return Err(invalid_value_err(
+                    "malformed ReweightEntry pickle: name must be non-empty",
+                ));
+            }
+            inner.validate().map_err(map_err)?;
             Ok(Py::new(py, PyReweightEntry { inner })?.into_any())
         }
         "ReweightPlan" => {
             let plan = ReweightPlan::from_json_str(payload_json).map_err(map_err)?;
+            let mut expected_blocked: Vec<String> = Vec::new();
+            for (key, entry) in &plan.entries {
+                entry.validate().map_err(map_err)?;
+                if entry.must_reskim {
+                    expected_blocked.push(key.clone());
+                }
+            }
+            if plan.blocked_samples != expected_blocked {
+                return Err(invalid_value_err(
+                    "malformed ReweightPlan pickle: blocked_samples disagrees with must_reskim entries",
+                ));
+            }
             Ok(Py::new(
                 py,
                 PyReweightPlan {
@@ -3608,13 +3913,10 @@ fn build_ledger_manifest(
     } else {
         LedgerManifest::from_toml_str(manifest_str).map_err(map_err)?
     };
-    let reg = match registry {
-        Some(r) => &r.inner,
-        None => cached_bundled_registry()?,
-    };
+    let reg = resolve_optional_lock_registry(&lock.lock, registry)?;
     let mut opts = LedgerOptions::default();
     opts.strict = strict;
-    let built = build_ledger(&manifest, &lock.lock, Some(reg), opts).map_err(map_err)?;
+    let built = build_ledger(&manifest, &lock.lock, reg, opts).map_err(map_err)?;
     Ok((
         PyNormLedger {
             ledger: Arc::new(built.ledger),
@@ -3632,10 +3934,7 @@ fn plan_reweight_locks(
     new_lock: &PyCatalog,
     registry: Option<&PyPackRegistry>,
 ) -> PyResult<PyReweightPlan> {
-    let reg = match registry {
-        Some(r) => Some(&r.inner),
-        None => Some(cached_bundled_registry()?),
-    };
+    let reg = resolve_optional_locks_registry(&[&old_lock.lock, &new_lock.lock], registry)?;
     let plan = plan_reweight(&old_lock.lock, &new_lock.lock, reg).map_err(map_err)?;
     Ok(PyReweightPlan {
         plan: Arc::new(plan),
@@ -3711,10 +4010,10 @@ fn sum_lookup_results(
 
     let mut xsecs: Vec<CrossSection> = Vec::with_capacity(items.len());
     for item in &items {
-        let xs = if item.pb > 0.0 {
-            CrossSection::from_pb(item.pb).map_err(map_err)?
-        } else {
+        let xs = if item.is_signed {
             CrossSection::from_unit_signed(item.pb, XsecUnit::Pb).map_err(map_err)?
+        } else {
+            CrossSection::from_pb(item.pb).map_err(map_err)?
         };
         xsecs.push(xs);
     }
