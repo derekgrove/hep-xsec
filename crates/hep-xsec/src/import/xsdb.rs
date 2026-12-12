@@ -52,13 +52,17 @@ pub struct XsdbSanitizeReport {
 }
 
 /// Suffix-guarded campaign matcher preventing prefix collisions such as:
-/// - `Summer22` matching `Summer22EE`,
-/// - `Summer23` matching `Summer23BPix`,
-/// - `UL16` matching `UL16APV`.
+/// - `Summer22` matching `Summer22EE` or `Summer22_EE`,
+/// - `Summer23` matching `Summer23BPix` or `Summer23-BPix`,
+/// - `UL16` matching `UL16APV`, `UL16_APV`, `UL16_preVFP`, or `UL16_postVFP`.
 ///
 /// Matches `campaign` inside `haystack` (ASCII case-insensitively) only when immediately followed
-/// by a non-alphanumeric boundary or the end of `haystack`.
+/// by a non-alphanumeric boundary (or end of string) AND NOT followed by a separator-delimited
+/// CMS sub-era extension (`_ee`, `-ee`, `_bpix`, `-bpix`, `_apv`, `-apv`, `_prevfp`, `-prevfp`,
+/// `_postvfp`, `-postvfp`) absent from `campaign`.
 pub fn campaign_matches(haystack: &str, campaign: &str) -> bool {
+    const SUB_ERA_TOKENS: &[&str] = &["ee", "bpix", "apv", "prevfp", "postvfp"];
+
     let needle = campaign.trim();
     if needle.is_empty() || haystack.is_empty() {
         return false;
@@ -70,11 +74,22 @@ pub fn campaign_matches(haystack: &str, campaign: &str) -> bool {
     while let Some(rel_idx) = hay_lc[offset..].find(&needle_lc) {
         let start = offset + rel_idx;
         let end = start + needle_lc.len();
-        let next_is_alnum = hay_lc[end..]
-            .chars()
-            .next()
-            .is_some_and(char::is_alphanumeric);
-        if !next_is_alnum {
+        let tail = &hay_lc[end..];
+        let next_is_alnum = tail.chars().next().is_some_and(char::is_alphanumeric);
+        let followed_by_sub_era = tail
+            .strip_prefix('_')
+            .or_else(|| tail.strip_prefix('-'))
+            .is_some_and(|rest| {
+                SUB_ERA_TOKENS.iter().any(|&tok| {
+                    rest.starts_with(tok)
+                        && rest[tok.len()..]
+                            .chars()
+                            .next()
+                            .is_none_or(|c| !c.is_alphanumeric())
+                        && !needle_lc.ends_with(tok)
+                })
+            });
+        if !next_is_alnum && !followed_by_sub_era {
             return true;
         }
         // Advance by one UTF-8 char to continue searching for later occurrences.
@@ -251,14 +266,9 @@ pub fn parse_xsdb_json(input: &str) -> Result<XsdbSanitizeReport> {
             }
         };
 
-        // Parse optional energy (accepts TeV e.g. 13.6 or GeV e.g. 13600 -> normalized to TeV).
-        let energy_tev = first_field(obj, &["energy", "sqrt_s_tev", "energy_tev"]).and_then(|v| {
-            match parse_opt_f64_value(v) {
-                OptFloat::Valid(e) if (1.0..=200.0).contains(&e) => Some(e),
-                OptFloat::Valid(e) if (1000.0..=200_000.0).contains(&e) => Some(e / 1000.0),
-                _ => None,
-            }
-        });
+        // Parse optional energy (accepts numeric or unit-suffixed strings like "13.6 TeV" / "13600 GeV").
+        let energy_tev = first_field(obj, &["energy", "sqrt_s_tev", "energy_tev"])
+            .and_then(parse_energy_tev_value);
 
         let dataset = first_non_empty_str(obj, &["dataset", "DAS"]);
         let campaign = first_non_empty_str(obj, &["campaign", "era"]);
@@ -505,18 +515,67 @@ impl XsdbSanitizeReport {
 }
 
 fn record_matches_campaign(rec: &XsdbRecord, camp: &str) -> bool {
-    rec.campaign
+    if let Some(rec_camp) = rec.campaign.as_deref() {
+        return campaign_matches(rec_camp, camp);
+    }
+    rec.dataset
         .as_deref()
-        .is_some_and(|c| campaign_matches(c, camp))
-        || rec
-            .dataset
-            .as_deref()
-            .is_some_and(|d| campaign_matches(d, camp))
+        .is_some_and(|d| campaign_matches(d, camp))
         || rec
             .mcm_prepid
             .as_deref()
             .is_some_and(|m| campaign_matches(m, camp))
         || campaign_matches(&rec.process_name, camp)
+}
+
+fn parse_energy_tev_value(val: &serde_json::Value) -> Option<f64> {
+    match val {
+        serde_json::Value::Number(n) => {
+            let e = n.as_f64()?;
+            if !e.is_finite() {
+                None
+            } else if (1.0..=200.0).contains(&e) {
+                Some(e)
+            } else if (1000.0..=200_000.0).contains(&e) {
+                Some(e / 1000.0)
+            } else {
+                None
+            }
+        }
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if is_sentinel_missing(trimmed) {
+                return None;
+            }
+            if trimmed.len() > 3 {
+                let split = trimmed.len() - 3;
+                if trimmed.is_char_boundary(split) {
+                    let suffix = &trimmed[split..];
+                    let head = trimmed[..split].trim();
+                    if suffix.eq_ignore_ascii_case("tev") {
+                        let e = head.parse::<f64>().ok()?;
+                        return (e.is_finite() && (1.0..=200.0).contains(&e)).then_some(e);
+                    }
+                    if suffix.eq_ignore_ascii_case("gev") {
+                        let e = head.parse::<f64>().ok()?;
+                        return (e.is_finite() && (1000.0..=200_000.0).contains(&e))
+                            .then_some(e / 1000.0);
+                    }
+                }
+            }
+            let e = trimmed.parse::<f64>().ok()?;
+            if !e.is_finite() {
+                None
+            } else if (1.0..=200.0).contains(&e) {
+                Some(e)
+            } else if (1000.0..=200_000.0).contains(&e) {
+                Some(e / 1000.0)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 fn first_field<'a>(
@@ -704,8 +763,57 @@ mod tests {
         assert!(!campaign_matches("RunIISummer20UL16APV", "UL16"));
         assert!(campaign_matches("RunIISummer20UL16APV", "UL16APV"));
 
+        // Separator-delimited CMS sub-era extensions MUST NOT match base campaigns.
+        assert!(!campaign_matches("Summer22_EE", "Summer22"));
+        assert!(!campaign_matches("Summer22-EE", "Summer22"));
+        assert!(!campaign_matches("Run3Summer22_EE_NanoAODv12", "Summer22"));
+        assert!(campaign_matches(
+            "Run3Summer22_EE_NanoAODv12",
+            "Summer22_EE"
+        ));
+        assert!(!campaign_matches("Summer23_BPix", "Summer23"));
+        assert!(!campaign_matches("Summer23-BPix", "Summer23"));
+        assert!(!campaign_matches("UL16_APV", "UL16"));
+        assert!(!campaign_matches("UL16-APV", "UL16"));
+        assert!(!campaign_matches("UL16_preVFP", "UL16"));
+        assert!(!campaign_matches("UL16-postVFP", "UL16"));
+
         assert!(!campaign_matches("Summer22", ""));
         assert!(!campaign_matches("", "Summer22"));
+    }
+
+    #[test]
+    fn explicit_campaign_does_not_fall_back_to_process_name_or_dataset() {
+        let json = r#"[
+            {
+                "process_name": "TT_Summer22_TuneCP5",
+                "campaign": "Run3Summer22EE",
+                "dataset": "SYNTH_TT_Summer22_NANO",
+                "cross_section": "97.50",
+                "energy": "13.6 TeV"
+            },
+            {
+                "process_name": "DY_13p6TeV",
+                "campaign": "Run3Summer22",
+                "cross_section": "6225.4",
+                "energy": "13600 GeV"
+            }
+        ]"#;
+        let rep = parse_xsdb_json(json).unwrap();
+        assert_eq!(rep.records.len(), 2);
+        // Unit-suffixed energies parsed cleanly to TeV!
+        assert!((rep.records[0].energy_tev.unwrap() - 13.6).abs() < 1e-12);
+        assert!((rep.records[1].energy_tev.unwrap() - 13.6).abs() < 1e-12);
+
+        // Record with explicit campaign="Run3Summer22EE" MUST NOT match "Summer22" even though
+        // process_name and dataset contain "Summer22"!
+        assert!(rep
+            .resolve_unique("TT_Summer22_TuneCP5", Some("Summer22"))
+            .is_err());
+        let matched = rep
+            .resolve_unique("TT_Summer22_TuneCP5", Some("Summer22EE"))
+            .unwrap();
+        assert!((matched.cross_section_pb - 97.50).abs() < 1e-12);
     }
 
     #[test]

@@ -95,4 +95,71 @@ mod tests {
         let count = schemas::generate_schemas(true).expect("schemas must match generator");
         assert_eq!(count, 4);
     }
+
+    #[test]
+    fn yr4_br_totals_vh_scale_tags_and_ttw_pdf_are_physically_accurate() {
+        use hep_xsec::{SqrtSGeV, TotalRule};
+        use std::collections::BTreeMap;
+
+        let reg = hep_xsec::bundled_registry().expect("bundled registry loads");
+        let mh125 = BTreeMap::from([("m_h".to_string(), 125.00)]);
+
+        // [P-B3] YR4 two-body BRs use total_rule = "given" with THU + hypot(PU_mq, PU_alphas)
+        // while preserving thu/pu_mq/pu_alphas provenance breakdown.
+        let (_, br_zz) = reg.resolve_br("lhc-higgs-wg:br_h_to_zz").unwrap();
+        let (_, zz_unc) = br_zz.evaluate(&mh125).unwrap();
+        assert_eq!(zz_unc.total_rule, TotalRule::Given);
+        let zz_tot = zz_unc.total().unwrap();
+        assert!((zz_tot.down - 0.0216).abs() < 1e-12);
+        assert!((zz_tot.up - 0.0218).abs() < 1e-12);
+        assert!(zz_unc.components.contains_key("thu"));
+        assert!(zz_unc.components.contains_key("pu_mq"));
+        assert!(zz_unc.components.contains_key("pu_alphas"));
+
+        let (_, br_bb) = reg.resolve_br("lhc-higgs-wg:br_h_to_bb").unwrap();
+        let (_, bb_unc) = br_bb.evaluate(&mh125).unwrap();
+        assert_eq!(bb_unc.total_rule, TotalRule::Given);
+        let bb_tot = bb_unc.total().unwrap();
+        assert!((bb_tot.down - 0.0174).abs() < 1e-12);
+        assert!((bb_tot.up - 0.0171).abs() < 1e-12);
+
+        // [P-M1] WH/W+H/W-H share "higgs_wh_scale", while inclusive ZH uses "higgs_zh_scale".
+        for e_tev in [13.0, 13.6] {
+            let e = SqrtSGeV::from_tev(e_tev).unwrap();
+            for slug in ["wh", "wph", "wmh"] {
+                let res = reg
+                    .lookup(&format!("lhc-higgs-wg:{slug}"), e, &mh125)
+                    .unwrap();
+                assert_eq!(
+                    res.eval.unc.components["scale"].correlation.as_deref(),
+                    Some("higgs_wh_scale"),
+                    "{slug} at {e_tev} TeV must use higgs_wh_scale"
+                );
+            }
+            let zh = reg.lookup("lhc-higgs-wg:zh", e, &mh125).unwrap();
+            assert_eq!(
+                zh.eval.unc.components["scale"].correlation.as_deref(),
+                Some("higgs_zh_scale"),
+                "zh at {e_tev} TeV must use higgs_zh_scale"
+            );
+        }
+
+        // [P-M2] lhc-top:ttw includes published ±1.8% NNPDF3.1-luxqed PDF uncertainty.
+        let ttw = reg
+            .lookup(
+                "lhc-top:ttw",
+                SqrtSGeV::from_tev(13.0).unwrap(),
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        let ttw_pdf = ttw
+            .eval
+            .unc
+            .components
+            .get("pdf")
+            .expect("ttw must declare pdf uncertainty");
+        assert!((ttw_pdf.down - 0.018).abs() < 1e-12);
+        assert!((ttw_pdf.up - 0.018).abs() < 1e-12);
+        assert_eq!(ttw_pdf.correlation.as_deref(), Some("nnpdf31_luxqed"));
+    }
 }

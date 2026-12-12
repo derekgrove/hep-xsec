@@ -124,7 +124,7 @@ impl GenXSecReport {
                 xsec_fb: None,
                 xsec_nb: None,
                 xsec_mb: None,
-                signed: bm <= 0.0,
+                signed: bm < 0.0,
                 source: "genxsec:before_matching".to_string(),
                 matching,
                 lhe_level: true,
@@ -133,10 +133,14 @@ impl GenXSecReport {
         }
 
         if let Some(af) = self.after_filter_pb {
-            // If neither after_matching nor MatchingScheme::None is present AND after_filter equals
-            // before_matching with no matching step reported, check: in GenXSecAnalyzer, `After filter`
-            // is always the final post-matching, post-filter cross section.
-            if !matches!(matching, MatchingScheme::None | MatchingScheme::Unknown) {
+            let needs_matching = matches!(
+                matching,
+                MatchingScheme::Mlm | MatchingScheme::Fxfx | MatchingScheme::Ckkw
+            );
+            // If a matched scheme (MLM/FxFx/CKKW) has no `After matching` line, `After filter`
+            // came directly from an LHE-level job without matching -> guard via `XS009`!
+            let lhe_level = needs_matching && self.after_matching_pb.is_none();
+            if needs_matching && !lhe_level {
                 includes.insert(IncludeTag::new(IncludeKind::Matching, None));
             }
             if self
@@ -150,10 +154,10 @@ impl GenXSecReport {
                 xsec_fb: None,
                 xsec_nb: None,
                 xsec_mb: None,
-                signed: af <= 0.0,
+                signed: af < 0.0,
                 source: "genxsec:after_filter".to_string(),
                 matching,
-                lhe_level: false,
+                lhe_level,
                 includes,
             });
         }
@@ -167,7 +171,7 @@ impl GenXSecReport {
                 xsec_fb: None,
                 xsec_nb: None,
                 xsec_mb: None,
-                signed: am <= 0.0,
+                signed: am < 0.0,
                 source: "genxsec:after_matching".to_string(),
                 matching,
                 lhe_level: false,
@@ -181,7 +185,7 @@ impl GenXSecReport {
                 xsec_fb: None,
                 xsec_nb: None,
                 xsec_mb: None,
-                signed: bm <= 0.0,
+                signed: bm < 0.0,
                 source: "genxsec:before_matching".to_string(),
                 matching,
                 lhe_level: true,
@@ -214,8 +218,13 @@ impl GenXSecReport {
             });
         }
 
+        let needs_matching = matches!(
+            matching,
+            MatchingScheme::Mlm | MatchingScheme::Fxfx | MatchingScheme::Ckkw
+        );
         let (val_pb, unc_pb, stage, lhe_level) = if let Some(af) = self.after_filter_pb {
-            (af, self.after_filter_unc_pb, "after_filter", false)
+            let is_lhe = needs_matching && self.after_matching_pb.is_none();
+            (af, self.after_filter_unc_pb, "after_filter", is_lhe)
         } else if let Some(am) = self.after_matching_pb {
             (am, self.after_matching_unc_pb, "after_matching", false)
         } else if let Some(bm) = self.before_matching_pb {
@@ -227,8 +236,16 @@ impl GenXSecReport {
             });
         };
 
+        if val_pb == 0.0 {
+            return Err(XsecError::InvalidImport {
+                format: "genxsec",
+                reason: "cannot emit xsec-pack/0 for zero cross section (0.0 pb); check generator or filter log"
+                    .to_string(),
+            });
+        }
+
         let mut includes: Vec<&str> = Vec::new();
-        if !lhe_level && !matches!(matching, MatchingScheme::None | MatchingScheme::Unknown) {
+        if !lhe_level && needs_matching {
             includes.push("matching");
         }
         if stage == "after_filter"
@@ -270,7 +287,7 @@ impl GenXSecReport {
         let _ = writeln!(&mut out, "includes = [{}]", includes_toml.join(", "));
         let _ = writeln!(&mut out, "source = \"genxsec\"");
         let _ = writeln!(&mut out, "unit = \"pb\"");
-        if val_pb <= 0.0 {
+        if val_pb < 0.0 {
             let _ = writeln!(&mut out, "signed = true");
         }
         let _ = writeln!(&mut out, "value = {}", format_toml_f64(val_pb));
@@ -625,5 +642,74 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn zero_xsec_log_is_not_signed_and_triggers_xs001_deny() {
+        let zero_log = "\
+Before matching: total cross section = 0.000e+00 +- 0.000e+00 pb
+After matching: total cross section = 0.000e+00 +- 0.000e+00 pb
+After filter: final cross section = 0.000e+00 +- 0.000e+00 pb
+";
+        let rep = GenXSecReport::parse_str(zero_log).unwrap();
+        let gw = rep
+            .to_generator_witness(MatchingScheme::Fxfx, false)
+            .unwrap();
+        assert!(!gw.signed, "0.0 pb must never be marked signed");
+        let locked = lock_single_witness("broken_zero_job", gw);
+        assert!(locked.lint_report.has_rule(LintRule::ZeroOrNonFiniteXsec));
+        assert!(locked.lint_report.denied_count() >= 1);
+
+        assert!(matches!(
+            rep.to_pack_toml(
+                "bad-zero",
+                "2026.01",
+                "zero_proc",
+                13.6,
+                MatchingScheme::Fxfx
+            ),
+            Err(XsecError::InvalidImport {
+                format: "genxsec",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn matched_after_filter_without_after_matching_sets_lhe_level_and_triggers_xs009() {
+        let lhe_only_log = "\
+Before matching: total cross section = 7.420e+03 +- 1.850e+01 pb
+Filter efficiency (taking into account weights) = (1000.0) / (1000.0) = 1.000e+00 +- 0.000e+00
+After filter: final cross section = 7.420e+03 +- 1.850e+01 pb
+";
+        let rep = GenXSecReport::parse_str(lhe_only_log).unwrap();
+        assert!(rep.after_matching_pb.is_none());
+        for scheme in [
+            MatchingScheme::Mlm,
+            MatchingScheme::Fxfx,
+            MatchingScheme::Ckkw,
+        ] {
+            let gw = rep.to_generator_witness(scheme, false).unwrap();
+            assert!(
+                gw.lhe_level,
+                "{scheme:?} without After matching must set lhe_level = true"
+            );
+            assert!(
+                !gw.includes
+                    .contains(&IncludeTag::new(IncludeKind::Matching, None)),
+                "{scheme:?} without After matching must not add Matching include"
+            );
+            let locked = lock_single_witness("lhe_only_matched", gw);
+            assert!(locked.lint_report.has_rule(LintRule::RawLheNormalization));
+            assert!(locked.lint_report.denied_count() >= 1);
+        }
+
+        // Unmatched POWHEG log with After filter and no After matching still passes cleanly.
+        let gw_none = rep
+            .to_generator_witness(MatchingScheme::None, false)
+            .unwrap();
+        assert!(!gw_none.lhe_level);
+        let locked_none = lock_single_witness("powheg_after_filter", gw_none);
+        assert_eq!(locked_none.lint_report.denied_count(), 0);
     }
 }

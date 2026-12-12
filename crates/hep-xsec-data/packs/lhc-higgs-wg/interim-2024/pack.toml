@@ -65,7 +65,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_down", "pdf_up", "alphas_down", "alphas_up"]
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
 points     = [
   [125.00, 1.457, 0.7, 0.4, 1.6, 1.6, 0.9, 0.9],
   [125.09, 1.453, 0.7, 0.4, 1.6, 1.6, 0.9, 0.9],
@@ -85,7 +85,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_down", "pdf_up", "alphas_down", "alphas_up"]
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
 points     = [
   [125.00, 0.8889, 0.7, 0.4, 1.6, 1.6, 0.9, 0.9],
   [125.09, 0.8870, 0.7, 0.4, 1.6, 1.6, 0.9, 0.9],
@@ -105,7 +105,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_down", "pdf_up", "alphas_down", "alphas_up"]
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
 points     = [
   [125.00, 0.5677, 0.7, 0.4, 1.6, 1.6, 0.9, 0.9],
   [125.09, 0.5664, 0.7, 0.4, 1.6, 1.6, 0.9, 0.9],
@@ -125,7 +125,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_down", "pdf_up", "alphas_down", "alphas_up"]
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_zh_scale", pdf = "pdf4lhc15", alphas = "alphas" } }
 points     = [
   [125.00, 0.9439, 3.2, 3.7, 1.3, 1.3, 0.9, 0.9],
   [125.09, 0.9422, 3.2, 3.8, 1.3, 1.3, 0.9, 0.9],
