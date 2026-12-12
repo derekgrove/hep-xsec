@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
-use crate::import::{format_toml_f64, toml_quote};
+use crate::import::{
+    format_toml_f64, sha256_hex, toml_quote, validate_import_meta, write_imported_origin_toml,
+    ImportMeta,
+};
 use crate::process::{validate_slug, IncludeKind, IncludeTag, SqrtSGeV};
 use crate::sample::{GeneratorWitness, MatchingScheme};
 use crate::units::XsecUnit;
@@ -13,7 +16,9 @@ use crate::units::XsecUnit;
 /// Note on negative-weight samples: `filter_eff_unweighted` (the event-level ratio printed with
 /// `[TO BE USED IN MCM]`) diverges from `filter_eff_weighted` whenever negative weights are
 /// present. Physics cross-section calculations and [`GeneratorWitness`] metadata MUST ONLY consult
-/// `filter_eff_weighted` — `filter_eff_unweighted` is captured strictly for diagnostics.
+/// `filter_eff_weighted` (and `hepmc_filter_eff`) — `filter_eff_unweighted` is captured strictly
+/// for diagnostics.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct GenXSecReport {
     pub before_matching_pb: Option<f64>,
@@ -23,19 +28,45 @@ pub struct GenXSecReport {
     pub filter_eff_weighted: Option<f64>,
     pub filter_eff_weighted_unc: Option<f64>,
     pub filter_eff_unweighted: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hepmc_filter_eff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hepmc_filter_eff_unc: Option<f64>,
     pub after_filter_pb: Option<f64>,
     pub after_filter_unc_pb: Option<f64>,
     pub neg_weight_fraction: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_matching_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_matching_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after_filter_line: Option<usize>,
 }
 
 impl GenXSecReport {
     /// Parse a CMS `GenXSecAnalyzer` stdout log from string content (zero filesystem I/O).
     ///
-    /// If multiple summary blocks appear in the same log (e.g. per-file followed by combined final
-    /// output), the latest parsed occurrence of each field is retained.
+    /// Refuses logs containing multiple `GenXSecAnalyzer` summary blocks (separated by `======` /
+    /// banner headers or repeating `Before matching:` / `After filter:` / filter lines) rather
+    /// than silently merging fields from different runs or jobs.
     pub fn parse_str(input: &str) -> Result<Self> {
-        let mut report = Self::default();
+        let mut report = Self {
+            input_sha256: Some(sha256_hex(input.as_bytes())),
+            ..Self::default()
+        };
         let mut matched_any = false;
+        let mut block_closed_by_banner = false;
+
+        let reject_multi = |line_no: usize, detail: &str| {
+            XsecError::InvalidImport {
+                format: "genxsec",
+                reason: format!(
+                    "line {line_no}: multiple GenXSecAnalyzer summary blocks detected ({detail}); split the log so each summary block is imported independently"
+                ),
+            }
+        };
 
         for (zero_idx, raw_line) in input.lines().enumerate() {
             let line_no = zero_idx + 1;
@@ -46,40 +77,114 @@ impl GenXSecReport {
             let lower = trimmed.to_ascii_lowercase();
 
             if lower.contains("before matching:") && lower.contains("total cross section") {
+                if block_closed_by_banner {
+                    return Err(reject_multi(line_no, "summary field after block banner"));
+                }
+                if report.before_matching_pb.is_some() || report.after_filter_pb.is_some() {
+                    return Err(reject_multi(
+                        line_no,
+                        "repeated 'Before matching:' summary line",
+                    ));
+                }
                 let (val, unc) = parse_xsec_pm_line(trimmed, line_no, "before matching")?;
                 report.before_matching_pb = Some(val);
                 report.before_matching_unc_pb = Some(unc);
+                report.before_matching_line = Some(line_no);
                 matched_any = true;
             } else if lower.contains("after matching:") && lower.contains("total cross section") {
+                if block_closed_by_banner {
+                    return Err(reject_multi(line_no, "summary field after block banner"));
+                }
+                if report.after_matching_pb.is_some() || report.after_filter_pb.is_some() {
+                    return Err(reject_multi(
+                        line_no,
+                        "repeated 'After matching:' summary line",
+                    ));
+                }
                 let (val, unc) = parse_xsec_pm_line(trimmed, line_no, "after matching")?;
                 report.after_matching_pb = Some(val);
                 report.after_matching_unc_pb = Some(unc);
+                report.after_matching_line = Some(line_no);
                 matched_any = true;
             } else if lower.contains("filter efficiency")
                 && lower.contains("taking into account weights")
             {
+                if block_closed_by_banner {
+                    return Err(reject_multi(line_no, "summary field after block banner"));
+                }
+                if report.filter_eff_weighted.is_some() || report.after_filter_pb.is_some() {
+                    return Err(reject_multi(
+                        line_no,
+                        "repeated weighted filter efficiency line",
+                    ));
+                }
                 let (val, unc) =
                     parse_scalar_pm_line(trimmed, line_no, "filter efficiency (weighted)")?;
                 report.filter_eff_weighted = Some(val);
                 report.filter_eff_weighted_unc = Some(unc);
                 matched_any = true;
             } else if lower.contains("filter efficiency") && lower.contains("event-level") {
+                if block_closed_by_banner {
+                    return Err(reject_multi(line_no, "summary field after block banner"));
+                }
+                if report.filter_eff_unweighted.is_some() || report.after_filter_pb.is_some() {
+                    return Err(reject_multi(
+                        line_no,
+                        "repeated event-level filter efficiency line",
+                    ));
+                }
                 let (val, _unc) =
                     parse_scalar_pm_line(trimmed, line_no, "filter efficiency (event-level)")?;
                 report.filter_eff_unweighted = Some(val);
                 matched_any = true;
+            } else if lower.contains("hepmc") && lower.contains("filter efficiency") {
+                if block_closed_by_banner {
+                    return Err(reject_multi(line_no, "summary field after block banner"));
+                }
+                if report.hepmc_filter_eff.is_some() || report.after_filter_pb.is_some() {
+                    return Err(reject_multi(
+                        line_no,
+                        "repeated HepMC filter efficiency line",
+                    ));
+                }
+                let (val, unc) =
+                    parse_optional_pm_scalar_line(trimmed, line_no, "HepMC filter efficiency")?;
+                report.hepmc_filter_eff = Some(val);
+                report.hepmc_filter_eff_unc = unc;
+                matched_any = true;
             } else if lower.contains("after filter:") && lower.contains("final cross section") {
+                if block_closed_by_banner {
+                    return Err(reject_multi(line_no, "summary field after block banner"));
+                }
+                if report.after_filter_pb.is_some() {
+                    return Err(reject_multi(
+                        line_no,
+                        "repeated 'After filter:' summary line",
+                    ));
+                }
                 let (val, unc) = parse_xsec_pm_line(trimmed, line_no, "after filter")?;
                 report.after_filter_pb = Some(val);
                 report.after_filter_unc_pb = Some(unc);
+                report.after_filter_line = Some(line_no);
                 matched_any = true;
             } else if lower.contains("after filter:")
                 && lower.contains("fraction of events with negative weights")
             {
+                if block_closed_by_banner {
+                    return Err(reject_multi(line_no, "summary field after block banner"));
+                }
+                if report.neg_weight_fraction.is_some() {
+                    return Err(reject_multi(
+                        line_no,
+                        "repeated negative-weight fraction line",
+                    ));
+                }
                 let val =
                     parse_single_float_after_eq(trimmed, line_no, "negative weight fraction")?;
                 report.neg_weight_fraction = Some(val);
                 matched_any = true;
+            } else if matched_any && is_block_banner(trimmed, &lower) {
+                block_closed_by_banner = true;
             }
         }
 
@@ -91,6 +196,12 @@ impl GenXSecReport {
         }
 
         Ok(report)
+    }
+
+    fn has_folded_filter_eff(&self) -> bool {
+        self.filter_eff_weighted
+            .is_some_and(|eff| eff < 1.0 - 1e-12)
+            || self.hepmc_filter_eff.is_some_and(|eff| eff < 1.0 - 1e-12)
     }
 
     /// Build a [`GeneratorWitness`] from this `GenXSecAnalyzer` report.
@@ -143,10 +254,7 @@ impl GenXSecReport {
             if needs_matching && !lhe_level {
                 includes.insert(IncludeTag::new(IncludeKind::Matching, None));
             }
-            if self
-                .filter_eff_weighted
-                .is_some_and(|eff| eff < 1.0 - 1e-12)
-            {
+            if self.has_folded_filter_eff() {
                 includes.insert(IncludeTag::new(IncludeKind::FilterEff, None));
             }
             return Ok(GeneratorWitness {
@@ -199,7 +307,8 @@ impl GenXSecReport {
         })
     }
 
-    /// Emit a strictly valid `xsec-pack/0` TOML pack representing this `GenXSecAnalyzer` report.
+    /// Emit a strictly valid `xsec-pack/0` TOML pack using default in-memory provenance and
+    /// `license = "LicenseRef-Unspecified"`.
     pub fn to_pack_toml(
         &self,
         pack_id: &str,
@@ -208,9 +317,24 @@ impl GenXSecReport {
         sqrt_s_tev: f64,
         matching: MatchingScheme,
     ) -> Result<String> {
+        let meta = ImportMeta::in_memory_from_sha256(self.input_sha256.as_deref());
+        self.to_pack_toml_with_meta(pack_id, edition, process_slug, sqrt_s_tev, matching, &meta)
+    }
+
+    /// Emit a strictly valid `xsec-pack/0` TOML pack with explicit provenance and license metadata.
+    pub fn to_pack_toml_with_meta(
+        &self,
+        pack_id: &str,
+        edition: &str,
+        process_slug: &str,
+        sqrt_s_tev: f64,
+        matching: MatchingScheme,
+        meta: &ImportMeta,
+    ) -> Result<String> {
         validate_slug(pack_id)?;
         validate_slug(process_slug)?;
         SqrtSGeV::from_tev(sqrt_s_tev)?;
+        validate_import_meta(meta, "genxsec")?;
         if edition.trim().is_empty() {
             return Err(XsecError::InvalidImport {
                 format: "genxsec",
@@ -222,13 +346,32 @@ impl GenXSecReport {
             matching,
             MatchingScheme::Mlm | MatchingScheme::Fxfx | MatchingScheme::Ckkw
         );
-        let (val_pb, unc_pb, stage, lhe_level) = if let Some(af) = self.after_filter_pb {
+        let (val_pb, unc_pb, stage, lhe_level, stage_line) = if let Some(af) = self.after_filter_pb
+        {
             let is_lhe = needs_matching && self.after_matching_pb.is_none();
-            (af, self.after_filter_unc_pb, "after_filter", is_lhe)
+            (
+                af,
+                self.after_filter_unc_pb,
+                "after_filter",
+                is_lhe,
+                self.after_filter_line,
+            )
         } else if let Some(am) = self.after_matching_pb {
-            (am, self.after_matching_unc_pb, "after_matching", false)
+            (
+                am,
+                self.after_matching_unc_pb,
+                "after_matching",
+                false,
+                self.after_matching_line,
+            )
         } else if let Some(bm) = self.before_matching_pb {
-            (bm, self.before_matching_unc_pb, "before_matching", true)
+            (
+                bm,
+                self.before_matching_unc_pb,
+                "before_matching",
+                true,
+                self.before_matching_line,
+            )
         } else {
             return Err(XsecError::InvalidImport {
                 format: "genxsec",
@@ -248,11 +391,7 @@ impl GenXSecReport {
         if !lhe_level && needs_matching {
             includes.push("matching");
         }
-        if stage == "after_filter"
-            && self
-                .filter_eff_weighted
-                .is_some_and(|eff| eff < 1.0 - 1e-12)
-        {
+        if stage == "after_filter" && self.has_folded_filter_eff() {
             includes.push("filter_eff");
         }
 
@@ -268,10 +407,12 @@ impl GenXSecReport {
         let _ = writeln!(&mut out, "schema = \"xsec-pack/0\"");
         let _ = writeln!(&mut out, "id = {}", toml_quote(pack_id));
         let _ = writeln!(&mut out, "edition = {}", toml_quote(edition));
-        let _ = writeln!(&mut out, "license = \"CC-BY-4.0\"");
+        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
         out.push('\n');
         let _ = writeln!(&mut out, "[[source]]");
         let _ = writeln!(&mut out, "key = \"genxsec\"");
+        let _ = writeln!(&mut out, "kind = \"generator_log\"");
+        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
         let _ = writeln!(&mut out, "see_also = \"CMS GenXSecAnalyzer\"");
         out.push('\n');
         let _ = writeln!(&mut out, "[[process]]");
@@ -314,32 +455,41 @@ impl GenXSecReport {
                 format_toml_f64(eff_u)
             );
         }
+        if let Some(eff_h) = self.hepmc_filter_eff {
+            let _ = writeln!(&mut out, "x-hepmc-filter-eff = {}", format_toml_f64(eff_h));
+        }
         if let Some(neg) = self.neg_weight_fraction {
             let _ = writeln!(&mut out, "x-neg-weight-fraction = {}", format_toml_f64(neg));
         }
 
+        let location = match stage_line {
+            Some(ln) => format!("line {ln} ({stage})"),
+            None => stage.to_string(),
+        };
+        write_imported_origin_toml(&mut out, meta, &location, "genxsec", None);
+
         if let Some(u) = unc_pb {
             let u_abs = u.abs();
-            if val_pb != 0.0 {
-                let _ = writeln!(&mut out, "[process.unc]");
-                let _ = writeln!(&mut out, "kind = \"abs\"");
-                let _ = writeln!(&mut out, "total_rule = \"quadrature\"");
-                let _ = writeln!(
-                    &mut out,
-                    "mc_stat = {{ down = {}, up = {} }}",
-                    format_toml_f64(u_abs),
-                    format_toml_f64(u_abs)
-                );
-            } else {
-                let _ = writeln!(&mut out, "[process.unc]");
-                let _ = writeln!(&mut out, "kind = \"rel\"");
-                let _ = writeln!(&mut out, "total_rule = \"given\"");
-                let _ = writeln!(&mut out, "total = {{ down = 0.0, up = 0.0 }}");
-            }
+            let _ = writeln!(&mut out, "[process.unc]");
+            let _ = writeln!(&mut out, "kind = \"abs\"");
+            let _ = writeln!(&mut out, "total_rule = \"quadrature\"");
+            let _ = writeln!(
+                &mut out,
+                "mc_stat = {{ down = {}, up = {} }}",
+                format_toml_f64(u_abs),
+                format_toml_f64(u_abs)
+            );
         }
 
         Ok(out)
     }
+}
+
+fn is_block_banner(trimmed: &str, lower: &str) -> bool {
+    let is_eq_rule = trimmed.contains("======");
+    let is_dash_rule = trimmed.len() >= 6 && trimmed.bytes().all(|b| b == b'-');
+    let is_analyzer_header = lower.contains("genxsecanalyzer");
+    is_eq_rule || is_dash_rule || is_analyzer_header
 }
 
 fn parse_xsec_pm_line(line: &str, line_no: usize, label: &str) -> Result<(f64, f64)> {
@@ -363,6 +513,32 @@ fn parse_scalar_pm_line(line: &str, line_no: usize, label: &str) -> Result<(f64,
         })?;
     let (val, unc, _unit) = parse_pm_tokens(rhs, line_no, label)?;
     Ok((val, unc))
+}
+
+fn parse_optional_pm_scalar_line(
+    line: &str,
+    line_no: usize,
+    label: &str,
+) -> Result<(f64, Option<f64>)> {
+    let (_, rhs) = line
+        .rsplit_once('=')
+        .ok_or_else(|| XsecError::InvalidImport {
+            format: "genxsec",
+            reason: format!("line {line_no}: missing '=' in {label} line"),
+        })?;
+    if rhs.contains("+-") || rhs.contains("+/-") || rhs.contains('±') {
+        let (val, unc, _unit) = parse_pm_tokens(rhs, line_no, label)?;
+        Ok((val, Some(unc)))
+    } else {
+        let tok = rhs
+            .split_whitespace()
+            .next()
+            .ok_or_else(|| XsecError::InvalidImport {
+                format: "genxsec",
+                reason: format!("line {line_no}: missing value in {label}"),
+            })?;
+        Ok((parse_finite_f64(tok, line_no, label)?, None))
+    }
 }
 
 fn parse_pm_tokens(rhs: &str, line_no: usize, label: &str) -> Result<(f64, f64, Option<XsecUnit>)> {
@@ -458,6 +634,7 @@ mod tests {
     use crate::lint::LintRule;
     use crate::lock::{build_lock, LockOptions, PackRegistry};
     use crate::pack::Pack;
+    use crate::provenance::{EntryOrigin, SourceKind};
     use crate::sample::{AnalysisDefaults, AnalysisManifest, LintLevel, SampleSpec};
 
     const FXFX_LOG: &str = include_str!("../../tests/fixtures/genxsec_fxfx_negweights.log");
@@ -618,8 +795,19 @@ mod tests {
             .expect("emits valid xsec-pack/0 TOML");
         let pack =
             Pack::from_toml_str(&toml_out, |_| None).expect("genxsec pack TOML must parse cleanly");
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
+        assert!(!toml_out.contains("CC-BY-4.0"));
+        assert_eq!(pack.sources["genxsec"].kind, Some(SourceKind::GeneratorLog));
+        assert_eq!(
+            pack.sources["genxsec"].license.as_deref(),
+            Some("LicenseRef-Unspecified")
+        );
         assert_eq!(pack.processes.len(), 1);
         let proc = &pack.processes[0];
+        assert!(matches!(
+            proc.origin,
+            Some(EntryOrigin::Imported { ref importer, .. }) if importer == "genxsec"
+        ));
         assert_eq!(proc.id.to_string(), "cms-genxsec-synth:dy_fxfx");
         assert!(proc
             .includes
@@ -712,5 +900,176 @@ After filter: final cross section = 7.420e+03 +- 1.850e+01 pb
         assert!(!gw_none.lhe_level);
         let locked_none = lock_single_witness("powheg_after_filter", gw_none);
         assert_eq!(locked_none.lint_report.denied_count(), 0);
+    }
+
+    #[test]
+    fn genxsec_hepmc_filter_sets_filter_eff_include() {
+        let hepmc_log = "\
+------------------------------------
+GenXSecAnalyzer (synthetic HepMC filter log)
+------------------------------------
+Before matching: total cross section = 7.420e+03 +- 1.850e+01 pb
+After matching: total cross section = 2.105e+03 +- 9.400e+00 pb
+Filter efficiency (taking into account weights)= (1.000e+05) / (1.000e+05) = 1.000e+00 +- 0.000e+00
+Filter efficiency (event-level)= (10000) / (10000) = 1.000e+00 +- 0.000e+00    [TO BE USED IN MCM]
+Filter efficiency (HepMC) = (2.500e+03) / (1.000e+04) = 2.500e-01 +- 4.330e-03
+After filter: final cross section = 5.263e+02 +- 9.350e+00 pb
+After filter: final fraction of events with negative weights = 1.820e-01
+";
+        let rep = GenXSecReport::parse_str(hepmc_log).expect("parses HepMC filter log");
+        assert!((rep.filter_eff_weighted.unwrap() - 1.0).abs() < 1e-12);
+        assert!((rep.hepmc_filter_eff.unwrap() - 0.25).abs() < 1e-12);
+        assert!((rep.hepmc_filter_eff_unc.unwrap() - 0.00433).abs() < 1e-12);
+
+        // Witness tags FilterEff even though gen-level filter_eff_weighted == 1.0!
+        let gw = rep
+            .to_generator_witness(MatchingScheme::Fxfx, false)
+            .unwrap();
+        assert!(gw
+            .includes
+            .contains(&IncludeTag::new(IncludeKind::FilterEff, None)));
+        assert!(gw
+            .includes
+            .contains(&IncludeTag::new(IncludeKind::Matching, None)));
+
+        // Emitted pack also tags filter_eff, carries provenance, and uses explicit ImportMeta!
+        let meta = ImportMeta::from_content("dy_hepmc.log", hepmc_log);
+        let toml_out = rep
+            .to_pack_toml_with_meta(
+                "cms-hepmc-test",
+                "2026.01",
+                "dy_hepmc",
+                13.6,
+                MatchingScheme::Fxfx,
+                &meta,
+            )
+            .unwrap();
+        assert!(toml_out.contains("x-hepmc-filter-eff = 0.25"));
+        let pack = Pack::from_toml_str(&toml_out, |_| None).unwrap();
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
+        assert!(pack.processes[0]
+            .includes
+            .contains(&IncludeTag::new(IncludeKind::FilterEff, None)));
+        assert_eq!(
+            pack.processes[0].origin,
+            Some(EntryOrigin::Imported {
+                file: "dy_hepmc.log".to_string(),
+                sha256: meta.input_sha256,
+                location: "line 9 (after_filter)".to_string(),
+                importer: "genxsec".to_string(),
+                transform: None,
+            })
+        );
+
+        // Alternate phrasing `HepMC filter efficiency = ...` also parses cleanly.
+        let alt_log = "\
+Before matching: total cross section = 1.000e+02 +- 1.000e+00 pb
+HepMC filter efficiency = 4.000e-01 +- 5.000e-03
+After filter: final cross section = 4.000e+01 +- 6.000e-01 pb
+";
+        let rep_alt = GenXSecReport::parse_str(alt_log).unwrap();
+        assert!((rep_alt.hepmc_filter_eff.unwrap() - 0.4).abs() < 1e-12);
+        let gw_alt = rep_alt
+            .to_generator_witness(MatchingScheme::None, false)
+            .unwrap();
+        assert!(gw_alt
+            .includes
+            .contains(&IncludeTag::new(IncludeKind::FilterEff, None)));
+    }
+
+    #[test]
+    fn genxsec_multiple_summaries_rejected_or_isolated() {
+        // 1. Disjoint fields separated by `======` banner MUST NOT be silently merged!
+        let split_blocks = "\
+====================================
+Before matching: total cross section = 7.420e+03 +- 1.850e+01 pb
+====================================
+After filter: final cross section = 6.736e+02 +- 5.310e+00 pb
+";
+        assert!(matches!(
+            GenXSecReport::parse_str(split_blocks),
+            Err(XsecError::InvalidImport {
+                format: "genxsec",
+                ..
+            })
+        ));
+
+        // 2. Repeated Before matching / After filter blocks with no banners MUST be rejected!
+        let repeated_blocks = "\
+Before matching: total cross section = 1.000e+02 +- 1.000e+00 pb
+After filter: final cross section = 5.000e+01 +- 5.000e-01 pb
+Before matching: total cross section = 2.000e+02 +- 2.000e+00 pb
+After filter: final cross section = 1.000e+02 +- 1.000e+00 pb
+";
+        assert!(matches!(
+            GenXSecReport::parse_str(repeated_blocks),
+            Err(XsecError::InvalidImport {
+                format: "genxsec",
+                ..
+            })
+        ));
+
+        // 3. Two blocks separated by a second GenXSecAnalyzer header MUST be rejected!
+        let two_headers = "\
+------------------------------------
+GenXSecAnalyzer:
+------------------------------------
+After filter: final cross section = 5.000e+01 +- 5.000e-01 pb
+------------------------------------
+GenXSecAnalyzer:
+------------------------------------
+After filter: final cross section = 6.000e+01 +- 6.000e-01 pb
+";
+        assert!(matches!(
+            GenXSecReport::parse_str(two_headers),
+            Err(XsecError::InvalidImport {
+                format: "genxsec",
+                ..
+            })
+        ));
+
+        // 4. Single block framed by leading and trailing `======` banners still parses cleanly!
+        let single_framed = "\
+====================================
+GenXSecAnalyzer:
+====================================
+Before matching: total cross section = 9.754e+01 +- 1.420e-01 pb
+After filter: final cross section = 9.754e+01 +- 1.420e-01 pb
+====================================
+";
+        let rep = GenXSecReport::parse_str(single_framed).expect("single framed block is valid");
+        assert!((rep.after_filter_pb.unwrap() - 97.54).abs() < 1e-9);
+    }
+
+    #[test]
+    fn genxsec_hepmc_and_multi_block_fixtures() {
+        const HEPMC_FIXTURE: &str = include_str!("../../tests/fixtures/genxsec_hepmc_filter.log");
+        const MULTI_FIXTURE: &str = include_str!("../../tests/fixtures/genxsec_multi_block.log");
+
+        let rep = GenXSecReport::parse_str(HEPMC_FIXTURE).expect("HepMC fixture parses cleanly");
+        assert!((rep.hepmc_filter_eff.unwrap() - 0.25).abs() < 1e-12);
+        let meta = ImportMeta::from_content("genxsec_hepmc_filter.log", HEPMC_FIXTURE);
+        let toml_out = rep
+            .to_pack_toml_with_meta(
+                "cms-hepmc-fixture",
+                "2026.01",
+                "dy_hepmc",
+                13.6,
+                MatchingScheme::Fxfx,
+                &meta,
+            )
+            .unwrap();
+        let pack = Pack::from_toml_str(&toml_out, |_| None).unwrap();
+        assert!(pack.processes[0]
+            .includes
+            .contains(&IncludeTag::new(IncludeKind::FilterEff, None)));
+
+        assert!(matches!(
+            GenXSecReport::parse_str(MULTI_FIXTURE),
+            Err(XsecError::InvalidImport {
+                format: "genxsec",
+                ..
+            })
+        ));
     }
 }

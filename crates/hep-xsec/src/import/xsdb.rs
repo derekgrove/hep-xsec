@@ -4,7 +4,8 @@ use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::import::{
-    format_order_inline_toml, format_toml_f64, parse_order_label, sanitize_slug, toml_quote,
+    format_order_inline_toml, format_toml_f64, parse_order_label, sanitize_slug, sha256_hex,
+    toml_quote, validate_import_meta, write_imported_origin_toml, ImportMeta,
 };
 use crate::process::{validate_slug, SqrtSGeV};
 use crate::units::XsecUnit;
@@ -32,6 +33,8 @@ pub struct XsdbRecord {
     pub accuracy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcm_prepid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_index: Option<usize>,
 }
 
 /// Quarantine or warning diagnostic emitted while sanitizing an XSDB JSON export.
@@ -44,11 +47,14 @@ pub struct XsdbIssue {
 }
 
 /// Output of offline XSDB JSON sanitization: clean records, quarantined bad rows, and warnings.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct XsdbSanitizeReport {
     pub records: Vec<XsdbRecord>,
     pub quarantined: Vec<XsdbIssue>,
     pub warnings: Vec<XsdbIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_sha256: Option<String>,
 }
 
 /// Suffix-guarded campaign matcher preventing prefix collisions such as:
@@ -126,7 +132,10 @@ pub fn parse_xsdb_json(input: &str) -> Result<XsdbSanitizeReport> {
         }
     };
 
-    let mut report = XsdbSanitizeReport::default();
+    let mut report = XsdbSanitizeReport {
+        input_sha256: Some(sha256_hex(input.as_bytes())),
+        ..XsdbSanitizeReport::default()
+    };
 
     for (idx, item) in raw_items.iter().enumerate() {
         let Some(obj) = item.as_object() else {
@@ -270,10 +279,11 @@ pub fn parse_xsdb_json(input: &str) -> Result<XsdbSanitizeReport> {
         let energy_tev = first_field(obj, &["energy", "sqrt_s_tev", "energy_tev"])
             .and_then(parse_energy_tev_value);
 
-        let dataset = first_non_empty_str(obj, &["dataset", "DAS"]);
-        let campaign = first_non_empty_str(obj, &["campaign", "era"]);
-        let accuracy = first_non_empty_str(obj, &["accuracy", "order"]);
+        let dataset = first_non_empty_str(obj, &["dataset", "dataset_name", "DAS", "das"]);
         let mcm_prepid = first_non_empty_str(obj, &["MCM", "mcm", "prepid", "mcm_prepid"]);
+        let campaign = first_non_empty_str(obj, &["campaign", "era"])
+            .or_else(|| extract_campaign_from_metadata(dataset.as_deref(), mcm_prepid.as_deref()));
+        let accuracy = first_non_empty_str(obj, &["accuracy", "order"]);
 
         report.records.push(XsdbRecord {
             process_name,
@@ -287,6 +297,7 @@ pub fn parse_xsdb_json(input: &str) -> Result<XsdbSanitizeReport> {
             energy_tev,
             accuracy,
             mcm_prepid,
+            source_index: Some(idx),
         });
     }
 
@@ -345,13 +356,27 @@ impl XsdbSanitizeReport {
         }
     }
 
-    /// Emit a strictly valid `xsec-pack/0` TOML pack for all non-quarantined unique records.
+    /// Emit a strictly valid `xsec-pack/0` TOML pack using default in-memory provenance and
+    /// `license = "LicenseRef-Unspecified"`.
     ///
     /// Fails loudly with [`XsecError::AmbiguousMatch`] if duplicate `process_name` entries exist
     /// that are not cleanly disambiguated by distinct `campaign` tags.
     pub fn to_pack_toml(&self, pack_id: &str, edition: &str, sqrt_s_tev: f64) -> Result<String> {
+        let meta = ImportMeta::in_memory_from_sha256(self.input_sha256.as_deref());
+        self.to_pack_toml_with_meta(pack_id, edition, sqrt_s_tev, &meta)
+    }
+
+    /// Emit a strictly valid `xsec-pack/0` TOML pack with explicit provenance and license metadata.
+    pub fn to_pack_toml_with_meta(
+        &self,
+        pack_id: &str,
+        edition: &str,
+        sqrt_s_tev: f64,
+        meta: &ImportMeta,
+    ) -> Result<String> {
         validate_slug(pack_id)?;
         SqrtSGeV::from_tev(sqrt_s_tev)?;
+        validate_import_meta(meta, "xsdb")?;
         if edition.trim().is_empty() {
             return Err(XsecError::InvalidImport {
                 format: "xsdb",
@@ -447,10 +472,12 @@ impl XsdbSanitizeReport {
         let _ = writeln!(&mut out, "schema = \"xsec-pack/0\"");
         let _ = writeln!(&mut out, "id = {}", toml_quote(pack_id));
         let _ = writeln!(&mut out, "edition = {}", toml_quote(edition));
-        let _ = writeln!(&mut out, "license = \"CC-BY-4.0\"");
+        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
         out.push('\n');
         let _ = writeln!(&mut out, "[[source]]");
         let _ = writeln!(&mut out, "key = \"xsdb\"");
+        let _ = writeln!(&mut out, "kind = \"database\"");
+        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
         let _ = writeln!(&mut out, "see_also = \"CMS XSDB offline export\"");
 
         for (slug, rec) in resolved {
@@ -497,6 +524,11 @@ impl XsdbSanitizeReport {
             if let Some(mcm) = &rec.mcm_prepid {
                 let _ = writeln!(&mut out, "x-mcm-prepid = {}", toml_quote(mcm));
             }
+            let location = match rec.source_index {
+                Some(idx) => format!("record[{idx}] (process_name={})", rec.process_name),
+                None => format!("process_name={}", rec.process_name),
+            };
+            write_imported_origin_toml(&mut out, meta, &location, "xsdb", None);
             if let Some(rel) = rec.total_uncertainty_rel {
                 let _ = writeln!(&mut out, "[process.unc]");
                 let _ = writeln!(&mut out, "kind = \"rel\"");
@@ -526,6 +558,206 @@ fn record_matches_campaign(rec: &XsdbRecord, camp: &str) -> bool {
             .as_deref()
             .is_some_and(|m| campaign_matches(m, camp))
         || campaign_matches(&rec.process_name, camp)
+}
+
+/// Extract a CMS campaign/era tag (e.g. `Run3Summer22EE`, `RunIISummer20UL18`, `RunIISummer20UL16APV`)
+/// from a DAS path / `dataset_name` or McM `prepid` when an XSDB export omits a top-level `campaign`.
+fn extract_campaign_from_metadata(
+    dataset: Option<&str>,
+    mcm_prepid: Option<&str>,
+) -> Option<String> {
+    if let Some(ds) = dataset {
+        if let Some(camp) = extract_campaign_from_das(ds) {
+            return Some(camp);
+        }
+    }
+    if let Some(prep) = mcm_prepid {
+        if let Some(camp) = extract_campaign_from_prepid(prep) {
+            return Some(camp);
+        }
+    }
+    None
+}
+
+fn extract_campaign_from_das(ds: &str) -> Option<String> {
+    let parts: Vec<&str> = ds.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 {
+        let processed = parts[1];
+        let first_seg = processed.split('-').next().unwrap_or(processed);
+        if let Some(camp) = extract_cms_campaign_token(first_seg, Some(processed)) {
+            return Some(camp);
+        }
+    }
+    extract_cms_campaign_token(ds, Some(ds))
+}
+
+fn extract_campaign_from_prepid(prep: &str) -> Option<String> {
+    let parts: Vec<&str> = prep.split('-').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 3 {
+        if let Some(camp) = extract_cms_campaign_token(parts[1], Some(prep)) {
+            return Some(camp);
+        }
+    }
+    extract_cms_campaign_token(prep, Some(prep))
+}
+
+fn extract_cms_campaign_token(tok: &str, full_context: Option<&str>) -> Option<String> {
+    const RUN_PREFIXES: &[&str] = &["Phase2", "RunII", "Run3", "Run2", "RunI", ""];
+    const SEASONS: &[&str] = &["Summer", "Winter", "Spring", "Autumn", "Fall"];
+    const SUB_ERAS: &[&str] = &["BPix", "preVFP", "postVFP", "APV", "EE"];
+
+    let bytes = tok.as_bytes();
+    for i in 0..bytes.len() {
+        if !tok.is_char_boundary(i) {
+            continue;
+        }
+        // Require start-of-token or non-alphanumeric boundary before the campaign prefix.
+        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+            continue;
+        }
+        for &prefix in RUN_PREFIXES {
+            let Some(after_prefix) = strip_ascii_prefix_len(tok, i, prefix) else {
+                continue;
+            };
+            for &season in SEASONS {
+                let Some(after_season) = strip_ascii_prefix_len(tok, after_prefix, season) else {
+                    continue;
+                };
+                if after_season + 2 > bytes.len()
+                    || !bytes[after_season].is_ascii_digit()
+                    || !bytes[after_season + 1].is_ascii_digit()
+                {
+                    continue;
+                }
+                let mut end = after_season + 2;
+                // Optional `UL\d\d` suffix (e.g. `RunIISummer20UL18`, `RunIISummer20UL16`).
+                if end + 4 <= bytes.len()
+                    && bytes[end..end + 2].eq_ignore_ascii_case(b"ul")
+                    && bytes[end + 2].is_ascii_digit()
+                    && bytes[end + 3].is_ascii_digit()
+                {
+                    end += 4;
+                }
+                // Optional immediately attached (or `_`/`-`-delimited) sub-era tag.
+                let mut has_sub_era = false;
+                let sub_start = if end < bytes.len() && matches!(bytes[end], b'_' | b'-') {
+                    end + 1
+                } else {
+                    end
+                };
+                for &sub in SUB_ERAS {
+                    if let Some(after_sub) = strip_ascii_prefix_len(tok, sub_start, sub) {
+                        if sub.eq_ignore_ascii_case("ee")
+                            && after_sub < bytes.len()
+                            && bytes[after_sub].eq_ignore_ascii_case(&b'e')
+                        {
+                            continue;
+                        }
+                        end = after_sub;
+                        has_sub_era = true;
+                        break;
+                    }
+                }
+                if !tok.is_char_boundary(end) {
+                    continue;
+                }
+                let mut camp = tok[i..end].to_string();
+                // Handle CMS UL16 APV naming where `APV` appears after the data tier
+                // (e.g. `RunIISummer20UL16MiniAODAPVv2` or `RunIISummer20UL16wmLHEGSAPV`)
+                // or `preVFP` appears in the Global Tag.
+                if !has_sub_era && camp.to_ascii_lowercase().ends_with("ul16") {
+                    let tail = &tok[end..];
+                    if tail_indicates_apv(tail)
+                        || full_context.is_some_and(context_indicates_prevfp)
+                    {
+                        camp.push_str("APV");
+                    }
+                }
+                return Some(camp);
+            }
+        }
+    }
+
+    // Fallback: standalone `UL\d\d` era token (e.g. `UL16APV`, `UL18`).
+    for i in 0..bytes.len() {
+        if !tok.is_char_boundary(i) || (i > 0 && bytes[i - 1].is_ascii_alphanumeric()) {
+            continue;
+        }
+        if i + 4 <= bytes.len()
+            && bytes[i..i + 2].eq_ignore_ascii_case(b"ul")
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 3].is_ascii_digit()
+        {
+            let mut end = i + 4;
+            let sub_start = if end < bytes.len() && matches!(bytes[end], b'_' | b'-') {
+                end + 1
+            } else {
+                end
+            };
+            for &sub in &["preVFP", "postVFP", "APV"] {
+                if let Some(after_sub) = strip_ascii_prefix_len(tok, sub_start, sub) {
+                    end = after_sub;
+                    break;
+                }
+            }
+            if (end == bytes.len() || !bytes[end].is_ascii_alphanumeric())
+                && tok.is_char_boundary(end)
+            {
+                return Some(tok[i..end].to_string());
+            }
+        }
+    }
+
+    None
+}
+
+fn strip_ascii_prefix_len(s: &str, start: usize, prefix: &str) -> Option<usize> {
+    let end = start + prefix.len();
+    let bytes = s.as_bytes();
+    if end <= bytes.len() && bytes[start..end].eq_ignore_ascii_case(prefix.as_bytes()) {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+fn tail_indicates_apv(tail: &str) -> bool {
+    let bytes = tail.as_bytes();
+    let mut offset = 0usize;
+    while offset + 3 <= bytes.len() {
+        if bytes[offset..offset + 3].eq_ignore_ascii_case(b"apv") {
+            let after = offset + 3;
+            let boundary_ok = after == bytes.len()
+                || !bytes[after].is_ascii_alphabetic()
+                || (bytes[after].eq_ignore_ascii_case(&b'v')
+                    && after + 1 < bytes.len()
+                    && bytes[after + 1].is_ascii_digit());
+            if boundary_ok {
+                return true;
+            }
+        }
+        offset += 1;
+    }
+    false
+}
+
+fn context_indicates_prevfp(ctx: &str) -> bool {
+    let lower = ctx.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = b"prevfp";
+    let mut offset = 0usize;
+    while offset + needle.len() <= bytes.len() {
+        if &bytes[offset..offset + needle.len()] == needle {
+            let before_ok = offset == 0 || !bytes[offset - 1].is_ascii_alphanumeric();
+            let after = offset + needle.len();
+            let after_ok = after == bytes.len() || !bytes[after].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        offset += 1;
+    }
+    false
 }
 
 fn parse_energy_tev_value(val: &serde_json::Value) -> Option<f64> {
@@ -672,8 +904,11 @@ fn parse_xsdb_uncertainty(
                 .as_f64()
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| format!("non-finite uncertainty '{n}'"))?;
-            let abs_pb = v.abs();
-            Ok(Some((abs_pb / xsec_pb, abs_pb)))
+            // Negative (e.g. -1, -1.0) or zero (0, 0.0) XSDB values are unknown/absent sentinels.
+            if v <= 0.0 {
+                return Ok(None);
+            }
+            Ok(Some((v / xsec_pb, v)))
         }
         serde_json::Value::String(s) => {
             let trimmed = s.trim();
@@ -681,9 +916,10 @@ fn parse_xsdb_uncertainty(
                 return Ok(None);
             }
             let stripped = trimmed
-                .trim_start_matches("+-")
-                .trim_start_matches("+/-")
-                .trim_start_matches('±')
+                .strip_prefix("+/-")
+                .or_else(|| trimmed.strip_prefix("+-"))
+                .or_else(|| trimmed.strip_prefix('±'))
+                .unwrap_or(trimmed)
                 .trim();
             if let Some(pct_body) = stripped.strip_suffix('%') {
                 let pct: f64 = pct_body
@@ -693,7 +929,10 @@ fn parse_xsdb_uncertainty(
                 if !pct.is_finite() {
                     return Err(format!("non-finite percent uncertainty '{trimmed}'"));
                 }
-                let rel = pct.abs() * 0.01;
+                if pct <= 0.0 {
+                    return Ok(None);
+                }
+                let rel = pct * 0.01;
                 Ok(Some((rel, rel * xsec_pb)))
             } else {
                 let (num_str, unit) = split_optional_unit(stripped);
@@ -703,7 +942,10 @@ fn parse_xsdb_uncertainty(
                 if !v.is_finite() {
                     return Err(format!("non-finite uncertainty '{trimmed}'"));
                 }
-                let abs_pb = v.abs() * unit.unwrap_or(XsecUnit::Pb).to_pb_factor();
+                if v <= 0.0 {
+                    return Ok(None);
+                }
+                let abs_pb = v * unit.unwrap_or(XsecUnit::Pb).to_pb_factor();
                 Ok(Some((abs_pb / xsec_pb, abs_pb)))
             }
         }
@@ -742,6 +984,7 @@ fn split_optional_unit(s: &str) -> (&str, Option<XsecUnit>) {
 mod tests {
     use super::*;
     use crate::pack::Pack;
+    use crate::provenance::{EntryOrigin, SourceKind};
 
     const SYNTH_XSDB: &str = include_str!("../../tests/fixtures/xsdb_synthetic_defects.json");
 
@@ -878,9 +1121,17 @@ mod tests {
         let toml_out = report
             .to_pack_toml("cms-xsdb-synth", "2026.01", 13.6)
             .expect("campaign-disambiguated XSDB emits valid TOML");
+        assert!(toml_out.contains("license = \"LicenseRef-Unspecified\""));
+        assert!(!toml_out.contains("CC-BY-4.0"));
         let pack = Pack::from_toml_str(&toml_out, |_| None)
             .expect("emitted XSDB pack TOML must parse cleanly");
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
+        assert_eq!(pack.sources["xsdb"].kind, Some(SourceKind::Database));
         assert_eq!(pack.processes.len(), 6);
+        assert!(pack.processes.iter().all(|p| matches!(
+            p.origin,
+            Some(EntryOrigin::Imported { ref importer, .. }) if importer == "xsdb"
+        )));
     }
 
     #[test]
@@ -932,5 +1183,205 @@ mod tests {
             rep_nc.to_pack_toml("cms-xsdb-nocamp", "2026.01", 13.6),
             Err(XsecError::AmbiguousMatch { .. })
         ));
+    }
+
+    #[test]
+    fn xsdb_negative_or_zero_uncertainty_is_unknown() {
+        let json = r#"[
+            {"process_name": "NegStrInt", "cross_section": "100.0", "total_uncertainty": "-1", "kFactor": "1.0"},
+            {"process_name": "NegStrFloat", "cross_section": "100.0", "total_uncertainty": "-1.0", "kFactor": "1.0"},
+            {"process_name": "NegNum", "cross_section": "100.0", "total_uncertainty": -1, "kFactor": "1.0"},
+            {"process_name": "ZeroStrInt", "cross_section": "100.0", "total_uncertainty": "0", "kFactor": "1.0"},
+            {"process_name": "ZeroStrFloat", "cross_section": "100.0", "total_uncertainty": "0.0", "kFactor": "1.0"},
+            {"process_name": "ZeroNum", "cross_section": "100.0", "total_uncertainty": 0.0, "kFactor": "1.0"},
+            {"process_name": "ZeroPct", "cross_section": "100.0", "total_uncertainty": "0%", "kFactor": "1.0"},
+            {"process_name": "NegPct", "cross_section": "100.0", "total_uncertainty": "-2.5%", "kFactor": "1.0"},
+            {"process_name": "NoneStr", "cross_section": "100.0", "total_uncertainty": "none", "kFactor": "1.0"},
+            {"process_name": "EmptyStr", "cross_section": "100.0", "total_uncertainty": "", "kFactor": "1.0"},
+            {"process_name": "ValidUnc", "cross_section": "100.0", "total_uncertainty": "2.5", "kFactor": "1.0"}
+        ]"#;
+        let rep = parse_xsdb_json(json).expect("sentinel uncertainties parse cleanly");
+        assert_eq!(rep.records.len(), 11);
+        assert!(
+            !rep.warnings
+                .iter()
+                .any(|w| w.code == "XSDB_INVALID_UNCERTAINTY"),
+            "sentinels should be silently treated as unknown, got warnings: {:?}",
+            rep.warnings
+        );
+
+        for name in [
+            "NegStrInt",
+            "NegStrFloat",
+            "NegNum",
+            "ZeroStrInt",
+            "ZeroStrFloat",
+            "ZeroNum",
+            "ZeroPct",
+            "NegPct",
+            "NoneStr",
+            "EmptyStr",
+        ] {
+            let rec = rep.resolve_unique(name, None).unwrap();
+            assert!(
+                rec.total_uncertainty_rel.is_none() && rec.total_uncertainty_pb.is_none(),
+                "{name} must treat negative/zero/empty sentinel as unknown (None), got rel={:?} pb={:?}",
+                rec.total_uncertainty_rel,
+                rec.total_uncertainty_pb
+            );
+        }
+
+        let valid = rep.resolve_unique("ValidUnc", None).unwrap();
+        assert!((valid.total_uncertainty_pb.unwrap() - 2.5).abs() < 1e-12);
+        assert!((valid.total_uncertainty_rel.unwrap() - 0.025).abs() < 1e-12);
+
+        // Only the 1 valid uncertainty emits [process.unc] in TOML!
+        let toml_out = rep
+            .to_pack_toml("cms-xsdb-sentinels", "2026.01", 13.6)
+            .unwrap();
+        assert_eq!(toml_out.matches("[process.unc]").count(), 1);
+        let pack = Pack::from_toml_str(&toml_out, |_| None).unwrap();
+        assert_eq!(pack.processes.len(), 11);
+    }
+
+    #[test]
+    fn xsdb_real_shaped_campaign_free_dump_disambiguates_from_das_and_prepid() {
+        let dump = r#"[
+            {
+                "process_name": "TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8",
+                "DAS": "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22NanoAODv12-130X_mcRun3_2022_realistic_v5-v2/NANOAODSIM",
+                "MCM": "TOP-Run3Summer22wmLHEGS-00018",
+                "created": "2024-03-11T10:15:00Z",
+                "energy": "13.6",
+                "cross_section": "96.82",
+                "total_uncertainty": "-1",
+                "kFactor": "1.0",
+                "accuracy": "NLO"
+            },
+            {
+                "process_name": "TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8",
+                "DAS": "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EENanoAODv12-130X_mcRun3_2022_realistic_postEE_v6-v2/NANOAODSIM",
+                "MCM": "TOP-Run3Summer22EEwmLHEGS-00042",
+                "created": "2024-03-12T14:20:00Z",
+                "energy": "13.6",
+                "cross_section": "97.50",
+                "total_uncertainty": "0.0",
+                "kFactor": "1.0",
+                "accuracy": "NLO"
+            },
+            {
+                "process_name": "WJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8",
+                "dataset_name": "/WJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8/RunIISummer20UL16MiniAODv2-106X_mcRun2_asymptotic_v17-v1/MINIAODSIM",
+                "prepid": "SMP-RunIISummer20UL16wmLHEGS-00004",
+                "energy": "13",
+                "cross_section": "61526.7",
+                "total_uncertainty": "2%",
+                "kFactor": "1.21"
+            },
+            {
+                "process_name": "WJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8",
+                "dataset_name": "/WJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8/RunIISummer20UL16MiniAODAPVv2-106X_mcRun2_asymptotic_preVFP_v11-v1/MINIAODSIM",
+                "prepid": "SMP-RunIISummer20UL16wmLHEGSAPV-00005",
+                "energy": "13",
+                "cross_section": "61500.0",
+                "total_uncertainty": "-1.0",
+                "kFactor": "1.21"
+            },
+            {
+                "process_name": "DYJetsToLL_M-50_TuneCP5_13TeV-amcatnloFXFX-pythia8",
+                "prepid": "SMP-RunIISummer20UL18wmLHEGS-00012",
+                "energy": "13",
+                "cross_section": "6529.0",
+                "total_uncertainty": "1.5%",
+                "kFactor": "1.0"
+            }
+        ]"#;
+
+        let rep = parse_xsdb_json(dump).expect("real-shaped XSDB dump parses cleanly");
+        assert_eq!(rep.records.len(), 5);
+
+        let r22 = rep
+            .resolve_unique("TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8", Some("Summer22"))
+            .unwrap();
+        let r22ee = rep
+            .resolve_unique(
+                "TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8",
+                Some("Summer22EE"),
+            )
+            .unwrap();
+        assert_eq!(r22.campaign.as_deref(), Some("Run3Summer22"));
+        assert_eq!(r22ee.campaign.as_deref(), Some("Run3Summer22EE"));
+        assert!(r22.total_uncertainty_rel.is_none());
+        assert!(r22ee.total_uncertainty_rel.is_none());
+
+        let r_ul16 = rep
+            .resolve_unique("WJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8", Some("UL16"))
+            .unwrap();
+        let r_ul16apv = rep
+            .resolve_unique(
+                "WJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8",
+                Some("UL16APV"),
+            )
+            .unwrap();
+        assert_eq!(r_ul16.campaign.as_deref(), Some("RunIISummer20UL16"));
+        assert_eq!(r_ul16apv.campaign.as_deref(), Some("RunIISummer20UL16APV"));
+
+        let r_ul18 = rep
+            .resolve_unique(
+                "DYJetsToLL_M-50_TuneCP5_13TeV-amcatnloFXFX-pythia8",
+                Some("UL18"),
+            )
+            .unwrap();
+        assert_eq!(r_ul18.campaign.as_deref(), Some("RunIISummer20UL18"));
+
+        let meta = ImportMeta::from_content("xsdb_dump.json", dump);
+        let toml_out = rep
+            .to_pack_toml_with_meta("cms-xsdb-real", "2026.01", 13.6, &meta)
+            .expect("distinct extracted eras disambiguate cleanly into valid pack TOML");
+        let pack = Pack::from_toml_str(&toml_out, |_| None).unwrap();
+        assert_eq!(pack.processes.len(), 5);
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
+        assert!(pack.processes.iter().all(|p| matches!(
+            p.origin,
+            Some(EntryOrigin::Imported { ref file, ref sha256, ref importer, .. })
+                if file == "xsdb_dump.json" && sha256 == &meta.input_sha256 && importer == "xsdb"
+        )));
+
+        // Unresolved identical-era tie (two Run3Summer22EE entries for same process_name)
+        // MUST STILL fail loudly with AmbiguousMatch!
+        let same_era_tie = r#"[
+            {
+                "process_name": "TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8",
+                "DAS": "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EENanoAODv12-v1/NANOAODSIM",
+                "cross_section": "97.50"
+            },
+            {
+                "process_name": "TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8",
+                "DAS": "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EENanoAODv12-v2/NANOAODSIM",
+                "cross_section": "98.10"
+            }
+        ]"#;
+        let tie_rep = parse_xsdb_json(same_era_tie).unwrap();
+        assert!(matches!(
+            tie_rep.to_pack_toml("cms-xsdb-tie", "2026.01", 13.6),
+            Err(XsecError::AmbiguousMatch { .. })
+        ));
+    }
+
+    #[test]
+    fn xsdb_real_format_nocampaign_fixture_roundtrips() {
+        const NOCAMP_FIXTURE: &str =
+            include_str!("../../tests/fixtures/xsdb_real_format_nocampaign.json");
+        let rep = parse_xsdb_json(NOCAMP_FIXTURE).expect("real-format fixture parses cleanly");
+        assert_eq!(rep.records.len(), 5);
+        assert!(rep.quarantined.is_empty());
+        let meta = ImportMeta::from_content("xsdb_real_format_nocampaign.json", NOCAMP_FIXTURE);
+        let toml_out = rep
+            .to_pack_toml_with_meta("cms-xsdb-nocamp", "2026.01", 13.6, &meta)
+            .unwrap();
+        assert_eq!(toml_out.matches("[process.unc]").count(), 2);
+        let pack = Pack::from_toml_str(&toml_out, |_| None).unwrap();
+        assert_eq!(pack.processes.len(), 5);
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
     }
 }
