@@ -356,10 +356,16 @@ pub struct CorrelatedYieldShift {
 pub struct LedgerSample {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub era: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub campaign: Option<String>,
     pub sqrt_s_gev: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, f64>,
     pub xsec_pb: f64,
     pub lumi_inv_pb: f64,
     pub sum_gen_weights: f64,
@@ -855,9 +861,12 @@ pub fn build_ledger(
             input.name.clone(),
             LedgerSample {
                 name: input.name.clone(),
+                dataset: ls.dataset.clone(),
                 era: resolved_era,
                 campaign: ls.campaign.clone(),
                 sqrt_s_gev: ls.sqrt_s_gev,
+                process: ls.process.clone(),
+                params: ls.params.clone(),
                 xsec_pb: norm_zero(xsec_pb),
                 lumi_inv_pb: lumi.inv_pb(),
                 sum_gen_weights: norm_zero(input.sum_gen_weights),

@@ -822,9 +822,12 @@ mod tests {
             "Sig".to_string(),
             LedgerSample {
                 name: "Sig".into(),
+                dataset: None,
                 era: Some("2022EE".into()),
                 campaign: None,
                 sqrt_s_gev: 13600,
+                process: None,
+                params: BTreeMap::new(),
                 xsec_pb: 1.0,
                 lumi_inv_pb: 1000.0,
                 sum_gen_weights: 10_000.0,

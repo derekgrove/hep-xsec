@@ -695,9 +695,12 @@ params = { m_h = 125.045 }
             "TT_22EE".to_string(),
             LedgerSample {
                 name: "TT_22EE".into(),
+                dataset: None,
                 era: Some("2022EE".into()),
                 campaign: Some("Summer22EE".into()),
                 sqrt_s_gev: 13600,
+                process: None,
+                params: BTreeMap::new(),
                 xsec_pb: 923.6,
                 lumi_inv_pb: 26670.0,
                 sum_gen_weights: 1_000_000.0,

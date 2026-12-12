@@ -82,6 +82,7 @@ pub enum ReweightKind {
 /// Per-sample reweight factor and safety verdict.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReweightEntry {
     pub name: String,
     pub status: ReweightStatus,
@@ -100,6 +101,63 @@ pub struct ReweightEntry {
     pub new_refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derivation: Option<Derivation>,
+}
+
+impl ReweightEntry {
+    /// Validate internal status, `must_reskim`, `scale_factor`, and derivation invariants.
+    pub fn validate(&self) -> Result<()> {
+        let expect_blocked = self.status == ReweightStatus::MustReskim;
+        if self.must_reskim != expect_blocked {
+            return Err(XsecError::InvalidLock(format!(
+                "reweight entry '{}' has inconsistent status ({:?}) and must_reskim ({})",
+                self.name, self.status, self.must_reskim
+            )));
+        }
+        if let Some(v) = self.old_value {
+            if !v.is_finite() {
+                return Err(XsecError::InvalidValue {
+                    field: "reweight_old_value",
+                    value: v,
+                    reason: "must be finite",
+                });
+            }
+        }
+        if let Some(v) = self.new_value {
+            if !v.is_finite() {
+                return Err(XsecError::InvalidValue {
+                    field: "reweight_new_value",
+                    value: v,
+                    reason: "must be finite",
+                });
+            }
+        }
+        if self.must_reskim {
+            if self.scale_factor.is_some() {
+                return Err(XsecError::InvalidLock(format!(
+                    "reweight entry '{}' is must_reskim=true but carries a non-null scale_factor",
+                    self.name
+                )));
+            }
+        } else {
+            let Some(sf) = self.scale_factor else {
+                return Err(XsecError::InvalidLock(format!(
+                    "reweight entry '{}' is safe/unchanged but missing scale_factor",
+                    self.name
+                )));
+            };
+            if !sf.is_finite() || sf <= 0.0 {
+                return Err(XsecError::InvalidValue {
+                    field: "reweight_scale_factor",
+                    value: sf,
+                    reason: "must be finite and strictly positive",
+                });
+            }
+        }
+        if let Some(d) = &self.derivation {
+            let _ = d.recompute_value()?;
+        }
+        Ok(())
+    }
 }
 
 /// Complete, auditable reweight plan between two pinned snapshots (`xsec-reweight/0`).
