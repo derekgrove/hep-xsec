@@ -12,16 +12,18 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
 repository = "https://gitlab.cern.ch/dgrove/hep-xsec"
+homepage = "https://gitlab.cern.ch/dgrove/hep-xsec"
+documentation = "https://docs.rs/hep-xsec"
 edition = "2021"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-hep-xsec = { path = "crates/hep-xsec", version = "0.1.0" }
-hep-xsec-data = { path = "crates/hep-xsec-data", version = "0.1.0" }
+hep-xsec = { path = "crates/hep-xsec", version = "0.2.0" }
+hep-xsec-data = { path = "crates/hep-xsec-data", version = "0.2.0" }
 libm = "0.2.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
