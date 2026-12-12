@@ -1504,3 +1504,603 @@ source = "CMS AN 2026-001"
         );
     }
 }
+
+// ============================================================================
+// Wave 3 Audit Regression Tests (B1, B6, M4 + live pdflatex, M5, m2)
+// ============================================================================
+
+#[test]
+fn b1_product_independent_folds_empty_component_given_factors_into_total_component() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let e13 = SqrtSGeV::from_tev(13.0).unwrap();
+    let mh = BTreeMap::from([("m_h".to_string(), 125.09)]);
+
+    let bbh = reg.lookup("lhc-higgs-wg@yr4:bbh", e13, &mh).unwrap();
+    let (_, br_bb_rec) = reg.resolve_br("lhc-higgs-wg@yr4:br_h_to_bb").unwrap();
+    let (_, br_bb_unc) = br_bb_rec.evaluate(&mh).unwrap();
+    assert!(bbh.eval.unc.components.is_empty());
+    assert!(!br_bb_unc.components.is_empty());
+
+    let prod = TheoryUnc::product_independent(&[&bbh.eval.unc, &br_bb_unc]).unwrap();
+    assert_eq!(prod.total_rule, hep_xsec::TotalRule::Given);
+    let total_comp = prod
+        .components
+        .get("total")
+        .expect("empty-component bbH factor must be folded into untagged 'total' component");
+    assert!(total_comp.correlation.is_none());
+    let bbh_tot = bbh.eval.unc.total().unwrap();
+    assert!((total_comp.down - bbh_tot.down).abs() < 1e-12);
+    assert!((total_comp.up - bbh_tot.up).abs() < 1e-12);
+
+    // `given_total` remains exact quadrature of `bbh` total and `br_h_to_bb` given_total.
+    let br_tot = br_bb_unc.total().unwrap();
+    let prod_tot = prod.total().unwrap();
+    assert!((prod_tot.down - libm::sqrt(bbh_tot.down.powi(2) + br_tot.down.powi(2))).abs() < 1e-12);
+    assert!((prod_tot.up - libm::sqrt(bbh_tot.up.powi(2) + br_tot.up.powi(2))).abs() < 1e-12);
+    assert!(prod.components.contains_key("thu"));
+    assert!(prod.components.contains_key("pu_mq"));
+    assert!(prod.components.contains_key("pu_alphas"));
+
+    // Multiplying TWO empty-component factors combines them in quadrature inside `"total"`.
+    let (_, br_4l_rec) = reg.resolve_br("lhc-higgs-wg@yr4:br_h_to_4l").unwrap();
+    let (_, br_4l_unc) = br_4l_rec.evaluate(&mh).unwrap();
+    assert!(br_4l_unc.components.is_empty());
+    let prod_two = TheoryUnc::product_independent(&[&bbh.eval.unc, &br_4l_unc]).unwrap();
+    let br4l_tot = br_4l_unc.total().unwrap();
+    let tot_two = prod_two.components.get("total").unwrap();
+    assert!(
+        (tot_two.down - libm::sqrt(bbh_tot.down.powi(2) + br4l_tot.down.powi(2))).abs() < 1e-12
+    );
+    assert!((tot_two.up - libm::sqrt(bbh_tot.up.powi(2) + br4l_tot.up.powi(2))).abs() < 1e-12);
+}
+
+#[test]
+fn b6_sum_processes_with_provenance_enforces_units_and_auto_converts_fb_to_pb() {
+    use hep_xsec::{CrossSection, XsecUnit};
+
+    let unc_zero = TheoryUnc::zero();
+    let pb_deriv = Derivation::Transcribed {
+        pack_id: "test".into(),
+        edition: "2026".into(),
+        entry_id: "test:a".into(),
+        coords: BTreeMap::new(),
+        source_key: "Test:2026".into(),
+        locator: Some("Table 1".into()),
+        printed: Some("2.0 pb".into()),
+        unit: Some(XsecUnit::Pb),
+        value: 2.0,
+        symbol: None,
+    };
+
+    // 1. 1.0 fb derivation paired with 1.0 pb cross section (1000x mismatch!) MUST be rejected.
+    let bad_fb_deriv = Derivation::Transcribed {
+        pack_id: "test".into(),
+        edition: "2026".into(),
+        entry_id: "test:b".into(),
+        coords: BTreeMap::new(),
+        source_key: "Test:2026".into(),
+        locator: Some("Table 1".into()),
+        printed: Some("1.0 fb".into()),
+        unit: Some(XsecUnit::Fb),
+        value: 1.0,
+        symbol: None,
+    };
+    assert!(TheoryUnc::sum_processes_with_provenance(
+        &[
+            ProvenanceSumTerm {
+                pack_id: "test",
+                xsec: CrossSection::from_pb(1.0).unwrap(),
+                unc: &unc_zero,
+                derivation: &bad_fb_deriv,
+            },
+            ProvenanceSumTerm {
+                pack_id: "test",
+                xsec: CrossSection::from_pb(2.0).unwrap(),
+                unc: &unc_zero,
+                derivation: &pb_deriv,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .is_err());
+
+    // 2. Dimensionless derivation (unit = None) MUST be rejected.
+    let dimensionless = Derivation::Literal {
+        label: "dimless".into(),
+        unit_label: None,
+        value: 1.0,
+        note: None,
+    };
+    assert!(TheoryUnc::sum_processes_with_provenance(
+        &[ProvenanceSumTerm {
+            pack_id: "test",
+            xsec: CrossSection::from_pb(1.0).unwrap(),
+            unc: &unc_zero,
+            derivation: &dimensionless,
+        }],
+        &BTreeSet::new(),
+    )
+    .is_err());
+
+    // 3. Valid 1000.0 fb derivation paired with 1.0 pb cross section auto-wraps in `UnitConversion`.
+    let valid_fb_deriv = Derivation::Transcribed {
+        pack_id: "test".into(),
+        edition: "2026".into(),
+        entry_id: "test:b".into(),
+        coords: BTreeMap::new(),
+        source_key: "Test:2026".into(),
+        locator: Some("Table 1".into()),
+        printed: Some("1000.0 fb".into()),
+        unit: Some(XsecUnit::Fb),
+        value: 1000.0,
+        symbol: None,
+    };
+    let res = TheoryUnc::sum_processes_with_provenance(
+        &[
+            ProvenanceSumTerm {
+                pack_id: "test",
+                xsec: CrossSection::from_pb(1.0).unwrap(),
+                unc: &unc_zero,
+                derivation: &valid_fb_deriv,
+            },
+            ProvenanceSumTerm {
+                pack_id: "test",
+                xsec: CrossSection::from_pb(2.0).unwrap(),
+                unc: &unc_zero,
+                derivation: &pb_deriv,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert!((res.xsec.pb() - 3.0).abs() < 1e-12);
+    assert!((res.derivation.recompute_value().unwrap() - 3.0).abs() < 1e-12);
+    match &res.derivation {
+        Derivation::Sum { terms, .. } => {
+            assert!(matches!(
+                terms[0],
+                Derivation::UnitConversion {
+                    from: XsecUnit::Fb,
+                    to: XsecUnit::Pb,
+                    ..
+                }
+            ));
+        }
+        other => panic!("expected Derivation::Sum, got {other:?}"),
+    }
+}
+
+#[test]
+fn m5_cross_pack_pdf_alphas_coalescing_enforces_guard_and_never_promotes_tags() {
+    use hep_xsec::{CrossSection, ProcessSumTerm, TotalRule, UncComponent, XsecError, XsecUnit};
+
+    // Pack A: tagged `pdf` ("pdf4lhc21") + UNTAGGED `alphas` (None)
+    let u_a = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([
+            (
+                "pdf".to_string(),
+                UncComponent::new(0.03, 0.03, Some("pdf4lhc21".to_string())).unwrap(),
+            ),
+            (
+                "alphas".to_string(),
+                UncComponent::new(0.04, 0.04, None).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    // Pack B: tagged `pdf_alphas` ("pdf4lhc21")
+    let u_b = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([(
+            "pdf_alphas".to_string(),
+            UncComponent::new(0.05, 0.05, Some("pdf4lhc21".to_string())).unwrap(),
+        )]),
+    )
+    .unwrap();
+
+    // 1. Without declaring "alphas" cross-pack uncorrelated: MUST fail with UncorrelatedCrossPackSum on "alphas"!
+    let err = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "pack-a",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_a,
+            },
+            ProcessSumTerm {
+                pack_id: "pack-b",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_b,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, XsecError::UncorrelatedCrossPackSum { ref component, .. } if component == "alphas"),
+        "expected UncorrelatedCrossPackSum on 'alphas', got {err:?}"
+    );
+
+    // 2. Declaring "alphas" cross-pack uncorrelated succeeds, does NOT promote Pack A's coalesced
+    //    `pdf_alphas` to `"pdf4lhc21"` (combines in quadrature, NOT linearly!), and emits the
+    //    `(declared cross-pack uncorrelated)` note in `sum_processes_with_provenance`.
+    let declared = BTreeSet::from(["alphas".to_string()]);
+    let d_a = Derivation::Transcribed {
+        pack_id: "pack-a".into(),
+        edition: "2026".into(),
+        entry_id: "pack-a:proc_a".into(),
+        coords: BTreeMap::new(),
+        source_key: "A:2026".into(),
+        locator: None,
+        printed: None,
+        unit: Some(XsecUnit::Pb),
+        value: 10.0,
+        symbol: None,
+    };
+    let d_b = Derivation::Transcribed {
+        pack_id: "pack-b".into(),
+        edition: "2026".into(),
+        entry_id: "pack-b:proc_b".into(),
+        coords: BTreeMap::new(),
+        source_key: "B:2026".into(),
+        locator: None,
+        printed: None,
+        unit: Some(XsecUnit::Pb),
+        value: 10.0,
+        symbol: None,
+    };
+    let res = TheoryUnc::sum_processes_with_provenance(
+        &[
+            ProvenanceSumTerm {
+                pack_id: "pack-a",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_a,
+                derivation: &d_a,
+            },
+            ProvenanceSumTerm {
+                pack_id: "pack-b",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_b,
+                derivation: &d_b,
+            },
+        ],
+        &declared,
+    )
+    .unwrap();
+    // Pack A coalesced pdf_alphas = sqrt(0.03^2 + 0.04^2) = 0.05 (abs = 0.5 pb, untagged).
+    // Pack B pdf_alphas = 0.05 (abs = 0.5 pb, tag="pdf4lhc21").
+    // Quadrature sum = sqrt(0.5^2 + 0.5^2) / 20 = 0.05 / sqrt(2), NOT linear 0.05!
+    let expected_quad = 0.05 / libm::sqrt(2.0);
+    assert!(
+        (res.unc.components["pdf_alphas"].down - expected_quad).abs() < 1e-12,
+        "expected quadrature {expected_quad}, got {}",
+        res.unc.components["pdf_alphas"].down
+    );
+    assert!(res.unc.components["pdf_alphas"].correlation.is_none());
+    assert!(
+        res.unc_derivation
+            .notes
+            .iter()
+            .any(|n| n.contains("(declared cross-pack uncorrelated)")),
+        "missing cross-pack uncorrelated note: {:?}",
+        res.unc_derivation.notes
+    );
+
+    // 3. Distinct tags on `pdf` ("tag1") vs `alphas` ("tag2") MUST NOT silently promote `alphas` to `"tag1"`.
+    let u_diff_tags = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([
+            (
+                "pdf".to_string(),
+                UncComponent::new(0.03, 0.03, Some("tag1".to_string())).unwrap(),
+            ),
+            (
+                "alphas".to_string(),
+                UncComponent::new(0.04, 0.04, Some("tag2".to_string())).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let u_tag1 = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([(
+            "pdf_alphas".to_string(),
+            UncComponent::new(0.05, 0.05, Some("tag1".to_string())).unwrap(),
+        )]),
+    )
+    .unwrap();
+    let (_, diff_unc) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "pack-a",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_diff_tags,
+            },
+            ProcessSumTerm {
+                pack_id: "pack-b",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_tag1,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert!((diff_unc.components["pdf_alphas"].down - expected_quad).abs() < 1e-12);
+    assert!(diff_unc.components["pdf_alphas"].correlation.is_none());
+}
+
+#[test]
+fn m4_and_m2_provenance_latex_pb_inv_compiles_with_pdflatex_and_interp_bounds_checked() {
+    use hep_xsec::{
+        build_ledger, plan_reweight, AxisScale, LedgerManifest, LedgerOptions, SignedNormPolicy,
+    };
+
+    let reg = hep_xsec::bundled_registry().unwrap();
+
+    // 1. M4 + m2: Ledger `explain_sample` (contains `pb^-1` literal AND negative `sumW` with power `-1`)
+    //    plus lock reweight `explain_sample` (duplicate `\sigma(pp \to t\bar{t})` symbols on new/old!).
+    let m1 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_22^tilde~ref"
+process = "lhc-top:ttbar"
+filter_eff = 0.5
+"#,
+    )
+    .unwrap();
+    let m2 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_22^tilde~ref"
+process = "lhc-top:ttbar"
+filter_eff = 0.6
+"#,
+    )
+    .unwrap();
+    let l1 = build_lock(&m1, &reg, LockOptions::new()).unwrap().lock;
+    let l2 = build_lock(&m2, &reg, LockOptions::new()).unwrap().lock;
+
+    let lm = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 26.67
+[[sample]]
+name = "TT_22^tilde~ref"
+sum_gen_weights = 50000.0
+n_events_raw = 50000
+"#,
+    )
+    .unwrap();
+    let led = build_ledger(&lm, &l1, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let rep_w = led
+        .explain_sample("TT_22^tilde~ref", &l1, Some(&reg))
+        .unwrap();
+    let tex_w = rep_w.render_latex();
+    assert_latex_has_no_bare_specials("ledger explain_sample special chars", &tex_w);
+    // Special chars (`^`, `~`) MUST be inside `\text{...}` (never `\mathrm{...}` where `\textasciicircum` fails pdflatex!).
+    assert!(
+        tex_w.contains("\\text{sigma\\_eff(TT\\_22\\textasciicircum{}tilde\\textasciitilde{}ref)}"),
+        "expected \\text{{...}} wrapping escaped special chars in LaTeX:\n{tex_w}"
+    );
+    assert!(
+        !tex_w.contains("\\mathrm{sigma"),
+        "invalid \\textasciicircum inside \\mathrm:\n{tex_w}"
+    );
+
+    // Direct `Derivation::Literal` with `unit_label: Some("pb^-1")` renders `\text{pb\textasciicircum{}-1}` inside `align*`!
+    let rep_lumi = ExplainReport::from_derivation(
+        "L_Run3",
+        Some(13.6),
+        Derivation::Literal {
+            label: "L_Run3".into(),
+            unit_label: Some("pb^-1".into()),
+            value: 26670.0,
+            note: Some("Run 3 luminosity".into()),
+        },
+        None,
+        BTreeMap::new(),
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let tex_lumi = rep_lumi.render_latex();
+    assert_latex_has_no_bare_specials("literal pb^-1", &tex_lumi);
+    assert!(
+        tex_lumi.contains("\\text{pb\\textasciicircum{}-1}"),
+        "expected \\text{{pb\\textasciicircum{{}}-1}} in Literal LaTeX:\n{tex_lumi}"
+    );
+    assert!(
+        !tex_lumi.contains("\\mathrm{pb\\textasciicircum"),
+        "invalid \\textasciicircum inside \\mathrm:\n{tex_lumi}"
+    );
+
+    // Reweight ratio with identical child symbol must distinguish `sigma_new` and `sigma_old` labels!
+    let rw_plan = plan_reweight(&l1, &l2, Some(&reg)).unwrap();
+    let rep_rw = rw_plan
+        .explain_sample("TT_22^tilde~ref", Some(&l1), Some(&l2), Some(&reg))
+        .unwrap();
+    let tex_rw = rep_rw.render_latex();
+    assert_latex_has_no_bare_specials("reweight explain_sample", &tex_rw);
+    assert!(
+        tex_rw.contains("sigma\\_new") && tex_rw.contains("sigma\\_old"),
+        "expected distinct sigma_new/sigma_old labels in Product LaTeX:\n{tex_rw}"
+    );
+
+    // Negative base with power `-1` must be parenthesized `(-50000)^{-1}`.
+    let mut reg_signed = hep_xsec::bundled_registry().unwrap();
+    reg_signed
+        .mount(
+            Pack::from_toml_str(
+                r#"
+schema = "xsec-pack/0"
+id = "m2-neg"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "M2:2026"
+arxiv = "2601.55555"
+[[process]]
+id = "neg_p"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "M2:2026"
+unit = "pb"
+signed = true
+value = -2.5
+"#,
+                |_| None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let am_neg = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "NegS"
+process = "m2-neg:neg_p"
+"#,
+    )
+    .unwrap();
+    let lock_neg = build_lock(&am_neg, &reg_signed, LockOptions::new())
+        .unwrap()
+        .lock;
+    let lm_neg = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "NegS"
+sum_gen_weights = -50000.0
+n_events_raw = 100000
+signed_norm_policy = "absolute_magnitude"
+"#,
+    )
+    .unwrap();
+    let _ = SignedNormPolicy::AbsoluteMagnitude;
+    let led_neg = build_ledger(&lm_neg, &lock_neg, Some(&reg_signed), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let rep_neg = led_neg
+        .explain_sample("NegS", &lock_neg, Some(&reg_signed))
+        .unwrap();
+    let tex_neg = rep_neg.render_latex();
+    assert!(
+        tex_neg.contains("(-50000)^{-1}"),
+        "expected parenthesized negative base (-50000)^{{-1}} in LaTeX:\n{tex_neg}"
+    );
+
+    // 2. m2: `Interpolated::recompute_value()` rejects out-of-range `t` AND forged `t` disagreeing with coordinates!
+    let low_node = Derivation::Transcribed {
+        pack_id: "p".into(),
+        edition: "1".into(),
+        entry_id: "p:x".into(),
+        coords: BTreeMap::from([("m".into(), 100.0)]),
+        source_key: "S:2026".into(),
+        locator: None,
+        printed: None,
+        unit: Some(hep_xsec::XsecUnit::Pb),
+        value: 10.0,
+        symbol: None,
+    };
+    let high_node = Derivation::Transcribed {
+        pack_id: "p".into(),
+        edition: "1".into(),
+        entry_id: "p:x".into(),
+        coords: BTreeMap::from([("m".into(), 200.0)]),
+        source_key: "S:2026".into(),
+        locator: None,
+        printed: None,
+        unit: Some(hep_xsec::XsecUnit::Pb),
+        value: 20.0,
+        symbol: None,
+    };
+    let forged_t_oob = Derivation::Interpolated {
+        pack_id: "p".into(),
+        edition: "1".into(),
+        entry_id: "p:x".into(),
+        method: InterpMethod::Linear,
+        axis: "m".into(),
+        query: 150.0,
+        scale: AxisScale::Linear,
+        t: 1.5,
+        lower: Box::new(low_node.clone()),
+        upper: Box::new(high_node.clone()),
+        pchip_slopes: None,
+        unit: Some(hep_xsec::XsecUnit::Pb),
+        value: libm::exp(libm::log(10.0) + 1.5 * (libm::log(20.0) - libm::log(10.0))),
+        symbol: None,
+    };
+    assert!(forged_t_oob.recompute_value().is_err());
+
+    // t = 0.2 in [0, 1] but query = 150 on [100, 200] implies expected_t = 0.5!
+    let forged_t_mismatch = Derivation::Interpolated {
+        pack_id: "p".into(),
+        edition: "1".into(),
+        entry_id: "p:x".into(),
+        method: InterpMethod::Linear,
+        axis: "m".into(),
+        query: 150.0,
+        scale: AxisScale::Linear,
+        t: 0.2,
+        lower: Box::new(low_node),
+        upper: Box::new(high_node),
+        pchip_slopes: None,
+        unit: Some(hep_xsec::XsecUnit::Pb),
+        value: libm::exp(libm::log(10.0) + 0.2 * (libm::log(20.0) - libm::log(10.0))),
+        symbol: None,
+    };
+    assert!(forged_t_mismatch.recompute_value().is_err());
+
+    // 3. Compile `tex_w`, `tex_rw`, and `tex_neg` live with `pdflatex` when available!
+    let has_pdflatex = Command::new("pdflatex")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_pdflatex {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("hep_xsec_m4_pdflatex_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let _guard = TempDirGuard(tmp_dir.clone());
+        let doc = format!(
+            concat!(
+                "\\documentclass{{article}}\n",
+                "\\usepackage{{amsmath}}\n",
+                "\\usepackage{{booktabs}}\n",
+                "\\begin{{document}}\n",
+                "{}\n\n{}\n\n{}\n\n{}\n",
+                "\\end{{document}}\n"
+            ),
+            tex_w, tex_lumi, tex_rw, tex_neg
+        );
+        fs::write(tmp_dir.join("m4.tex"), &doc).unwrap();
+        let out = Command::new("pdflatex")
+            .args(["-interaction=nonstopmode", "-halt-on-error", "m4.tex"])
+            .current_dir(&tmp_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "pdflatex failed on M4 align* with pb^-1 & special chars:\nSTDOUT:\n{}\nSTDERR:\n{}\nTEX:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+            doc
+        );
+    }
+}

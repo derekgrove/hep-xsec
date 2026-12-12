@@ -2100,3 +2100,1160 @@ signed_norm_policy = "absolute_magnitude"
         Err(XsecError::ReweightBlocked { count: 3, .. })
     ));
 }
+
+// ============================================================================
+// Wave 3 Audit Regression Tests (B2, B3, B4, B5, M8/MAJOR-1, M9/MAJOR-2, m1)
+// ============================================================================
+
+#[test]
+fn b2_signed_interference_correlated_shifts_cancel_linearly_in_ledger_and_sum_processes() {
+    use hep_xsec::{
+        AsymRel, CrossSection, ProcessSumTerm, TheoryUnc, TotalRule, UncComponent, XsecUnit,
+    };
+
+    let mut reg = bundled_registry().unwrap();
+    let pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "b2-signed"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "B2Ref:2026"
+arxiv = "2601.22222"
+
+[[process]]
+id = "pos_sig"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "B2Ref:2026"
+unit = "pb"
+value = 10.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+pdf_alphas = { down = 10.0, up = 10.0, correlation = "pdf4lhc21" }
+
+[[process]]
+id = "neg_int"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "B2Ref:2026"
+unit = "pb"
+signed = true
+value = -4.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+pdf_alphas = { down = 10.0, up = 10.0, correlation = "pdf4lhc21" }
+
+[[process]]
+id = "neg_asym"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "B2Ref:2026"
+unit = "pb"
+signed = true
+value = -4.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+scale = { down = 20.0, up = 10.0, correlation = "int_scale" }
+
+[[process]]
+id = "spectator"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "B2Ref:2026"
+unit = "pb"
+value = 0.5
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(pack).unwrap();
+
+    // 1. Sample A (Y=+1000, ±10%) + Sample B (Y=-400, ±10%, same tag):
+    //    Y_tot = 600, up_yield = 660 (+60, 10%), down_yield = 540 (-60, 10%).
+    let am = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "A_pos"
+process = "b2-signed:pos_sig"
+[[sample]]
+name = "B_neg"
+process = "b2-signed:neg_int"
+[[sample]]
+name = "C_neg_asym"
+process = "b2-signed:neg_asym"
+[[sample]]
+name = "D_spectator"
+process = "b2-signed:spectator"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&am, &reg, LockOptions::new()).unwrap().lock;
+
+    let lm_cancel = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "A_pos"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+[[sample]]
+name = "B_neg"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+signed_norm_policy = "algebraic_signed"
+"#,
+    )
+    .unwrap();
+    let led = build_ledger(&lm_cancel, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    assert_rel_close("Y_tot", led.payload.total_expected_yield, 600.0, 1e-12);
+    let pdf = &led.payload.correlated_yield_shifts["pdf4lhc21"];
+    assert_rel_close("pdf up_yield", pdf.up_yield, 660.0, 1e-12);
+    assert_rel_close("pdf down_yield", pdf.down_yield, 540.0, 1e-12);
+    assert_rel_close("pdf up_abs", pdf.up_abs, 60.0, 1e-12);
+    assert_rel_close("pdf down_abs", pdf.down_abs, 60.0, 1e-12);
+    assert_rel_close("pdf up_rel", pdf.up_rel, 0.10, 1e-12);
+    assert_rel_close("pdf down_rel", pdf.down_rel, 0.10, 1e-12);
+    let tot = led.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close("total up_yield", tot.up_yield, 660.0, 1e-12);
+    assert_rel_close("total down_yield", tot.down_yield, 540.0, 1e-12);
+    assert_rel_close("total up_rel", tot.up_rel, 0.10, 1e-12);
+    assert_rel_close("total down_rel", tot.down_rel, 0.10, 1e-12);
+
+    // 2. Single negative sample (Y=-400, +10%/-20%): correlated_yield_shifts["int_scale"]
+    //    AND total_correlated_yield_shift match s.total_yield_shift (down=-320, up=-440)!
+    let lm_single_neg = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "C_neg_asym"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+signed_norm_policy = "algebraic_signed"
+"#,
+    )
+    .unwrap();
+    let led_neg = build_ledger(&lm_single_neg, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let s_neg_shift = led_neg.payload.samples["C_neg_asym"]
+        .total_yield_shift
+        .unwrap();
+    assert_rel_close(
+        "single neg down_yield",
+        s_neg_shift.down_yield,
+        -320.0,
+        1e-12,
+    );
+    assert_rel_close("single neg up_yield", s_neg_shift.up_yield, -440.0, 1e-12);
+    let tag_shift = &led_neg.payload.correlated_yield_shifts["int_scale"];
+    assert_rel_close("tag neg down_yield", tag_shift.down_yield, -320.0, 1e-12);
+    assert_rel_close("tag neg up_yield", tag_shift.up_yield, -440.0, 1e-12);
+    let tot_neg = led_neg.payload.total_correlated_yield_shift.unwrap();
+    assert_eq!(tot_neg, s_neg_shift);
+
+    // Adding a zero-unc spectator (Y=+50 -> Y_tot=-350) keeps exact signed direction:
+    // down_yield = -350 - (-80) = -270, up_yield = -350 + (-40) = -390.
+    let lm_neg_spec = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "C_neg_asym"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+signed_norm_policy = "algebraic_signed"
+[[sample]]
+name = "D_spectator"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+    )
+    .unwrap();
+    let led_spec = build_ledger(&lm_neg_spec, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let tot_spec = led_spec.payload.total_correlated_yield_shift.unwrap();
+    let tag_spec = &led_spec.payload.correlated_yield_shifts["int_scale"];
+    assert_rel_close(
+        "neg+spec tag down_yield",
+        tag_spec.down_yield,
+        -270.0,
+        1e-12,
+    );
+    assert_rel_close("neg+spec tag up_yield", tag_spec.up_yield, -390.0, 1e-12);
+    assert_rel_close(
+        "neg+spec tot down_yield",
+        tot_spec.down_yield,
+        -270.0,
+        1e-12,
+    );
+    assert_rel_close("neg+spec tot up_yield", tot_spec.up_yield, -390.0, 1e-12);
+
+    // 3. `TheoryUnc::sum_processes`: +10 pb + signed -6 pb (±10%, shared tag "scale") -> +4 pb ±10% (not 40%!).
+    let u_scale = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([(
+            "scale".to_string(),
+            UncComponent::new(0.10, 0.10, Some("scale".to_string())).unwrap(),
+        )]),
+    )
+    .unwrap();
+    let (sum_x, sum_u) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "b2",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_scale,
+            },
+            ProcessSumTerm {
+                pack_id: "b2",
+                xsec: CrossSection::from_unit_signed(-6.0, XsecUnit::Pb).unwrap(),
+                unc: &u_scale,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_rel_close("sum_processes signed xsec", sum_x.pb(), 4.0, 1e-12);
+    let sum_tot = sum_u.total().unwrap();
+    assert_rel_close("sum_processes signed down", sum_tot.down, 0.10, 1e-12);
+    assert_rel_close("sum_processes signed up", sum_tot.up, 0.10, 1e-12);
+
+    // Mixed-rule (`Given` + `Quadrature`) signed cancellation MUST NOT clamp negative cross-covariance to 0!
+    let u_given = TheoryUnc::new(
+        TotalRule::Given,
+        Some(AsymRel::symmetric(0.10).unwrap()),
+        BTreeMap::from([(
+            "scale".to_string(),
+            UncComponent::new(0.10, 0.10, Some("scale".to_string())).unwrap(),
+        )]),
+    )
+    .unwrap();
+    let (sum_mx, sum_mu) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "b2",
+                xsec: CrossSection::from_pb(10.0).unwrap(),
+                unc: &u_given,
+            },
+            ProcessSumTerm {
+                pack_id: "b2",
+                xsec: CrossSection::from_unit_signed(-6.0, XsecUnit::Pb).unwrap(),
+                unc: &u_scale,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_rel_close("mixed signed xsec", sum_mx.pb(), 4.0, 1e-12);
+    let sum_mtot = sum_mu.total().unwrap();
+    assert_rel_close("mixed signed down", sum_mtot.down, 0.10, 1e-12);
+    assert_rel_close("mixed signed up", sum_mtot.up, 0.10, 1e-12);
+}
+
+#[test]
+fn b3_multi_era_linear_intra_sample_shared_tag_and_envelope_in_ledger_and_sum_processes() {
+    use hep_xsec::{CrossSection, ProcessSumTerm, TheoryUnc, TotalRule, UncComponent};
+
+    let mut reg = bundled_registry().unwrap();
+    let pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "b3-rules"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "B3Ref:2026"
+arxiv = "2601.33333"
+
+[[process]]
+id = "hh_linear"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "B3Ref:2026"
+unit = "pb"
+value = 1.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "linear"
+scale = { down = 5.0, up = 2.2, correlation = "hh_scale" }
+m_top = { down = 18.0, up = 4.0, correlation = "hh_mtop" }
+
+[[process]]
+id = "shared_tag_a"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "B3Ref:2026"
+unit = "pb"
+value = 10.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+scale = { down = 3.0, up = 3.0, correlation = "T" }
+ew = { down = 4.0, up = 4.0, correlation = "T" }
+
+[[process]]
+id = "shared_tag_b"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "B3Ref:2026"
+unit = "pb"
+value = 10.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+scale = { down = 5.0, up = 5.0, correlation = "T" }
+
+[[process]]
+id = "env_proc"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "B3Ref:2026"
+unit = "pb"
+value = 1.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "envelope"
+scale = { down = 10.0, up = 10.0, correlation = "S" }
+ew = { down = 50.0, up = 50.0, correlation = "A" }
+
+[[process]]
+id = "quad_scale_only"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "B3Ref:2026"
+unit = "pb"
+value = 1.0
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+scale = { down = 10.0, up = 10.0, correlation = "S" }
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(pack).unwrap();
+
+    let am = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "HH_22"
+process = "b3-rules:hh_linear"
+[[sample]]
+name = "HH_23"
+process = "b3-rules:hh_linear"
+[[sample]]
+name = "SharedA"
+process = "b3-rules:shared_tag_a"
+[[sample]]
+name = "SharedB"
+process = "b3-rules:shared_tag_b"
+[[sample]]
+name = "Env_22"
+process = "b3-rules:env_proc"
+[[sample]]
+name = "Env_23"
+process = "b3-rules:env_proc"
+[[sample]]
+name = "QuadS"
+process = "b3-rules:quad_scale_only"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&am, &reg, LockOptions::new()).unwrap().lock;
+
+    // Case 1: Multi-era `TotalRule::Linear` HH (Y=100 each -> Y_tot=200; exact = 23% = 46 events down, 6.2% = 12.4 up).
+    let lm_lin = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "HH_22"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+[[sample]]
+name = "HH_23"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+    )
+    .unwrap();
+    let led_lin = build_ledger(&lm_lin, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let tot_lin = led_lin.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close("multi-era linear down_rel", tot_lin.down_rel, 0.23, 1e-12);
+    assert_rel_close("multi-era linear up_rel", tot_lin.up_rel, 0.062, 1e-12);
+    assert_rel_close(
+        "multi-era linear down_yield",
+        tot_lin.down_yield,
+        154.0,
+        1e-12,
+    );
+    assert_rel_close("multi-era linear up_yield", tot_lin.up_yield, 212.4, 1e-12);
+
+    // Case 2a: Single sample with intra-sample shared tag ("T": 3% + 4% = 7% = 70 events out of 1000).
+    let lm_intra1 = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "SharedA"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+    )
+    .unwrap();
+    let led_intra1 = build_ledger(&lm_intra1, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let tag_t1 = &led_intra1.payload.correlated_yield_shifts["T"];
+    let tot_t1 = led_intra1.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close("single intra-tag T down_abs", tag_t1.down_abs, 70.0, 1e-12);
+    assert_rel_close(
+        "single intra-tag total down_rel",
+        tot_t1.down_rel,
+        0.07,
+        1e-12,
+    );
+    assert!(tot_t1.down_rel + 1e-15 >= tag_t1.down_rel);
+
+    // Case 2b: Two samples with intra-sample shared tag ("T": (30+40)+50 = 120 events out of 2000).
+    let lm_intra2 = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "SharedA"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+[[sample]]
+name = "SharedB"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+    )
+    .unwrap();
+    let led_intra2 = build_ledger(&lm_intra2, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let tag_t2 = &led_intra2.payload.correlated_yield_shifts["T"];
+    let tot_t2 = led_intra2.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close(
+        "two-sample intra-tag T down_abs",
+        tag_t2.down_abs,
+        120.0,
+        1e-12,
+    );
+    assert_rel_close(
+        "two-sample intra-tag total down_rel",
+        tot_t2.down_rel,
+        120.0 / 2000.0,
+        1e-12,
+    );
+    assert!(tot_t2.down_rel + 1e-15 >= tag_t2.down_rel);
+
+    // Case 3a: Multi-era `TotalRule::Envelope` (Y=100 each; scale=10% tag "S", alt=50% tag "A" -> exact 50% = 100 events!).
+    let lm_env = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "Env_22"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+[[sample]]
+name = "Env_23"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+    )
+    .unwrap();
+    let led_env = build_ledger(&lm_env, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let tot_env = led_env.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close("multi-era envelope down_rel", tot_env.down_rel, 0.50, 1e-12);
+    assert_rel_close("multi-era envelope up_rel", tot_env.up_rel, 0.50, 1e-12);
+    assert_rel_close(
+        "multi-era envelope down_yield",
+        tot_env.down_yield,
+        100.0,
+        1e-12,
+    );
+
+    // Case 3b: Mixed `Envelope` (scale=10% "S", alt=50% "A", Y=100) + `Quadrature` (scale=10% "S", Y=100):
+    // Inactive `scale` on Envelope MUST NOT inject +200 covariance -> exact sqrt(50^2 + 10^2) = sqrt(2600)!
+    let lm_mix_env = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "Env_22"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+[[sample]]
+name = "QuadS"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+    )
+    .unwrap();
+    let led_mix = build_ledger(&lm_mix_env, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let tot_mix = led_mix.payload.total_correlated_yield_shift.unwrap();
+    let exp_mix_rel = libm::sqrt(50.0_f64 * 50.0 + 10.0 * 10.0) / 200.0;
+    assert_rel_close(
+        "mixed env+quad down_rel",
+        tot_mix.down_rel,
+        exp_mix_rel,
+        1e-12,
+    );
+    assert_rel_close("mixed env+quad up_rel", tot_mix.up_rel, exp_mix_rel, 1e-12);
+
+    // Verify BOTH Envelope cases in `TheoryUnc::sum_processes` too!
+    let u_env = TheoryUnc::new(
+        TotalRule::Envelope,
+        None,
+        BTreeMap::from([
+            (
+                "scale".to_string(),
+                UncComponent::new(0.10, 0.10, Some("S".to_string())).unwrap(),
+            ),
+            (
+                "alt".to_string(),
+                UncComponent::new(0.50, 0.50, Some("A".to_string())).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let u_quad_s = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([(
+            "scale".to_string(),
+            UncComponent::new(0.10, 0.10, Some("S".to_string())).unwrap(),
+        )]),
+    )
+    .unwrap();
+    let (_, sum_env) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "p",
+                xsec: CrossSection::from_pb(100.0).unwrap(),
+                unc: &u_env,
+            },
+            ProcessSumTerm {
+                pack_id: "p",
+                xsec: CrossSection::from_pb(100.0).unwrap(),
+                unc: &u_env,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_eq!(sum_env.total_rule, TotalRule::Envelope);
+    assert_rel_close(
+        "sum_processes envelope total",
+        sum_env.total().unwrap().down,
+        0.50,
+        1e-12,
+    );
+
+    let (_, sum_mix_env) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "p",
+                xsec: CrossSection::from_pb(100.0).unwrap(),
+                unc: &u_env,
+            },
+            ProcessSumTerm {
+                pack_id: "p",
+                xsec: CrossSection::from_pb(100.0).unwrap(),
+                unc: &u_quad_s,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert_rel_close(
+        "sum_processes mixed env+quad",
+        sum_mix_env.total().unwrap().down,
+        exp_mix_rel,
+        1e-12,
+    );
+}
+
+#[test]
+fn b4_and_b5_reweight_blocks_exact_node_param_change_process_swap_and_ledger_sign_flips() {
+    let mut reg = bundled_registry().unwrap();
+    let pack_v1 = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "rw-b4b5"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "RWRef:2026"
+arxiv = "2601.44444"
+[[process]]
+id = "sig_int"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "RWRef:2026"
+unit = "pb"
+signed = true
+value = -2.5
+[[process]]
+id = "sig_int_pos"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "RWRef:2026"
+unit = "pb"
+signed = true
+value = 2.5
+[[process]]
+id = "upgradable"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "RWRef:2026"
+unit = "pb"
+value = 10.0
+"#,
+        |_| None,
+    )
+    .unwrap();
+    let pack_v2 = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "rw-b4b5"
+edition = "2026.02"
+license = "CC0-1.0"
+[[source]]
+key = "RWRef:2026v2"
+arxiv = "2602.44444"
+[[process]]
+id = "sig_int"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "RWRef:2026v2"
+unit = "pb"
+signed = true
+value = 2.5
+[[process]]
+id = "upgradable"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "RWRef:2026v2"
+unit = "pb"
+value = 11.0
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(pack_v1).unwrap();
+    reg.mount(pack_v2).unwrap();
+
+    // B4: Exact-node param change (125.0 -> 126.0), process swap (ggf -> vbf),
+    // and theory-anchored -> generator-anchored transition MUST block; edition upgrade of same
+    // canonical (pack, slug) MUST remain Safe!
+    let m_old = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ExactParamShift"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.0 }
+[[sample]]
+name = "ProcessSwap"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.09 }
+[[sample]]
+name = "AnchorDrop"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 923.6, source = "gen", matching = "none" }
+[[sample]]
+name = "EditionUpgrade"
+process = "rw-b4b5@2026.01:upgradable"
+[[sample]]
+name = "DatasetChange"
+dataset = "/OldDS/NANOAODSIM"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "SignedAbsFlip"
+process = "rw-b4b5@2026.01:sig_int"
+[[sample]]
+name = "SignedDoubleFlip"
+process = "rw-b4b5@2026.01:sig_int"
+"#,
+    )
+    .unwrap();
+    let m_new = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ExactParamShift"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 126.0 }
+[[sample]]
+name = "ProcessSwap"
+process = "lhc-higgs-wg@interim-2024:vbf"
+params = { m_h = 125.09 }
+[[sample]]
+name = "AnchorDrop"
+generator = { xsec_pb = 923.6, source = "gen", matching = "none" }
+[[sample]]
+name = "EditionUpgrade"
+process = "rw-b4b5@2026.02:upgradable"
+[[sample]]
+name = "DatasetChange"
+dataset = "/NewDS/NANOAODSIM"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "SignedAbsFlip"
+process = "rw-b4b5@2026.02:sig_int"
+[[sample]]
+name = "SignedDoubleFlip"
+process = "rw-b4b5@2026.02:sig_int"
+"#,
+    )
+    .unwrap();
+    let l_old = build_lock(&m_old, &reg, LockOptions::new()).unwrap().lock;
+    let l_new = build_lock(&m_new, &reg, LockOptions::new()).unwrap().lock;
+    assert!(l_old.payload.samples["ExactParamShift"].exact_node);
+    assert!(l_new.payload.samples["ExactParamShift"].exact_node);
+
+    let lock_plan = plan_reweight(&l_old, &l_new, Some(&reg)).unwrap();
+    assert_eq!(
+        lock_plan.entries["EditionUpgrade"].status,
+        ReweightStatus::Safe
+    );
+    assert_rel_close(
+        "EditionUpgrade ratio",
+        lock_plan.entries["EditionUpgrade"].scale_factor.unwrap(),
+        1.1,
+        1e-12,
+    );
+    for blocked in ["ExactParamShift", "ProcessSwap", "AnchorDrop"] {
+        let e = &lock_plan.entries[blocked];
+        assert!(e.must_reskim, "{blocked} must be blocked in plan_reweight");
+        assert!(
+            e.reasons
+                .iter()
+                .any(|r| matches!(r, ReskimReason::SupportChanged { .. })),
+            "{blocked} expected SupportChanged, got {:?}",
+            e.reasons
+        );
+    }
+
+    // B5: Ledger reweight MUST block:
+    //  - AbsoluteMagnitude xsec flip (-2.5 -> +2.5, same lumi_weight +0.025)
+    //  - AlgebraicSigned double flip (xsec -2.5 -> +2.5 & sumW -10000 -> +10000, same lumi_weight +0.025)
+    //  - Dataset change, process swap, exact-node param change
+    //  - While edition upgrade of same canonical process remains Safe!
+    let lm_old = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "ExactParamShift"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "ProcessSwap"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "EditionUpgrade"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "DatasetChange"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "SignedAbsFlip"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+signed_norm_policy = "absolute_magnitude"
+[[sample]]
+name = "SignedDoubleFlip"
+sum_gen_weights = -10000.0
+n_events_raw = 10000
+signed_norm_policy = "algebraic_signed"
+"#,
+    )
+    .unwrap();
+    let lm_new = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "ExactParamShift"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "ProcessSwap"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "EditionUpgrade"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "DatasetChange"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "SignedAbsFlip"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+signed_norm_policy = "absolute_magnitude"
+[[sample]]
+name = "SignedDoubleFlip"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+signed_norm_policy = "algebraic_signed"
+"#,
+    )
+    .unwrap();
+
+    let led_old = build_ledger(&lm_old, &l_old, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let led_new = build_ledger(&lm_new, &l_new, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    // Confirm lumi_weight really was identical (+0.025) on both sign-flip traps!
+    assert_rel_close(
+        "SignedAbsFlip same lumi_weight",
+        led_old.payload.samples["SignedAbsFlip"]
+            .lumi_weight
+            .weight(),
+        led_new.payload.samples["SignedAbsFlip"]
+            .lumi_weight
+            .weight(),
+        1e-12,
+    );
+    assert_rel_close(
+        "SignedDoubleFlip same lumi_weight",
+        led_old.payload.samples["SignedDoubleFlip"]
+            .lumi_weight
+            .weight(),
+        led_new.payload.samples["SignedDoubleFlip"]
+            .lumi_weight
+            .weight(),
+        1e-12,
+    );
+
+    let ledger_plan = plan_ledger_reweight(&led_old, &led_new).unwrap();
+    assert_eq!(
+        ledger_plan.entries["EditionUpgrade"].status,
+        ReweightStatus::Safe
+    );
+    assert!(ledger_plan.entries["DatasetChange"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::DatasetChanged { .. })));
+    assert!(ledger_plan.entries["ExactParamShift"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+    assert!(ledger_plan.entries["ProcessSwap"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+    assert!(ledger_plan.entries["SignedAbsFlip"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SignFlipOrNonPositive { .. })));
+    assert!(ledger_plan.entries["SignedDoubleFlip"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SignFlipOrNonPositive { .. })));
+}
+
+#[test]
+fn m8_major1_reweight_plan_json_validation_and_single_lock_sha_checks() {
+    let reg = bundled_registry().unwrap();
+    let m1 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT"
+process = "lhc-top:ttbar"
+filter_eff = 0.5
+"#,
+    )
+    .unwrap();
+    let m2 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT"
+process = "lhc-top:ttbar"
+filter_eff = 0.6
+"#,
+    )
+    .unwrap();
+    let m_wrong = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT"
+process = "lhc-top:ttbar"
+filter_eff = 0.9
+"#,
+    )
+    .unwrap();
+    let l1 = build_lock(&m1, &reg, LockOptions::new()).unwrap().lock;
+    let l2 = build_lock(&m2, &reg, LockOptions::new()).unwrap().lock;
+    let l_wrong = build_lock(&m_wrong, &reg, LockOptions::new()).unwrap().lock;
+    let plan = plan_reweight(&l1, &l2, Some(&reg)).unwrap();
+
+    // Single-lock explain_sample calls MUST check SHA-256 individually!
+    assert!(matches!(
+        plan.explain_sample("TT", Some(&l_wrong), None, Some(&reg)),
+        Err(XsecError::InvalidLock(_))
+    ));
+    assert!(matches!(
+        plan.explain_sample("TT", None, Some(&l_wrong), Some(&reg)),
+        Err(XsecError::InvalidLock(_))
+    ));
+    // Valid single-lock calls succeed.
+    assert!(plan
+        .explain_sample("TT", Some(&l1), None, Some(&reg))
+        .is_ok());
+    assert!(plan
+        .explain_sample("TT", None, Some(&l2), Some(&reg))
+        .is_ok());
+
+    // Forged ReweightPlan JSON payloads MUST all be rejected by `from_json_str`!
+    let sha_a = "a".repeat(64);
+    let sha_b = "b".repeat(64);
+    let forged_cases = [
+        // 1. Unknown top-level field
+        format!(
+            r#"{{"schema":"xsec-reweight/0","kind":"lock_xsec","old_sha256":"{sha_a}","new_sha256":"{sha_b}","entries":{{}},"any_must_reskim":false,"unknown_field":1}}"#
+        ),
+        // 2. status="must_reskim" with must_reskim=false and scale_factor=1.0
+        format!(
+            r#"{{"schema":"xsec-reweight/0","kind":"lock_xsec","old_sha256":"{sha_a}","new_sha256":"{sha_b}","entries":{{"S":{{"name":"S","status":"must_reskim","old_value":1.0,"new_value":1.0,"scale_factor":1.0,"must_reskim":false}}}},"any_must_reskim":false,"blocked_samples":[]}}"#
+        ),
+        // 3. status="safe" with must_reskim=true
+        format!(
+            r#"{{"schema":"xsec-reweight/0","kind":"lock_xsec","old_sha256":"{sha_a}","new_sha256":"{sha_b}","entries":{{"S":{{"name":"S","status":"safe","old_value":1.0,"new_value":2.0,"scale_factor":null,"must_reskim":true}}}},"any_must_reskim":true,"blocked_samples":["S"]}}"#
+        ),
+        // 4. status="safe" with scale_factor=null
+        format!(
+            r#"{{"schema":"xsec-reweight/0","kind":"lock_xsec","old_sha256":"{sha_a}","new_sha256":"{sha_b}","entries":{{"S":{{"name":"S","status":"safe","old_value":1.0,"new_value":2.0,"scale_factor":null,"must_reskim":false}}}},"any_must_reskim":false,"blocked_samples":[]}}"#
+        ),
+        // 5. Blocked entry omitted from blocked_samples
+        format!(
+            r#"{{"schema":"xsec-reweight/0","kind":"lock_xsec","old_sha256":"{sha_a}","new_sha256":"{sha_b}","entries":{{"S":{{"name":"S","status":"must_reskim","old_value":1.0,"new_value":2.0,"scale_factor":null,"must_reskim":true}}}},"any_must_reskim":true,"blocked_samples":[]}}"#
+        ),
+        // 6. Unsorted blocked_samples
+        format!(
+            r#"{{"schema":"xsec-reweight/0","kind":"lock_xsec","old_sha256":"{sha_a}","new_sha256":"{sha_b}","entries":{{"A":{{"name":"A","status":"must_reskim","must_reskim":true}},"B":{{"name":"B","status":"must_reskim","must_reskim":true}}}},"any_must_reskim":true,"blocked_samples":["B","A"]}}"#
+        ),
+    ];
+    for (idx, bad_json) in forged_cases.iter().enumerate() {
+        assert!(
+            ReweightPlan::from_json_str(bad_json).is_err(),
+            "forged ReweightPlan case {idx} should have been rejected: {bad_json}"
+        );
+    }
+}
+
+#[test]
+fn m9_major2_m1_lumi_weight_serde_sha256_empty_correlation_and_ledger_semantics() {
+    use hep_xsec::{LumiWeight, TheoryUnc, UncComponent};
+
+    // 1. LumiWeight serde rejects non-positive unsigned, unknown fields, and non-finite inputs.
+    assert!(serde_json::from_str::<LumiWeight>(r#"{"value": -1.0, "signed": false}"#).is_err());
+    assert!(serde_json::from_str::<LumiWeight>(r#"{"value": 0.0}"#).is_err());
+    assert!(serde_json::from_str::<LumiWeight>(r#"{"value": 1.0, "extra": 42}"#).is_err());
+    let ok_unsigned: LumiWeight = serde_json::from_str(r#"{"value": 2.5}"#).unwrap();
+    assert!(!ok_unsigned.is_signed());
+    assert_rel_close("LumiWeight unsigned", ok_unsigned.weight(), 2.5, 1e-12);
+    let ok_signed: LumiWeight = serde_json::from_str(r#"{"value": -2.5, "signed": true}"#).unwrap();
+    assert!(ok_signed.is_signed());
+    assert_rel_close("LumiWeight signed", ok_signed.weight(), -2.5, 1e-12);
+
+    // 2. Empty or whitespace correlation tags rejected by both `UncComponent::new` and `TheoryUnc::validate`.
+    assert!(UncComponent::new(0.05, 0.05, Some(String::new())).is_err());
+    assert!(UncComponent::new(0.05, 0.05, Some("   ".to_string())).is_err());
+    let bad_unc: TheoryUnc = serde_json::from_str(
+        r#"{"total_rule":"quadrature","components":{"scale":{"down":0.05,"up":0.05,"correlation":""}}}"#,
+    )
+    .unwrap();
+    assert!(bad_unc.validate().is_err());
+
+    // 3. LedgerManifest: missing `[[sample]]`, empty `sample = []`, invalid 64-hex `lock_sha256`,
+    //    impossible `f_neg`/`sum_gen_weights`, and unknown `[[suppress]]` rule ALL rejected!
+    let bad_manifests = [
+        r#"schema = "xsec-ledger/0"
+lumi = 100.0"#,
+        r#"schema = "xsec-ledger/0"
+lumi = 100.0
+sample = []"#,
+        r#"schema = "xsec-ledger/0"
+lock_sha256 = "not-a-valid-sha"
+lumi = 100.0
+[[sample]]
+name = "TT"
+sum_gen_weights = 100.0
+n_events_raw = 100"#,
+        r#"schema = "xsec-ledger/0"
+lock_sha256 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+lumi = 100.0
+[[sample]]
+name = "TT"
+sum_gen_weights = 100.0
+n_events_raw = 100"#,
+        r#"schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "TT"
+sum_gen_weights = 100.0
+n_events_raw = 100
+f_neg = 1.0"#,
+        r#"schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "TT"
+sum_gen_weights = -100.0
+n_events_raw = 100
+f_neg = 0.0
+signed_norm_policy = "algebraic_signed""#,
+        r#"schema = "xsec-ledger/0"
+lumi = 100.0
+[[suppress]]
+rule = "XS999"
+reason = "bogus rule"
+[[sample]]
+name = "TT"
+sum_gen_weights = 100.0
+n_events_raw = 100"#,
+    ];
+    for (idx, toml) in bad_manifests.iter().enumerate() {
+        assert!(
+            LedgerManifest::from_toml_str(toml).is_err(),
+            "bad manifest case {idx} should fail validation:\n{toml}"
+        );
+    }
+
+    // 4. `NormLedger::from_json_str` rejects invalid `lock_sha256`, non-signed `expected_yield <= 0`,
+    //    and signed sample missing `signed_norm_policy` (even with recomputed valid `ledger_sha256`!).
+    let reg = bundled_registry().unwrap();
+    let am = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&am, &reg, LockOptions::new()).unwrap().lock;
+    let lm = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "TT"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+    )
+    .unwrap();
+    let base_ledger = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+
+    // 4a. Non-64-hex lock_sha256 rejected by `NormLedger::from_payload`.
+    let mut bad_sha_payload = base_ledger.payload.clone();
+    bad_sha_payload.lock_sha256 = "short".to_string();
+    assert!(NormLedger::from_payload(bad_sha_payload).is_err());
+
+    // 4b. Non-signed sample with expected_yield <= 0 rejected by `from_json_str`.
+    let mut bad_yield_payload = base_ledger.payload.clone();
+    bad_yield_payload
+        .samples
+        .get_mut("TT")
+        .unwrap()
+        .expected_yield = -10.0;
+    let forged_yield = NormLedger::from_payload(bad_yield_payload)
+        .unwrap()
+        .to_canonical_json()
+        .unwrap();
+    assert!(NormLedger::from_json_str(&forged_yield).is_err());
+
+    // 4c. Signed sample missing `signed_norm_policy` rejected by `from_json_str`.
+    let mut bad_signed_payload = base_ledger.payload.clone();
+    {
+        let s = bad_signed_payload.samples.get_mut("TT").unwrap();
+        s.signed = true;
+        s.signed_norm_policy = None;
+    }
+    let forged_signed = NormLedger::from_payload(bad_signed_payload)
+        .unwrap()
+        .to_canonical_json()
+        .unwrap();
+    assert!(NormLedger::from_json_str(&forged_signed).is_err());
+}
