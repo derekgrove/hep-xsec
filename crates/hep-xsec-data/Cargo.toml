@@ -1,6 +1,6 @@
 [package]
 name = "hep-xsec-data"
-description = "Immutable, versioned CC-BY-4.0 physics reference packs embedded for hep-xsec"
+description = "Immutable, versioned physics reference packs with per-source provenance and licensing embedded for hep-xsec"
 keywords = ["hep", "physics", "cross-section", "lhc", "pdg"]
 categories = ["science"]
 version.workspace = true
@@ -8,7 +8,7 @@ authors.workspace = true
 repository.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license = "CC-BY-4.0"
+license-file = "NOTICE"
 
 [lints]
 workspace = true

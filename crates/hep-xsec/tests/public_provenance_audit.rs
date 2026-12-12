@@ -3,17 +3,23 @@
 //! Designed for physicists and Analysis Review Committee (ARC) referees auditing `hep-xsec`:
 //! every number shipped in `hep-xsec-data` is checked offline for:
 //!
-//! 1. **Open-license purity:** every bundled pack declares an SPDX identifier strictly in
-//!    `{"CC-BY-4.0", "CC0-1.0"}` with matching metadata between `BundledPack` and `pack.toml`.
-//! 2. **Primary bibliographic traceability:** every `[[source]]` carries a DOI or arXiv ID and
-//!    a syntactically balanced BibTeX record (`@article{key,` or `@techreport{key,`) with `title`
-//!    and `year`, and every process/BR references a declared source key.
+//! 1. **Honest per-pack & per-source licensing:** every bundled pack declares an approved
+//!    SPDX identifier (`CC-BY-4.0`, `CC0-1.0`, or `LicenseRef-*-Mixed` where CERN TWiki summary
+//!    tables are included) matching `BundledPack` metadata, every `[[source]]` declares explicit
+//!    `kind` and `license`, and any pack asserting `CC-BY-4.0` or `CC0-1.0` exclusively cites
+//!    `CC-BY-4.0`/`CC0-1.0` sources.
+//! 2. **Primary bibliographic traceability & BibTeX LaTeX hygiene:** every `[[source]]` carries
+//!    identifiers matching its `kind` (DOI/arXiv for papers, URL+accessed for TWiki, DOI/arXiv/URL
+//!    for reports) and a syntactically balanced, LaTeX-clean BibTeX record (`@article`,
+//!    `@techreport`, or `@misc`) with zero bare `_`/`^` outside math mode or verbatim URL/DOI fields.
 //! 3. **Explicit theory input schemes:** every bundled cross-section process explicitly declares
 //!    both `inputs.pdf` and `inputs.m_top` so mixed-scheme analyses trigger `XS016`.
-//! 4. **1-to-1 value-as-printed ledger coverage:** 100% of bundled processes and branching ratios
-//!    match their primary-paper transcription in `crates/hep-xsec-data/provenance/golden_values.toml`
-//!    (`[[golden]]` + `[[golden_param]]`) and `provenance/golden_br.toml` (`[[golden_br]]`)
-//!    bit-for-bit (`f64::to_bits()`).
+//! 4. **1-to-1 value-as-printed & uncertainty ledger coverage:** 100% of bundled processes and
+//!    branching ratios match their primary-paper/working-group transcription in
+//!    `crates/hep-xsec-data/provenance/golden_values.toml` (`[[golden]]` + `[[golden_param]]`) and
+//!    `provenance/golden_br.toml` (`[[golden_br]]`) bit-for-bit (`f64::to_bits()`) for central
+//!    values, check `printed_unc_down`/`printed_unc_up` uncertainty digits, and tag derived PDG BR
+//!    sums with `derived = true` and `EntryOrigin::Derived`.
 //! 5. **Analysis Note table, BibTeX, JSON & CSV auditability:** end-to-end verification that
 //!    `export_table` (`default`, `siunitx`, `longtable`, `group_by = Era`) stamps `lock_sha256`
 //!    in `\caption{...}`, emits explicit footnotes for every `[[override]]` and `SuppressedLint`,
@@ -27,10 +33,19 @@ use hep_xsec::export::{
     cited_keys, export_bibtex, export_csv, export_json, export_table, ExportPayload, LatexGroupBy,
     LatexOptions, LatexTableFormat,
 };
-use hep_xsec::{build_lock, AnalysisManifest, LockOptions, Pack, PackRegistry, SqrtSGeV};
+use hep_xsec::{
+    build_lock, AnalysisManifest, EntryOrigin, LockOptions, Pack, PackRegistry, SourceKind,
+    SqrtSGeV, TheoryUnc, TotalRule,
+};
 use serde::Deserialize;
 
-const ALLOWED_LICENSES: &[&str] = &["CC-BY-4.0", "CC0-1.0"];
+const OPEN_CC_LICENSES: &[&str] = &["CC-BY-4.0", "CC0-1.0"];
+const ALLOWED_PACK_LICENSES: &[&str] = &[
+    "CC-BY-4.0",
+    "CC0-1.0",
+    "LicenseRef-LHCTopWG-Mixed",
+    "LicenseRef-LHCHWG-Mixed",
+];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,11 +71,16 @@ struct GoldenProcessRow {
     printed_native: Option<f64>,
     #[serde(default)]
     native_unit: Option<String>,
+    printed_unc_down: f64,
+    printed_unc_up: f64,
+    unc_unit: String,
     source_ref: String,
     #[serde(default)]
     doi: Option<String>,
     #[serde(default)]
     arxiv: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
     table_ref: String,
 }
 
@@ -78,11 +98,16 @@ struct GoldenParamRow {
     printed_native: Option<f64>,
     #[serde(default)]
     native_unit: Option<String>,
+    printed_unc_down: f64,
+    printed_unc_up: f64,
+    unc_unit: String,
     source_ref: String,
     #[serde(default)]
     doi: Option<String>,
     #[serde(default)]
     arxiv: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
     table_ref: String,
 }
 
@@ -102,23 +127,45 @@ struct GoldenBrRow {
     #[serde(default)]
     m_h: Option<f64>,
     printed: f64,
+    printed_unc_down: f64,
+    printed_unc_up: f64,
+    unc_unit: String,
+    #[serde(default)]
+    derived: bool,
     source_ref: String,
     #[serde(default)]
     doi: Option<String>,
     #[serde(default)]
     arxiv: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
     table_ref: String,
 }
 
-/// Strictly validate a BibTeX record starts with `@article{<key>,` or `@techreport{<key>,`,
-/// has balanced braces closing at the end, and contains `title` and `year`.
-fn assert_valid_primary_bibtex(pack_label: &str, key: &str, raw: &str) {
+/// Strictly validate a BibTeX record matches its `SourceKind`, has balanced braces closing at the
+/// end, and contains `title` and `year`.
+fn assert_valid_primary_bibtex(pack_label: &str, key: &str, kind: SourceKind, raw: &str) {
     let trimmed = raw.trim();
     let expected_article = format!("@article{{{key},");
     let expected_techrep = format!("@techreport{{{key},");
+    let expected_misc = format!("@misc{{{key},");
+    let header_ok = match kind {
+        SourceKind::Paper => trimmed.starts_with(&expected_article),
+        SourceKind::Report => {
+            trimmed.starts_with(&expected_article)
+                || trimmed.starts_with(&expected_techrep)
+                || trimmed.starts_with(&expected_misc)
+        }
+        SourceKind::Twiki => trimmed.starts_with(&expected_misc),
+        _ => {
+            trimmed.starts_with(&expected_article)
+                || trimmed.starts_with(&expected_techrep)
+                || trimmed.starts_with(&expected_misc)
+        }
+    };
     assert!(
-        trimmed.starts_with(&expected_article) || trimmed.starts_with(&expected_techrep),
-        "{pack_label} source '{key}' BibTeX must start with '@article{{{key},' or '@techreport{{{key},'"
+        header_ok,
+        "{pack_label} source '{key}' (kind={kind:?}) has unexpected BibTeX header"
     );
 
     let mut depth: i32 = 0;
@@ -240,9 +287,9 @@ fn all_bundled_packs_satisfy_license_bibtex_and_theory_input_guarantees() {
     for bp in hep_xsec_data::ALL_PACKS {
         let pack_label = format!("{}@{}", bp.id, bp.edition);
 
-        // 1. Strict SPDX license policy (`CC-BY-4.0` or `CC0-1.0` only).
+        // 1. Honest per-pack SPDX license policy (CC-BY-4.0 / CC0-1.0 or explicit Mixed).
         assert!(
-            ALLOWED_LICENSES.contains(&bp.license),
+            ALLOWED_PACK_LICENSES.contains(&bp.license),
             "{pack_label} has disallowed BundledPack license '{}'",
             bp.license
         );
@@ -256,39 +303,79 @@ fn all_bundled_packs_satisfy_license_bibtex_and_theory_input_guarantees() {
         assert_eq!(pack.edition, bp.edition);
         assert_eq!(pack.license, bp.license);
         assert!(
-            ALLOWED_LICENSES.contains(&pack.license.as_str()),
+            ALLOWED_PACK_LICENSES.contains(&pack.license.as_str()),
             "{pack_label} declares disallowed pack.toml license '{}'",
             pack.license
         );
 
-        // 2. Every [[source]] must carry DOI or arXiv + complete parseable BibTeX.
+        // 2. Every [[source]] must carry explicit kind, license, resolvable identifier, and BibTeX.
         assert!(
             !pack.sources.is_empty(),
             "{pack_label} must declare at least one [[source]]"
         );
         for (key, src) in &pack.sources {
+            let kind = src.kind.unwrap_or_else(|| {
+                panic!("{pack_label} source '{key}' must declare explicit kind")
+            });
+            let src_lic = src
+                .license
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    panic!("{pack_label} source '{key}' must declare explicit non-empty license")
+                });
+            assert!(!src_lic.is_empty());
+
             let has_doi = src.doi.as_deref().is_some_and(|s| !s.trim().is_empty());
             let has_arxiv = src.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty());
-            assert!(
-                has_doi || has_arxiv,
-                "{pack_label} source '{key}' must specify a non-empty DOI or arXiv ID"
-            );
+            let has_url = src.url.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_accessed = src
+                .accessed
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            match kind {
+                SourceKind::Paper => assert!(
+                    has_doi || has_arxiv,
+                    "{pack_label} paper source '{key}' must specify a non-empty DOI or arXiv ID"
+                ),
+                SourceKind::Twiki => assert!(
+                    has_url && has_accessed,
+                    "{pack_label} twiki source '{key}' must specify non-empty url and accessed date"
+                ),
+                _ => assert!(
+                    has_doi || has_arxiv || has_url,
+                    "{pack_label} source '{key}' must specify a non-empty DOI, arXiv ID, or URL"
+                ),
+            }
             let bibtex = src
                 .bibtex
                 .as_deref()
                 .unwrap_or_else(|| panic!("{pack_label} source '{key}' is missing bibtex"));
-            assert_valid_primary_bibtex(&pack_label, key, bibtex);
+            assert_valid_primary_bibtex(&pack_label, key, kind, bibtex);
         }
+
+        let pack_claims_open_cc = OPEN_CC_LICENSES.contains(&pack.license.as_str());
 
         // 3. Every theory process must explicitly record `inputs.pdf` and `inputs.m_top`
         //    and reference a declared source key.
         for proc in &pack.processes {
-            assert!(
-                pack.sources.contains_key(&proc.source),
-                "{pack_label} process '{}' references unknown source '{}'",
-                proc.id,
-                proc.source
-            );
+            let src = pack.sources.get(&proc.source).unwrap_or_else(|| {
+                panic!(
+                    "{pack_label} process '{}' references unknown source '{}'",
+                    proc.id, proc.source
+                )
+            });
+            if pack_claims_open_cc {
+                let src_lic = src.license.as_deref().unwrap_or("");
+                assert!(
+                    OPEN_CC_LICENSES.contains(&src_lic),
+                    "{pack_label} claims '{}' but process '{}' cites '{}' with license '{src_lic}'",
+                    pack.license,
+                    proc.id,
+                    proc.source
+                );
+            }
             assert!(
                 proc.inputs
                     .pdf
@@ -309,12 +396,22 @@ fn all_bundled_packs_satisfy_license_bibtex_and_theory_input_guarantees() {
 
         // 4. Every branching ratio must reference a declared source key.
         for br in &pack.branching_ratios {
-            assert!(
-                pack.sources.contains_key(&br.source),
-                "{pack_label} BR '{}' references unknown source '{}'",
-                br.id,
-                br.source
-            );
+            let src = pack.sources.get(&br.source).unwrap_or_else(|| {
+                panic!(
+                    "{pack_label} BR '{}' references unknown source '{}'",
+                    br.id, br.source
+                )
+            });
+            if pack_claims_open_cc {
+                let src_lic = src.license.as_deref().unwrap_or("");
+                assert!(
+                    OPEN_CC_LICENSES.contains(&src_lic),
+                    "{pack_label} claims '{}' but BR '{}' cites '{}' with license '{src_lic}'",
+                    pack.license,
+                    br.id,
+                    br.source
+                );
+            }
             total_brs += 1;
         }
 
@@ -376,8 +473,9 @@ fn golden_provenance_ledgers_match_1_to_1_down_to_exact_printed_bits() {
         assert!(!row.table_ref.trim().is_empty());
         assert!(
             row.doi.as_deref().is_some_and(|s| !s.trim().is_empty())
-                || row.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty()),
-            "golden row {} must record DOI or arXiv",
+                || row.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || row.url.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            "golden row {} must record DOI, arXiv, or URL",
             row.process
         );
 
@@ -433,6 +531,7 @@ fn golden_provenance_ledgers_match_1_to_1_down_to_exact_printed_bits() {
         assert!(
             row.doi.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || row.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || row.url.as_deref().is_some_and(|s| !s.trim().is_empty())
         );
 
         let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev).unwrap();
@@ -481,6 +580,7 @@ fn golden_provenance_ledgers_match_1_to_1_down_to_exact_printed_bits() {
         assert!(
             row.doi.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || row.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || row.url.as_deref().is_some_and(|s| !s.trim().is_empty())
         );
 
         let (pack, br) = reg
@@ -613,7 +713,8 @@ source = "AN-2026-001 Appendix B"
         bib_keys, expected_keys,
         "exported BibTeX keys must match cited_keys(lock) 1-to-1"
     );
-    // Primary published records must emit real @article / @techreport entries.
+    // Primary published and TWiki records emit real @article / @techreport / @misc entries.
+    assert!(bib.contains("@misc{LHCTopWG:TtbarNNLO,"));
     assert!(bib.contains("@article{Czakon:2013goa,"));
     assert!(bib.contains("@article{PDG:2024,"));
     assert!(bib.contains("@article{LHCHXSWG:2016yr4,"));
@@ -738,4 +839,443 @@ source = "AN-2026-001 Appendix B"
         "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs"
     );
     assert_eq!(csv_text.lines().count(), 1 + 5);
+}
+
+// ============================================================================
+// External Audit Named Regression Tests (Fixes 1, 7, 22)
+// ============================================================================
+
+fn assert_golden_unc_matches(
+    label: &str,
+    central: f64,
+    unc: &TheoryUnc,
+    expected_down: f64,
+    expected_up: f64,
+    unc_unit: &str,
+) {
+    assert!(
+        expected_down.is_finite()
+            && expected_up.is_finite()
+            && expected_down >= 0.0
+            && expected_up >= 0.0,
+        "golden row '{label}' has invalid uncertainty ({expected_down}/{expected_up})"
+    );
+    let tot = unc.total().unwrap();
+    let (actual_down, actual_up) = match unc_unit {
+        "abs" | "pb" => (central * tot.down, central * tot.up),
+        "rel_percent" => (tot.down * 100.0, tot.up * 100.0),
+        "rel" => (tot.down, tot.up),
+        other => panic!("golden row '{label}' has unknown unc_unit '{other}'"),
+    };
+    let is_exact_single = unc.total_rule == TotalRule::Given || unc.components.len() <= 1;
+    let tol = if is_exact_single { 1e-12 } else { 1e-4 };
+    assert!(
+        (actual_down - expected_down).abs() <= tol && (actual_up - expected_up).abs() <= tol,
+        "golden uncertainty mismatch for '{label}' (unit={unc_unit}): pack=(-{actual_down:.6}, +{actual_up:.6}) vs golden=(-{expected_down}, +{expected_up}) [tol={tol}]"
+    );
+}
+
+fn check_bibtex_no_unescaped_tex_specials(bibtex: &str) -> Result<(), String> {
+    let bytes = bibtex.as_bytes();
+    let first_comma = bibtex.find(',').ok_or("missing comma after BibTeX key")?;
+    let mut i = first_comma + 1;
+    let end = bibtex.len().saturating_sub(1);
+    const VERBATIM_FIELDS: &[&str] = &[
+        "url",
+        "doi",
+        "eprint",
+        "archiveprefix",
+        "primaryclass",
+        "issn",
+        "isbn",
+    ];
+
+    while i < end {
+        while i < end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let name_start = i;
+        while i < end && bytes[i] != b'=' {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let field_name = bibtex[name_start..i].trim().to_ascii_lowercase();
+        i += 1;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let (val_start, val_end) = if bytes[i] == b'{' {
+            let start = i + 1;
+            let mut depth = 1i32;
+            i += 1;
+            while i < end && depth > 0 {
+                if bytes[i] == b'\\' && i + 1 < end {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'{' {
+                    depth += 1;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            (start, i.saturating_sub(1))
+        } else if bytes[i] == b'"' {
+            let start = i + 1;
+            i += 1;
+            while i < end && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < end {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            let stop = i;
+            if i < end {
+                i += 1;
+            }
+            (start, stop)
+        } else {
+            let start = i;
+            while i < end && bytes[i] != b',' {
+                i += 1;
+            }
+            (start, i)
+        };
+
+        if VERBATIM_FIELDS.contains(&field_name.as_str()) {
+            continue;
+        }
+
+        let val = &bibtex[val_start..val_end];
+        let chars: Vec<char> = val.chars().collect();
+        let mut j = 0usize;
+        let mut in_math = false;
+        while j < chars.len() {
+            let ch = chars[j];
+            if ch == '\\' {
+                let rest: String = chars[j..].iter().collect();
+                if rest.starts_with("\\url{") {
+                    j += 5;
+                    let mut depth = 1i32;
+                    while j < chars.len() && depth > 0 {
+                        if chars[j] == '\\' && j + 1 < chars.len() {
+                            j += 2;
+                            continue;
+                        }
+                        if chars[j] == '{' {
+                            depth += 1;
+                        } else if chars[j] == '}' {
+                            depth -= 1;
+                        }
+                        j += 1;
+                    }
+                    continue;
+                }
+                j += 2;
+                continue;
+            }
+            if ch == '$' {
+                in_math = !in_math;
+                j += 1;
+                continue;
+            }
+            if (ch == '_' || ch == '^') && !in_math {
+                return Err(format!(
+                    "unescaped '{ch}' outside math mode in BibTeX field '{field_name}': \"{val}\""
+                ));
+            }
+            j += 1;
+        }
+        if in_math {
+            return Err(format!(
+                "unclosed '$' math mode in BibTeX field '{field_name}': \"{val}\""
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_bundled_source_license_is_cc_by_or_cc0_per_process() {
+    assert_eq!(hep_xsec_data::ALL_PACKS.len(), 5);
+    let mut mixed_twiki_count = 0usize;
+    let mut pure_cc_packs = BTreeSet::new();
+    let mut mixed_packs = BTreeSet::new();
+
+    for bp in hep_xsec_data::ALL_PACKS {
+        let pack_label = format!("{}@{}", bp.id, bp.edition);
+        let pack = Pack::from_toml_str(bp.content, |name| {
+            bp.tables.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+        })
+        .unwrap();
+
+        // Every [[source]] in every bundled pack MUST declare an explicit non-empty license.
+        for (key, src) in &pack.sources {
+            let lic = src
+                .license
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    panic!("{pack_label} source '{key}' must declare an explicit non-empty license")
+                });
+            assert!(!lic.is_empty());
+        }
+
+        let claims_cc = OPEN_CC_LICENSES.contains(&pack.license.as_str());
+        if claims_cc {
+            pure_cc_packs.insert(pack_label.clone());
+        } else {
+            assert!(
+                pack.license.starts_with("LicenseRef-") && pack.license.ends_with("-Mixed"),
+                "{pack_label} non-CC pack must honestly declare LicenseRef-*-Mixed, got '{}'",
+                pack.license
+            );
+            mixed_packs.insert(pack_label.clone());
+        }
+
+        for proc in &pack.processes {
+            let src = &pack.sources[&proc.source];
+            let src_lic = src.license.as_deref().unwrap();
+            if claims_cc {
+                assert!(
+                    OPEN_CC_LICENSES.contains(&src_lic),
+                    "{pack_label} declares '{}' so process '{}' primary source '{}' must be CC-BY-4.0/CC0-1.0 (got '{src_lic}')",
+                    pack.license,
+                    proc.id,
+                    proc.source
+                );
+            } else {
+                let is_open_cc = OPEN_CC_LICENSES.contains(&src_lic);
+                let is_twiki = src_lic.starts_with("LicenseRef-") && src_lic.ends_with("-TWiki");
+                assert!(
+                    is_open_cc || is_twiki,
+                    "{pack_label} process '{}' primary source '{}' must declare CC-BY-4.0/CC0-1.0 or LicenseRef-*-TWiki (got '{src_lic}')",
+                    proc.id,
+                    proc.source
+                );
+                if is_twiki {
+                    mixed_twiki_count += 1;
+                }
+            }
+        }
+
+        for br in &pack.branching_ratios {
+            let src = &pack.sources[&br.source];
+            let src_lic = src.license.as_deref().unwrap();
+            assert!(
+                OPEN_CC_LICENSES.contains(&src_lic),
+                "{pack_label} BR '{}' primary source '{}' must be CC-BY-4.0/CC0-1.0 (got '{src_lic}')",
+                br.id,
+                br.source
+            );
+        }
+    }
+
+    assert_eq!(
+        pure_cc_packs,
+        BTreeSet::from([
+            "lhc-top-rare@2025.05".to_string(),
+            "pdg-br@2026".to_string()
+        ])
+    );
+    assert_eq!(
+        mixed_packs,
+        BTreeSet::from([
+            "lhc-higgs-wg@interim-2024".to_string(),
+            "lhc-higgs-wg@yr4".to_string(),
+            "lhc-top@2026.12".to_string(),
+        ])
+    );
+    assert!(
+        mixed_twiki_count > 0,
+        "mixed packs must explicitly tag their TWiki-sourced entries"
+    );
+}
+
+#[test]
+fn golden_rows_marked_derived_are_not_called_printed() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let gb: GoldenBrFile = toml::from_str(hep_xsec_data::GOLDEN_BR_TOML).unwrap();
+
+    // Verify dropped SM-assumption `t_to_wq` no longer exists in pdg-br@2026.
+    assert!(reg.resolve_br("pdg-br:t_to_wq").is_err());
+
+    let mut derived_ids = BTreeSet::new();
+    for row in &gb.golden_br {
+        let (_, br) = reg.resolve_br(&row.br).unwrap();
+        let origin = br
+            .origin
+            .as_ref()
+            .unwrap_or_else(|| panic!("bundled BR '{}' is missing origin", row.br));
+        match origin {
+            EntryOrigin::Derived { inputs, .. } => {
+                assert!(
+                    row.derived,
+                    "derived BR '{}' MUST set derived = true in golden_br.toml",
+                    row.br
+                );
+                assert!(
+                    !inputs.is_empty(),
+                    "derived BR '{}' must declare explicit inputs",
+                    row.br
+                );
+                assert!(
+                    !row.table_ref.to_ascii_lowercase().contains("as printed"),
+                    "derived BR '{}' must never claim 'as printed' in table_ref: '{}'",
+                    row.br,
+                    row.table_ref
+                );
+                derived_ids.insert(row.br.clone());
+            }
+            EntryOrigin::Transcribed { .. } => {
+                assert!(
+                    !row.derived,
+                    "transcribed BR '{}' must NOT set derived = true in golden_br.toml",
+                    row.br
+                );
+            }
+            other => panic!("unexpected origin {other:?} on bundled BR '{}'", row.br),
+        }
+    }
+
+    assert_eq!(
+        derived_ids,
+        BTreeSet::from([
+            "pdg-br:tau_to_hadnu".to_string(),
+            "pdg-br:tau_to_lnunu".to_string(),
+            "pdg-br:w_to_lnu".to_string(),
+            "pdg-br:z_to_emu".to_string(),
+            "pdg-br:z_to_ll".to_string(),
+        ])
+    );
+}
+
+#[test]
+fn golden_ledger_checks_uncertainty_digits() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let gv: GoldenValuesFile = toml::from_str(hep_xsec_data::GOLDEN_VALUES_TOML).unwrap();
+    let gb: GoldenBrFile = toml::from_str(hep_xsec_data::GOLDEN_BR_TOML).unwrap();
+
+    for row in &gv.golden {
+        let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev).unwrap();
+        let mut params = BTreeMap::new();
+        if let Some(mh) = row.m_h {
+            params.insert("m_h".to_string(), mh);
+        }
+        let out = reg.lookup(&row.process, sqrt_s, &params).unwrap();
+        assert_golden_unc_matches(
+            &format!(
+                "{}@{} ({} TeV, m_h={:?})",
+                row.process, row.edition, row.sqrt_s_tev, row.m_h
+            ),
+            out.eval.xsec.pb(),
+            &out.eval.unc,
+            row.printed_unc_down,
+            row.printed_unc_up,
+            &row.unc_unit,
+        );
+    }
+
+    for row in &gv.golden_param {
+        let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev).unwrap();
+        let out = reg.lookup(&row.process, sqrt_s, &row.params).unwrap();
+        assert_golden_unc_matches(
+            &format!(
+                "{}@{} ({} TeV, {:?})",
+                row.process, row.edition, row.sqrt_s_tev, row.params
+            ),
+            out.eval.xsec.pb(),
+            &out.eval.unc,
+            row.printed_unc_down,
+            row.printed_unc_up,
+            &row.unc_unit,
+        );
+    }
+
+    let mut checked_z_nunu = false;
+    for row in &gb.golden_br {
+        let (_, br) = reg.resolve_br(&row.br).unwrap();
+        let mut params = BTreeMap::new();
+        if let Some(mh) = row.m_h {
+            params.insert("m_h".to_string(), mh);
+        }
+        let (val, unc) = br.evaluate(&params).unwrap();
+        assert_golden_unc_matches(
+            &format!("{}@{} (m_h={:?})", row.br, row.edition, row.m_h),
+            val,
+            &unc,
+            row.printed_unc_down,
+            row.printed_unc_up,
+            &row.unc_unit,
+        );
+        if row.br == "pdg-br:z_to_nunu" {
+            assert_eq!(row.printed_unc_down.to_bits(), 0.00055_f64.to_bits());
+            assert_eq!(row.printed_unc_up.to_bits(), 0.00055_f64.to_bits());
+            let tot = unc.total().unwrap();
+            assert!((val * tot.down - 0.00055).abs() < 1e-12);
+            assert!((val * tot.up - 0.00055).abs() < 1e-12);
+            checked_z_nunu = true;
+        }
+    }
+    assert!(
+        checked_z_nunu,
+        "pdg-br:z_to_nunu uncertainty must be verified"
+    );
+
+    // Verify ggF uses `thu` (`higgs_ggf_thu`) rather than mislabeled `scale` at 13 & 13.6 TeV.
+    for e_tev in [13.0, 13.6] {
+        let ggf = reg
+            .lookup(
+                "lhc-higgs-wg:ggf",
+                SqrtSGeV::from_tev(e_tev).unwrap(),
+                &BTreeMap::from([("m_h".to_string(), 125.09)]),
+            )
+            .unwrap();
+        assert!(ggf.eval.unc.components.contains_key("thu"));
+        assert!(!ggf.eval.unc.components.contains_key("scale"));
+        assert_eq!(
+            ggf.eval.unc.components["thu"].correlation.as_deref(),
+            Some("higgs_ggf_thu")
+        );
+    }
+}
+
+#[test]
+fn bundled_bibtex_has_no_unescaped_tex_specials() {
+    let mut checked = 0usize;
+    for bp in hep_xsec_data::ALL_PACKS {
+        let pack = Pack::from_toml_str(bp.content, |name| {
+            bp.tables.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+        })
+        .unwrap();
+        for (key, src) in &pack.sources {
+            let bibtex = src.bibtex.as_deref().unwrap_or_else(|| {
+                panic!("{}@{} source '{key}' missing bibtex", bp.id, bp.edition)
+            });
+            check_bibtex_no_unescaped_tex_specials(bibtex).unwrap_or_else(|e| {
+                panic!(
+                    "{}@{} source '{key}' failed BibTeX LaTeX hygiene: {e}",
+                    bp.id, bp.edition
+                )
+            });
+            checked += 1;
+        }
+    }
+    assert!(checked >= 15);
+
+    // Negative control: unescaped bare `_` / `^` outside math mode must be caught.
+    let bad =
+        "@article{Bad:2025,\n  title = {Cross section through O(alpha_s^4)},\n  year = {2025}\n}";
+    assert!(check_bibtex_no_unescaped_tex_specials(bad).is_err());
 }

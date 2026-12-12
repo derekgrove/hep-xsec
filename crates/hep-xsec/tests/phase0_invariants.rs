@@ -84,7 +84,7 @@ generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
     // Pinned cross-build golden digest: proves byte-identity both with and without `serde_json/preserve_order`.
     assert_eq!(
         res_a.lock.lock_sha256,
-        "cd1a806fc3bf06b31ac905896960fc9bac0da4be7dfb77099729c6af52115b07"
+        "b817e78cfebf5cb9ade92bd89a2ed838b85f31fcebf64ee55337ae37ce98b396"
     );
 
     // Round-trip SHA-256 verification & tamper detection.

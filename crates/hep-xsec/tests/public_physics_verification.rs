@@ -677,6 +677,8 @@ fn three_format_pipeline_roundtrip_atlas_pmg_cms_genxsec_and_xsdb() {
 
     let mut pmg_reg = PackRegistry::new();
     pmg_reg.mount(pmg_pack).unwrap();
+    // ATLAS PMG packs store effective sample cross sections (`crossSection * kFactor * genFiltEff`)
+    // with `includes = ["filter_eff", "k_factor"]`, matching `PMGTools::getAMIXsection * k * eps`.
     let pmg_manifest = AnalysisManifest::from_toml_str(
         r#"
 schema = "xsec-analysis/0"
@@ -686,20 +688,17 @@ sqrt_s_tev = 13.6
 [[sample]]
 name = "ttbar_410470_e6337"
 process = "atlas-pmg-audit:dsid_410470_e6337"
-filter_eff = 0.54382
-generator = { xsec_pb = 396.86, source = "ATLAS:PMG", matching = "none" }
+generator = { xsec_pb = 452.33, source = "ATLAS:PMG", matching = "none" }
 
 [[sample]]
 name = "ttbar_410470_e8514"
 process = "atlas-pmg-audit:dsid_410470_e8514"
-filter_eff = 0.54382
 generator = { xsec_pb = 452.33, source = "ATLAS:PMG", matching = "none" }
 
 [[sample]]
 name = "diboson_9000123_e9001"
 process = "atlas-pmg-audit:dsid_9000123_e9001"
-filter_eff = 0.3125
-generator = { xsec_pb = 3.858, source = "ATLAS:PMG", matching = "ckkw" }
+generator = { xsec_pb = 4.051, source = "ATLAS:PMG", matching = "ckkw" }
 "#,
     )
     .unwrap();
@@ -709,7 +708,7 @@ generator = { xsec_pb = 3.858, source = "ATLAS:PMG", matching = "ckkw" }
         (pmg_lock.lock.payload.samples["ttbar_410470_e6337"]
             .xsec_pb
             .unwrap()
-            - (729.77 * 0.54382))
+            - (729.77 * 0.54382 * 1.139756))
             .abs()
             < 1e-9
     );
@@ -717,10 +716,38 @@ generator = { xsec_pb = 3.858, source = "ATLAS:PMG", matching = "ckkw" }
         (pmg_lock.lock.payload.samples["ttbar_410470_e8514"]
             .xsec_pb
             .unwrap()
-            - (831.76 * 0.54382))
+            - (831.76 * 0.54382 * 1.000000))
             .abs()
             < 1e-9
     );
+    assert!(
+        (pmg_lock.lock.payload.samples["diboson_9000123_e9001"]
+            .xsec_pb
+            .unwrap()
+            - (12.345 * 0.3125 * 1.0500))
+            .abs()
+            < 1e-9
+    );
+
+    // Re-applying filter_eff on top of an imported PMG effective cross section MUST trigger XS003!
+    let pmg_double = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ttbar_410470_double_filt"
+process = "atlas-pmg-audit:dsid_410470_e6337"
+filter_eff = 0.54382
+generator = { xsec_pb = 452.33, source = "ATLAS:PMG", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let pmg_double_res = build_lock(&pmg_double, &pmg_reg, LockOptions::default()).unwrap();
+    assert!(pmg_double_res
+        .lint_report
+        .has_rule(hep_xsec::LintRule::DoubleCountedFactor));
+    assert_eq!(pmg_double_res.lint_report.denied_count(), 1);
 
     // --- (b) CMS GenXSecAnalyzer (weighted filter eff ONLY; never unweighted!) ---
     let rep_fxfx = GenXSecReport::parse_str(GENXSEC_FXFX_FIXTURE).unwrap();

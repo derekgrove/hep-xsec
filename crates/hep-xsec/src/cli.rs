@@ -2541,7 +2541,7 @@ generator = { xsec_pb = 0.89, source = "genxsec", matching = "none" }
         // packs list & show + lookup + lookup --explain
         assert_eq!(run_captured(&["packs"]).0, 0);
         assert_eq!(run_captured(&["packs", "list"]).0, 0);
-        assert_eq!(run_captured(&["packs", "show", "lhc-top@2022.07"]).0, 0);
+        assert_eq!(run_captured(&["packs", "show", "lhc-top@2026.12"]).0, 0);
         let (code, lk_out, _) = run_captured(&["lookup", "lhc-top:ttbar", "--sqrt-s", "13.6"]);
         assert_eq!(code, 0);
         assert!(lk_out.contains("923.6 pb (923600 fb)"), "{lk_out}");
@@ -2571,7 +2571,7 @@ generator = { xsec_pb = 0.89, source = "genxsec", matching = "none" }
         let (code, about_txt, _) = run_captured(&["about"]);
         assert_eq!(code, 0);
         assert!(about_txt.contains(&format!("hep-xsec {VERSION}")));
-        assert!(about_txt.contains("lhc-top@2022.07"));
+        assert!(about_txt.contains("lhc-top@2026.12"));
         let (code, about_json, _) = run_captured(&["about", "--json"]);
         assert_eq!(code, 0);
         let about_val: serde_json::Value = serde_json::from_str(&about_json).unwrap();
@@ -2878,7 +2878,7 @@ generator = { xsec_pb = 50000.0, source = "lhe", matching = "mlm", lhe_level = t
         // [R-M5] packs --json, lookup --json, lock -o - --canonical
         assert_eq!(run_captured(&["packs", "--json"]).0, 0);
         assert_eq!(
-            run_captured(&["packs", "show", "lhc-top@2022.07", "--json"]).0,
+            run_captured(&["packs", "show", "lhc-top@2026.12", "--json"]).0,
             0
         );
         assert_eq!(

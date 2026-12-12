@@ -58,7 +58,7 @@ fn collect_files_skipping(dir: &Path, skip_dirs: &[&str]) -> Vec<PathBuf> {
 }
 
 /// Detect email addresses like `user@domain.tld` (with >= 2 ASCII letters in the TLD) while
-/// ignoring pack editions (`lhc-top@2022.07`, `lhc-higgs-wg@yr4`), BibTeX (`@article{`), and
+/// ignoring pack editions (`lhc-top@2026.12`, `lhc-higgs-wg@yr4`), BibTeX (`@article{`), and
 /// generator names (`aMC@NLO`).
 fn find_email_like_token(text: &str) -> Option<String> {
     for raw_tok in text.split_whitespace() {
@@ -141,17 +141,18 @@ fn strip_line_comment_and_strings(line: &str) -> String {
 fn licenses_and_notice_exist_and_attribute_primary_working_groups() {
     let root = workspace_root();
 
-    for rel in [
-        "LICENSES/MIT.txt",
-        "LICENSES/Apache-2.0.txt",
-        "LICENSES/CC-BY-4.0.txt",
+    for (rel, min_bytes) in [
+        ("LICENSES/MIT.txt", 500usize),
+        ("LICENSES/Apache-2.0.txt", 10_000usize),
+        ("LICENSES/CC-BY-4.0.txt", 15_000usize),
     ] {
         let p = root.join(rel);
         assert!(p.is_file(), "required license file missing: {rel}");
         let content = fs::read_to_string(&p).unwrap();
         assert!(
-            content.trim().len() > 200,
-            "license file {rel} looks unexpectedly empty or truncated"
+            content.len() > min_bytes,
+            "license file {rel} looks truncated ({} bytes, expected > {min_bytes} bytes full legal text)",
+            content.len()
         );
     }
 
@@ -160,8 +161,8 @@ fn licenses_and_notice_exist_and_attribute_primary_working_groups() {
     let notice = fs::read_to_string(&notice_path).unwrap();
     assert!(!notice.trim().is_empty(), "NOTICE must be non-empty");
     assert!(
-        notice.contains("Particle Data Group") && notice.contains("PDG"),
-        "NOTICE must attribute Particle Data Group (PDG)"
+        notice.contains("Particle Data Group") && notice.contains("PDG") && notice.contains("2026"),
+        "NOTICE must attribute Particle Data Group (PDG 2026)"
     );
     assert!(
         notice.contains("LHC Higgs") && notice.contains("LHCHWG"),
@@ -170,6 +171,18 @@ fn licenses_and_notice_exist_and_attribute_primary_working_groups() {
     assert!(
         notice.contains("LHC Top") && notice.contains("LHCTopWG"),
         "NOTICE must attribute LHC Top Working Group (LHCTopWG)"
+    );
+    assert!(
+        notice.contains("ATL-PHYS-PUB-2025-035"),
+        "NOTICE must attribute single-top report ATL-PHYS-PUB-2025-035"
+    );
+    assert!(
+        notice.contains("Buonocore:2023ljm"),
+        "NOTICE must attribute Buonocore:2023ljm (ttW)"
+    );
+    assert!(
+        notice.contains("vanBeekveld:2025ghw"),
+        "NOTICE must attribute vanBeekveld:2025ghw (tttt)"
     );
 }
 
@@ -346,10 +359,13 @@ fn hep_xsec_library_modules_contain_zero_fs_wallclock_or_network_calls() {
     let root = workspace_root();
     let lib_src = root.join("crates/hep-xsec/src");
 
-    // Collect every library `.rs` file under `crates/hep-xsec/src/`, strictly excluding `src/bin/`.
+    // Collect every core library `.rs` file under `crates/hep-xsec/src/`, excluding `src/bin/`
+    // and `src/cli.rs` (which is gated strictly behind `#[cfg(feature = "cli")]`; core library
+    // wasm32 purity is independently verified by `cargo build --no-default-features --target wasm32-unknown-unknown`).
     let lib_files: Vec<PathBuf> = collect_files_skipping(&lib_src, &["bin", "target"])
         .into_iter()
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("rs"))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) != Some("cli.rs"))
         .collect();
     assert!(!lib_files.is_empty());
 
