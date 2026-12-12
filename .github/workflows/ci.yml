@@ -1,0 +1,78 @@
+# Continuous integration for `hep-xsec`: formatting, clippy, Rust tests (MSRV 1.91 & stable
+# on Linux & macOS), pack & schema verification, wasm32 build, and abi3-py39 Python extension
+# builds & unittest suites across Python 3.9, 3.11, and 3.13.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        toolchain: ["1.91", "stable"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "${{ matrix.toolchain }}" --profile minimal --component rustfmt --component clippy
+          rustup default "${{ matrix.toolchain }}"
+          rustup target add wasm32-unknown-unknown
+      - name: Check formatting
+        if: matrix.toolchain == 'stable'
+        run: cargo fmt --all -- --check
+      - name: Clippy (workspace, all features)
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Test (workspace, all targets)
+        run: cargo test --workspace --all-targets
+      - name: Doc tests (workspace)
+        run: cargo test --doc --workspace
+      - name: Test canonical lock determinism with serde_json/preserve_order
+        run: cargo test -p hep-xsec --features test-preserve-order
+      - name: Verify bundled physics packs
+        run: cargo run -p xtask -- verify-packs
+      - name: Verify generated JSON schemas
+        run: cargo run -p xtask -- generate-schemas --check
+      - name: Build wasm32 target (bundled packs, no CLI)
+        run: cargo build -p hep-xsec --no-default-features --features bundled-packs --target wasm32-unknown-unknown
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        python: ["3.9", "3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ matrix.python }}" }
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+      - name: Check formatting (Python extension)
+        run: cargo fmt --manifest-path python/Cargo.toml -- --check
+      - name: Clippy (Python extension)
+        run: cargo clippy --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
+      - name: Build and install Python extension (zero dependencies)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "maturin>=1.15,<2"
+          maturin build --release --out dist -m python/Cargo.toml
+          python -m pip install --no-index --no-deps --find-links dist hep-xsec
+      - name: Test Python bindings
+        working-directory: python
+        run: python -m unittest discover -v tests
+      - name: Smoke-test CLI entrypoints
+        run: hep-xsec --version && python -m hep_xsec packs
