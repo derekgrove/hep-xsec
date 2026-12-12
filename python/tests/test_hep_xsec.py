@@ -208,6 +208,19 @@ class TestLookupAndUnits(unittest.TestCase):
         with self.assertRaises(ValueError):
             hx.AsymRel(math.nan, 0.05)
 
+        # Fix 17: down >= 1.0 must raise ValueError on to_combine_lnn() and to_pyhf_normsys().
+        for bad_down in (1.0, 1.2):
+            bad_asym = hx.AsymRel(bad_down, 0.5)
+            with self.assertRaises(ValueError):
+                bad_asym.to_combine_lnn()
+            with self.assertRaises(ValueError):
+                bad_asym.to_pyhf_normsys()
+            bad_comp = hx.UncComponent(bad_down, 0.5)
+            with self.assertRaises(ValueError):
+                bad_comp.to_combine_lnn()
+            with self.assertRaises(ValueError):
+                bad_comp.to_pyhf_normsys()
+
 
 class TestPacksAndRegistry(unittest.TestCase):
     def test_pack_from_strings_and_properties(self) -> None:
@@ -568,8 +581,20 @@ process = "lhc-top:ttbar"
             )
         )
 
-        # With strict=True: XS010 promoted to deny (denied_count >= 1).
-        _, report_strict = hx.lock(warn_manifest, strict=True)
+        # With strict=True and default check=True: raises LintDeniedError carrying .report!
+        with self.assertRaises(hx.LintDeniedError) as denied_ctx:
+            hx.lock(warn_manifest, strict=True)
+        self.assertIsInstance(denied_ctx.exception, ValueError)
+        self.assertGreaterEqual(denied_ctx.exception.report.denied_count, 1)
+        self.assertTrue(
+            any(
+                d.code == "XS010" and d.level == "deny"
+                for d in denied_ctx.exception.report.diagnostics
+            )
+        )
+
+        # With strict=True and check=False: returns (Catalog, LintReport) directly for inspection.
+        _, report_strict = hx.lock(warn_manifest, strict=True, check=False)
         self.assertGreaterEqual(report_strict.denied_count, 1)
         self.assertTrue(
             any(
@@ -581,7 +606,44 @@ process = "lhc-top:ttbar"
         self.assertIn("diagnostics", rep_json)
         self.assertIn("suppressed", rep_json)
 
+        # Hard-denied rule (XS004 LHE-level matched sample) raises LintDeniedError even without strict.
+        hard_deny_manifest = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "BadLHE"
+generator = { xsec_pb = 50000.0, source = "lhe", matching = "mlm", lhe_level = true }
+"""
+        with self.assertRaises(hx.LintDeniedError) as hard_ctx:
+            hx.lock(hard_deny_manifest)
+        self.assertGreaterEqual(hard_ctx.exception.report.denied_count, 1)
+        _, hard_rep = hx.lock(hard_deny_manifest, check=False)
+        self.assertEqual(hard_rep.denied_count, hard_ctx.exception.report.denied_count)
+
         # Inline lint suppression recorded in report.suppressed.
+        # Use a self-contained pack with explicit `origin` so XS019 does not interfere under strict=True.
+        sup_pack = hx.Pack.from_toml_str(
+            """\
+schema  = "xsec-pack/0"
+id      = "demo-sup"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "DemoSup:2026"
+
+[[process]]
+id         = "tt_bench"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", label = "NNLO" }
+source     = "DemoSup:2026"
+origin     = { kind = "transcribed", locator = "Table 1", printed = "923.6 pb" }
+unit       = "pb"
+value      = 923.6
+"""
+        )
         suppressed_manifest = """\
 schema = "xsec-analysis/0"
 [defaults]
@@ -589,10 +651,10 @@ sqrt_s_tev = 13.6
 
 [[sample]]
 name = "SuppressedTT"
-process = "lhc-top:ttbar"
+process = "demo-sup:tt_bench"
 allow_lints = [{ rule = "XS010", reason = "Signal benchmark without GenXSec log" }]
 """
-        _, report_sup = hx.lock(suppressed_manifest, strict=True)
+        _, report_sup = hx.lock(suppressed_manifest, packs=[sup_pack], strict=True)
         self.assertEqual(report_sup.denied_count, 0)
         self.assertEqual(len(report_sup.suppressed), 1)
         sup = report_sup.suppressed[0]
@@ -769,7 +831,8 @@ generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
 
         tex = cat.to_latex(format="latex")
         self.assertIn("ggF\\_offnode", tex)
-        self.assertIn("Factor breakdown", cat.explain())
+        self.assertIn("check: recomputed", cat.explain())
+        self.assertIn("ggF_offnode", cat.explain())
 
         # Custom pack off-node sample resolves when custom registry is passed.
         custom_pack = hx.Pack.from_toml_str(
@@ -842,10 +905,144 @@ generator = { xsec_pb = 0.11, source = "genxsec", matching = "none" }
             hints = typing.get_type_hints(fn)
             self.assertIn("return", hints)
 
-        # Also verify CLI helpers do not use PEP 604 `|` unions at runtime.
-        for fn in (hx_cli.build_parser, hx_cli.main):
-            hints = typing.get_type_hints(fn)
-            self.assertIn("return", hints)
+        # Also verify CLI entrypoint does not use PEP 604 `|` unions at runtime.
+        hints = typing.get_type_hints(hx_cli.main)
+        self.assertIn("return", hints)
+
+
+class TestProvenanceAndAbout(unittest.TestCase):
+    def test_lookup_provenance_and_explain_process_and_br(self) -> None:
+        res = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
+        prov = res.provenance
+        self.assertIsInstance(prov, hx.Provenance)
+        self.assertEqual(prov.source, "Czakon:2013goa")
+        self.assertAlmostEqual(prov.check_recomputed, 923.6, places=12)
+        self.assertTrue(prov.check_exact)
+        self.assertTrue(len(prov.equation_latex) > 0)
+        self.assertGreaterEqual(len(prov.variables), 1)
+        self.assertEqual(prov.variables[0]["value"], 923.6)
+        self.assertEqual(prov.variables[0]["unit"], "pb")
+
+        txt = prov.to_text()
+        self.assertIn("lhc-top@2022.07:ttbar", txt)
+        self.assertIn("check: recomputed", txt)
+        self.assertIn("\\begin{align*}", prov.to_latex())
+        jdata = json.loads(prov.to_json())
+        self.assertEqual(jdata["schema"], "xsec-explain/unstable")
+        self.assertTrue(jdata["check_exact"])
+
+        # Frozen PyClass: mutation must fail.
+        with self.assertRaises(AttributeError):
+            prov.check_exact = False  # type: ignore[misc]
+
+        # hx.explain_process matches LookupResult.provenance.
+        proc_prov = hx.explain_process("lhc-top:ttbar", sqrt_s=13.6)
+        self.assertEqual(proc_prov, prov)
+
+        # Off-node interpolation provenance carries bracketing variables and printed=None.
+        interp = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.045)
+        self.assertIsNone(interp.provenance.printed)
+        self.assertGreaterEqual(len(interp.provenance.variables), 2)
+        self.assertAlmostEqual(
+            interp.provenance.check_recomputed, interp.pb, delta=1e-4
+        )
+
+        # hx.explain_br works on bundled PDG BRs and raises KeyError on unknown IDs.
+        br_prov = hx.explain_br("pdg-br:w_to_lnu")
+        self.assertIsInstance(br_prov, hx.Provenance)
+        self.assertTrue(br_prov.check_exact)
+        self.assertIn("pdg-br@2026:w_to_lnu", br_prov.to_text())
+        self.assertIn("\\begin{align*}", br_prov.to_latex())
+        with self.assertRaises(KeyError):
+            hx.explain_br("pdg-br:does_not_exist")
+
+        # Custom pack with explicit transcribed origin exposes locator & printed verbatim.
+        pack_with_origin = hx.Pack.from_toml_str(
+            """\
+schema  = "xsec-pack/0"
+id      = "demo-origin"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "DemoOrigin:2026"
+
+[[process]]
+id         = "bench"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", label = "NNLO" }
+source     = "DemoOrigin:2026"
+origin     = { kind = "transcribed", locator = "Table 3, row 2", printed = "1.200 pb" }
+unit       = "pb"
+value      = 1.2
+"""
+        )
+        self.assertEqual(len(pack_with_origin.content_sha256), 64)
+        orig_prov = hx.explain_process(
+            "demo-origin:bench", sqrt_s=13.6, packs=[pack_with_origin]
+        )
+        self.assertEqual(orig_prov.source, "DemoOrigin:2026")
+        self.assertEqual(orig_prov.locator, "Table 3, row 2")
+        self.assertEqual(orig_prov.printed, "1.200 pb")
+        self.assertTrue(orig_prov.check_exact)
+
+    def test_locked_sample_and_catalog_explain_and_about(self) -> None:
+        cat, _ = hx.lock(SAMPLE_MANIFEST_A)
+        sample = cat["TTto2L2Nu_22EE"]
+        s_prov = sample.explain()
+        c_prov = cat.explain("TTto2L2Nu_22EE")
+        self.assertIsInstance(s_prov, hx.Provenance)
+        self.assertEqual(s_prov, c_prov)
+        self.assertTrue(s_prov.check_exact)
+        assert sample.pb is not None
+        self.assertAlmostEqual(s_prov.check_recomputed, sample.pb, places=10)
+        self.assertIn("TTto2L2Nu_22EE", s_prov.to_text())
+        self.assertIn("pdg-br@2026:w_to_lnu", s_prov.to_text())
+
+        with self.assertRaises(KeyError):
+            cat.explain("NoSuchSample")
+
+        # Custom-pack locked sample explains offline with zero arguments AND with registry.
+        custom_pack = hx.Pack.from_toml_str(
+            CUSTOM_PACK_TOML, tables={"tables/zprime.csv": CUSTOM_PACK_CSV}
+        )
+        reg = hx.PackRegistry.bundled()
+        reg.mount(custom_pack)
+        zp_cat, _ = hx.lock(
+            """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ZP_1500"
+process = "demo-bsm:zprime"
+params = { m_zp = 1500.0 }
+generator = { xsec_pb = 0.24, source = "genxsec", matching = "none" }
+""",
+            packs=reg,
+        )
+        offline_prov = zp_cat["ZP_1500"].explain()
+        verified_prov = zp_cat["ZP_1500"].explain(registry=reg)
+        self.assertTrue(offline_prov.check_exact)
+        self.assertTrue(verified_prov.check_exact)
+        self.assertAlmostEqual(offline_prov.check_recomputed, 0.24, places=12)
+        self.assertAlmostEqual(verified_prov.check_recomputed, 0.24, places=12)
+
+        # hx.about() returns structured metadata including bundled packs & content_sha256.
+        info = hx.about()
+        self.assertEqual(info["version"], hx.__version__)
+        self.assertIn("git_sha", info)
+        self.assertIn("bundled-packs", info["features"])
+        self.assertIn("cli", info["features"])
+        self.assertGreaterEqual(len(info["packs"]), 3)
+        for pack_meta in info["packs"]:
+            self.assertEqual(len(pack_meta["content_sha256"]), 64)
+        self.assertIn("citation", info)
+
+        info_with_custom = hx.about(packs=[custom_pack])
+        pack_refs = {p["ref"] for p in info_with_custom["packs"]}
+        self.assertIn("demo-bsm@2026.01", pack_refs)
 
 
 class TestCliModule(unittest.TestCase):
@@ -973,8 +1170,9 @@ class TestCliModule(unittest.TestCase):
                 "lock", str(manifest), "-o", str(lockfile), "--explain"
             )
             self.assertEqual(res_lock.returncode, 0, res_lock.stderr)
-            self.assertIn("Factor breakdown", res_lock.stdout)
-            self.assertIn("anchor=", res_lock.stdout)
+            self.assertIn("TTto2L2Nu_22EE", res_lock.stdout)
+            self.assertIn("equation:", res_lock.stdout)
+            self.assertIn("check: recomputed", res_lock.stdout)
 
             cat = hx.Catalog.from_lock(lockfile)
             good_csv = root / "good.csv"
@@ -1101,6 +1299,185 @@ generator = { xsec_pb = 0.11, source = "genxsec", matching = "none" }
             self.assertEqual(res_diff.returncode, 0, res_diff.stderr)
             diff_data = json.loads(res_diff.stdout)
             self.assertEqual(diff_data["samples"], [])
+
+            # Verify --exit-code on identical vs differing locks.
+            res_same = self._run_cli(
+                "diff", str(lockfile), str(lockfile), "--exit-code"
+            )
+            self.assertEqual(res_same.returncode, 0, res_same.stderr)
+
+            manifest2 = root / "xsec2.toml"
+            lockfile2 = root / "xsec2.lock.json"
+            manifest2.write_text(SAMPLE_MANIFEST_A, encoding="utf-8")
+            self.assertEqual(
+                self._run_cli("lock", str(manifest2), "-o", str(lockfile2)).returncode,
+                0,
+            )
+            res_diff_rc = self._run_cli(
+                "diff", str(lockfile), str(lockfile2), "--exit-code"
+            )
+            self.assertEqual(res_diff_rc.returncode, 1)
+            self.assertEqual(res_diff_rc.stderr, "")
+
+    def test_cli_explain_about_import_sqrt_s_sig_figs_and_rust_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "xsec.toml"
+            lockfile = root / "xsec.lock.json"
+            manifest.write_text(SAMPLE_MANIFEST_A, encoding="utf-8")
+            self.assertEqual(
+                self._run_cli("lock", str(manifest), "-o", str(lockfile)).returncode, 0
+            )
+
+            # `explain` subcommand on process, BR, lockfile sample, and --all.
+            exp_proc = self._run_cli("explain", "lhc-top:ttbar", "--sqrt-s", "13.6")
+            self.assertEqual(exp_proc.returncode, 0, exp_proc.stderr)
+            self.assertIn("check: recomputed", exp_proc.stdout)
+
+            lk_exp = self._run_cli(
+                "lookup", "lhc-top:ttbar", "--sqrt-s", "13.6", "--explain"
+            )
+            self.assertEqual(lk_exp.returncode, 0, lk_exp.stderr)
+            self.assertEqual(lk_exp.stdout, exp_proc.stdout)
+
+            exp_br = self._run_cli("explain", "pdg-br:w_to_lnu", "--format", "json")
+            self.assertEqual(exp_br.returncode, 0, exp_br.stderr)
+            self.assertEqual(json.loads(exp_br.stdout)["schema"], "xsec-explain/unstable")
+
+            exp_samp = self._run_cli("explain", str(lockfile), "TTto2L2Nu_22EE")
+            self.assertEqual(exp_samp.returncode, 0, exp_samp.stderr)
+            self.assertIn("TTto2L2Nu_22EE", exp_samp.stdout)
+
+            exp_all = self._run_cli(
+                "explain", str(lockfile), "--all", "--format", "json"
+            )
+            self.assertEqual(exp_all.returncode, 0, exp_all.stderr)
+            self.assertEqual(len(json.loads(exp_all.stdout)["reports"]), 2)
+
+            # `about` subcommand (text and JSON).
+            about_txt = self._run_cli("about")
+            self.assertEqual(about_txt.returncode, 0, about_txt.stderr)
+            self.assertIn(f"hep-xsec {hx.__version__}", about_txt.stdout)
+            self.assertIn("lhc-top@2022.07", about_txt.stdout)
+
+            about_json = self._run_cli("about", "--json")
+            self.assertEqual(about_json.returncode, 0, about_json.stderr)
+            about_data = json.loads(about_json.stdout)
+            self.assertEqual(about_data["version"], hx.__version__)
+            self.assertEqual(about_data, hx.about())
+
+            # Fix 23: tiny 1e-9 pb cross section formats with sig figs, never 0.000000 pb.
+            tiny_pack = root / "tiny_pack.toml"
+            tiny_pack.write_text(
+                """\
+schema  = "xsec-pack/0"
+id      = "tiny-test"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "Tiny:2026"
+[[process]]
+id         = "rare"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "lo", label = "LO" }
+source     = "Tiny:2026"
+unit       = "pb"
+value      = 1e-9
+""",
+                encoding="utf-8",
+            )
+            tiny_lk = self._run_cli(
+                "lookup", "tiny-test:rare", "--sqrt-s", "13.6", "--pack", str(tiny_pack)
+            )
+            self.assertEqual(tiny_lk.returncode, 0, tiny_lk.stderr)
+            self.assertIn("1e-9 pb", tiny_lk.stdout)
+            self.assertNotIn("0.000000 pb", tiny_lk.stdout)
+
+            # Fix 19: `import` requires explicit `--sqrt-s` when source carries no energy.
+            pmg_file = root / "pmg.txt"
+            pmg_file.write_text(
+                "dataset_number physics_short crossSection genFiltEff kFactor relUncertUP relUncertDOWN generator_name etag\n"
+                "410470 PhPy8EG_ttbar 729.77 0.54382 1.139756 0.048 -0.056 PowhegPythia8EvtGen e6337\n",
+                encoding="utf-8",
+            )
+            pmg_no_e = self._run_cli("import", "pmg", str(pmg_file))
+            self.assertEqual(pmg_no_e.returncode, 1)
+            self.assertIn("--sqrt-s", pmg_no_e.stderr)
+
+            pmg_ok = self._run_cli(
+                "import", "pmg", str(pmg_file), "--sqrt-s", "13.6", "--license", "CC0-1.0"
+            )
+            self.assertEqual(pmg_ok.returncode, 0, pmg_ok.stderr)
+            self.assertIn('license = "CC0-1.0"', pmg_ok.stdout)
+
+            genxsec_file = root / "genxsec.log"
+            genxsec_file.write_text(
+                "After filter: final cross section = 1.234e+02 +- 5.0e-01 pb\n",
+                encoding="utf-8",
+            )
+            gx_no_e = self._run_cli("import", "genxsec", str(genxsec_file))
+            self.assertEqual(gx_no_e.returncode, 1)
+            self.assertIn("--sqrt-s", gx_no_e.stderr)
+
+            xsdb_file = root / "xsdb.json"
+            xsdb_file.write_text(
+                '[{"process_name": "TT_test", "cross_section": 833.9}]',
+                encoding="utf-8",
+            )
+            xsdb_no_e = self._run_cli("import", "xsdb", str(xsdb_file))
+            self.assertEqual(xsdb_no_e.returncode, 1)
+            self.assertIn("--sqrt-s", xsdb_no_e.stderr)
+
+            susy_file = root / "susy.json"
+            susy_file.write_text(
+                '{"process_id": "gluino", "parameters": [["m_gl"]], "data": {"1000": {"xsec_pb": 0.325}}}',
+                encoding="utf-8",
+            )
+            susy_no_e = self._run_cli("import", "susy-wg", str(susy_file))
+            self.assertEqual(susy_no_e.returncode, 1)
+            self.assertIn("--sqrt-s", susy_no_e.stderr)
+
+            # Byte-identical parity between compiled Rust `hep-xsec` binary and Python CLI!
+            repo_root = Path(__file__).resolve().parents[2]
+            rust_bin: typing.Optional[Path] = None
+            for candidate in (
+                repo_root / "target" / "debug" / "hep-xsec",
+                repo_root / "target" / "release" / "hep-xsec",
+            ):
+                if candidate.is_file():
+                    rust_bin = candidate
+                    break
+            if rust_bin is not None:
+                parity_cases = [
+                    ("--version",),
+                    ("packs",),
+                    ("packs", "show", "lhc-top@2022.07", "--json"),
+                    ("lookup", "lhc-top:ttbar", "--sqrt-s", "13.6"),
+                    ("lookup", "lhc-top:ttbar", "--sqrt-s", "13.6", "--explain"),
+                    ("explain", "pdg-br:w_to_lnu", "--format", "latex"),
+                    ("explain", "pdg-br:w_to_lnu", "--format", "json"),
+                    ("explain", str(lockfile), "TTto2L2Nu_22EE"),
+                    ("about",),
+                    ("about", "--json"),
+                    ("lock", str(manifest), "-o", "-", "--canonical"),
+                    ("import", "pmg", str(pmg_file)),
+                    ("import", "pmg", str(pmg_file), "--sqrt-s", "13.6"),
+                ]
+                for case in parity_cases:
+                    rs_res = subprocess.run(
+                        [str(rust_bin), *case],
+                        capture_output=True,
+                        check=False,
+                    )
+                    py_res = subprocess.run(
+                        [sys.executable, "-m", "hep_xsec", *case],
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(py_res.returncode, rs_res.returncode, f"case={case}")
+                    self.assertEqual(py_res.stdout, rs_res.stdout, f"stdout mismatch for {case}")
+                    self.assertEqual(py_res.stderr, rs_res.stderr, f"stderr mismatch for {case}")
 
 
 if __name__ == "__main__":

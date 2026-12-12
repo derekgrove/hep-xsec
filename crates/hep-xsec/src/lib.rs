@@ -91,6 +91,8 @@
 //! # }
 //! ```
 
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod diff;
 pub mod error;
 pub mod export;

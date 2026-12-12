@@ -7,7 +7,8 @@ name = "hep-xsec"
 dynamic = ["version"]
 description = "Offline-first, typed particle physics cross-section lookup, validation, interpolation, and deterministic lockfile engine."
 readme = "README.md"
-license = "MIT OR Apache-2.0"
+license = "(MIT OR Apache-2.0) AND CC-BY-4.0"
+license-files = ["NOTICE", "LICENSES/*.txt"]
 authors = [{ name = "Derek Grove", email = "derek.william.grove@cern.ch" }]
 keywords = ["hep", "physics", "cms", "atlas", "cross-section", "lhc"]
 classifiers = [
@@ -32,7 +33,9 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]
+Homepage = "https://gitlab.cern.ch/dgrove/hep-xsec"
 Repository = "https://gitlab.cern.ch/dgrove/hep-xsec"
+Documentation = "https://gitlab.cern.ch/dgrove/hep-xsec#readme"
 
 [project.scripts]
 hep-xsec = "hep_xsec._cli:main"
@@ -41,9 +44,3 @@ hep-xsec = "hep_xsec._cli:main"
 python-source = "python"
 module-name = "hep_xsec._hep_xsec"
 features = ["pyo3/extension-module"]
-# `cargo package` already ships NOTICE and LICENSES/* in `maturin sdist`;
-# scope the explicit include to `wheel` so sdist does not collide on the same path.
-include = [
-    { path = "NOTICE", format = "wheel" },
-    { path = "LICENSES/*", format = "wheel" },
-]
