@@ -2,8 +2,11 @@
 //! Immutable, calendar-editioned physics reference packs compiled via `include_str!`.
 //!
 //! Zero runtime dependencies and `wasm32-unknown-unknown` compatible.
-//! Every bundled number is licensed under `CC-BY-4.0` or `CC0-1.0` and paired with
-//! a value-as-printed transcription under `provenance/` checked by golden tests.
+//! Each pack and every `[[source]]` entry carries its exact license identifier
+//! (`CC-BY-4.0` for peer-reviewed papers and CERN reports; `LicenseRef-*-TWiki`
+//! / `LicenseRef-*-Mixed` where CERN TWiki summary tables without an explicit CC
+//! license are included), paired with a 1-to-1 golden transcription ledger under
+//! `provenance/`.
 
 /// A compiled reference pack shipped with `hep-xsec-data`.
 #[non_exhaustive]
@@ -134,25 +137,33 @@ pub const ALL_PACKS: &[BundledPack] = &[
     },
     BundledPack {
         id: "lhc-top",
-        edition: "2022.07",
+        edition: "2026.12",
+        license: "LicenseRef-LHCTopWG-Mixed",
+        superseded_by: None,
+        content: include_str!("../packs/lhc-top/2026.12/pack.toml"),
+        tables: &[],
+    },
+    BundledPack {
+        id: "lhc-top-rare",
+        edition: "2025.05",
         license: "CC-BY-4.0",
         superseded_by: None,
-        content: include_str!("../packs/lhc-top/2022.07/pack.toml"),
+        content: include_str!("../packs/lhc-top-rare/2025.05/pack.toml"),
         tables: &[],
     },
     BundledPack {
         id: "lhc-higgs-wg",
         edition: "yr4",
-        license: "CC-BY-4.0",
-        superseded_by: Some("lhc-higgs-wg@r5-2026"),
+        license: "LicenseRef-LHCHWG-Mixed",
+        superseded_by: Some("LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)"),
         content: include_str!("../packs/lhc-higgs-wg/yr4/pack.toml"),
         tables: YR4_TABLES,
     },
     BundledPack {
         id: "lhc-higgs-wg",
         edition: "interim-2024",
-        license: "CC-BY-4.0",
-        superseded_by: Some("lhc-higgs-wg@r5-2026"),
+        license: "LicenseRef-LHCHWG-Mixed",
+        superseded_by: Some("LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)"),
         content: include_str!("../packs/lhc-higgs-wg/interim-2024/pack.toml"),
         tables: INTERIM_2024_TABLES,
     },

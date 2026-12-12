@@ -2,6 +2,9 @@
   "$defs": {
     "AnalysisDefaults": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
       "properties": {
         "params": {
           "additionalProperties": {
@@ -11,7 +14,7 @@
         },
         "sqrt_s_tev": {
           "maximum": 200.0,
-          "minimum": 1.0,
+          "minimum": 0.05,
           "type": "number"
         }
       },
@@ -20,7 +23,7 @@
     "BrTerm": {
       "oneOf": [
         {
-          "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`).",
+          "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `pdg-br@2026:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`).",
           "minLength": 1,
           "type": "string"
         },
@@ -56,6 +59,9 @@
     },
     "FamilySpec": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
       "properties": {
         "expect": {
           "$ref": "#/$defs/MonotonicityExpect"
@@ -105,6 +111,9 @@
           ]
         }
       ],
+      "patternProperties": {
+        "^x-": {}
+      },
       "properties": {
         "includes": {
           "items": {
@@ -147,8 +156,8 @@
       "type": "object"
     },
     "IncludeTag": {
-      "description": "Factor already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity, with optional ':detail').",
-      "pattern": "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$",
+      "description": "Factor or inclusive subprocess already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity with optional ':detail', or subprocess:<pack:slug>).",
+      "pattern": "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$|^subprocess:.+$",
       "type": "string"
     },
     "LintLevel": {
@@ -198,6 +207,9 @@
     },
     "OverrideSpec": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
       "properties": {
         "expect": {
           "$ref": "#/$defs/OverrideValue"
@@ -277,6 +289,9 @@
     },
     "RouteRule": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
       "properties": {
         "params": {
           "additionalProperties": {
@@ -301,6 +316,9 @@
     },
     "SampleSpec": {
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
       "properties": {
         "allow_lints": {
           "items": {
@@ -371,7 +389,7 @@
         },
         "sqrt_s_tev": {
           "maximum": 200.0,
-          "minimum": 1.0,
+          "minimum": 0.05,
           "type": "number"
         }
       },
@@ -384,7 +402,10 @@
   "$id": "https://hep-xsec.org/schemas/xsec-analysis-0.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Strict schema for declarative analysis cross-section manifests (`xsec.toml`).",
+  "description": "Strict schema for declarative analysis cross-section manifests (`xsec.toml`). Unknown fields are rejected except `x-*` extension namespaces.",
+  "patternProperties": {
+    "^x-": {}
+  },
   "properties": {
     "defaults": {
       "$ref": "#/$defs/AnalysisDefaults"
@@ -399,7 +420,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/LintLevel"
       },
-      "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS018`) or rule name.",
+      "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS019`) or rule name.",
       "type": "object"
     },
     "overlays": {

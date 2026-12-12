@@ -3,14 +3,27 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hep_xsec::{Pack, PackRegistry, ProcessGrid, SqrtSGeV};
+use hep_xsec::{
+    Derivation, DerivedOp, EntryOrigin, Pack, PackRegistry, ProcessGrid, SourceKind, SqrtSGeV,
+    TheoryUnc, TotalRule,
+};
 use serde::Deserialize;
 
 /// Maximum allowed uncompressed byte footprint for `crates/hep-xsec-data/{packs,provenance}`.
 pub const MAX_DATA_BYTES: u64 = 1_500_000;
 
-/// Permitted SPDX license identifiers for bundled physics data packs.
-const ALLOWED_LICENSES: &[&str] = &["CC-BY-4.0", "CC0-1.0"];
+/// Open Creative Commons licenses allowed for purely CC-licensed packs.
+const OPEN_CC_LICENSES: &[&str] = &["CC-BY-4.0", "CC0-1.0"];
+
+/// Permitted top-level SPDX license identifiers for bundled physics data packs.
+/// Packs combining CC-BY-4.0 publications with CERN TWiki tables must use an honest
+/// `LicenseRef-*-Mixed` identifier rather than falsely asserting `CC-BY-4.0`.
+const ALLOWED_PACK_LICENSES: &[&str] = &[
+    "CC-BY-4.0",
+    "CC0-1.0",
+    "LicenseRef-LHCTopWG-Mixed",
+    "LicenseRef-LHCHWG-Mixed",
+];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,11 +49,16 @@ pub struct GoldenProcessRow {
     pub printed_native: Option<f64>,
     #[serde(default)]
     pub native_unit: Option<String>,
+    pub printed_unc_down: f64,
+    pub printed_unc_up: f64,
+    pub unc_unit: String,
     pub source_ref: String,
     #[serde(default)]
     pub doi: Option<String>,
     #[serde(default)]
     pub arxiv: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
     pub table_ref: String,
 }
 
@@ -58,11 +76,16 @@ pub struct GoldenParamRow {
     pub printed_native: Option<f64>,
     #[serde(default)]
     pub native_unit: Option<String>,
+    pub printed_unc_down: f64,
+    pub printed_unc_up: f64,
+    pub unc_unit: String,
     pub source_ref: String,
     #[serde(default)]
     pub doi: Option<String>,
     #[serde(default)]
     pub arxiv: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
     pub table_ref: String,
 }
 
@@ -82,11 +105,18 @@ pub struct GoldenBrRow {
     #[serde(default)]
     pub m_h: Option<f64>,
     pub printed: f64,
+    pub printed_unc_down: f64,
+    pub printed_unc_up: f64,
+    pub unc_unit: String,
+    #[serde(default)]
+    pub derived: bool,
     pub source_ref: String,
     #[serde(default)]
     pub doi: Option<String>,
     #[serde(default)]
     pub arxiv: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
     pub table_ref: String,
 }
 
@@ -138,15 +168,15 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
     let mut wired_csv_paths: BTreeSet<PathBuf> = BTreeSet::new();
 
     for bp in hep_xsec_data::ALL_PACKS {
-        if !ALLOWED_LICENSES.contains(&bp.license) {
+        if !ALLOWED_PACK_LICENSES.contains(&bp.license) {
             return Err(format!(
                 "bundled pack {}@{} declares disallowed license '{}' (allowed: {:?})",
-                bp.id, bp.edition, bp.license, ALLOWED_LICENSES
+                bp.id, bp.edition, bp.license, ALLOWED_PACK_LICENSES
             )
             .into());
         }
 
-        let pack = Pack::from_toml_str(bp.content, |name| {
+        let mut pack = Pack::from_toml_str(bp.content, |name| {
             bp.tables.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
         })?;
 
@@ -157,15 +187,25 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             )
             .into());
         }
-        if pack.license != bp.license || !ALLOWED_LICENSES.contains(&pack.license.as_str()) {
+        if pack.license != bp.license || !ALLOWED_PACK_LICENSES.contains(&pack.license.as_str()) {
             return Err(format!(
                 "pack {}@{} license mismatch or disallowed SPDX '{}'",
                 pack.id, pack.edition, pack.license
             )
             .into());
         }
+        if pack.superseded_by.is_some() {
+            return Err(format!(
+                "immutable pack.toml for {}@{} must not hardcode superseded_by (set it on BundledPack metadata in hep-xsec-data/src/lib.rs instead)",
+                pack.id, pack.edition
+            )
+            .into());
+        }
+        if let Some(sup) = bp.superseded_by {
+            pack.superseded_by = Some(sup.to_string());
+        }
 
-        // Validate every [[source]] entry: DOI or arXiv + parseable BibTeX matching key.
+        // Validate every [[source]] entry: kind, license, identifiers, and LaTeX-clean BibTeX.
         if pack.sources.is_empty() {
             return Err(format!(
                 "pack {}@{} has no [[source]] entries",
@@ -174,22 +214,79 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             .into());
         }
         for (key, src) in &pack.sources {
-            let has_doi = src.doi.as_deref().is_some_and(|s| !s.trim().is_empty());
-            let has_arxiv = src.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty());
-            if !has_doi && !has_arxiv {
-                return Err(format!(
-                    "pack {}@{} source '{}' must declare a non-empty doi or arxiv identifier",
+            let kind = src.kind.ok_or_else(|| {
+                format!(
+                    "pack {}@{} source '{}' must declare explicit kind",
                     pack.id, pack.edition, key
                 )
-                .into());
+            })?;
+            let src_license = src
+                .license
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "pack {}@{} source '{}' must declare explicit license",
+                        pack.id, pack.edition, key
+                    )
+                })?;
+            let _ = src_license;
+
+            let has_doi = src.doi.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_arxiv = src.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_url = src.url.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_accessed = src
+                .accessed
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+
+            match kind {
+                SourceKind::Paper => {
+                    if !has_doi && !has_arxiv {
+                        return Err(format!(
+                            "pack {}@{} paper source '{}' must declare a non-empty doi or arxiv identifier",
+                            pack.id, pack.edition, key
+                        )
+                        .into());
+                    }
+                }
+                SourceKind::Report => {
+                    if !has_doi && !has_arxiv && !has_url {
+                        return Err(format!(
+                            "pack {}@{} report source '{}' must declare a non-empty doi, arxiv, or url",
+                            pack.id, pack.edition, key
+                        )
+                        .into());
+                    }
+                }
+                SourceKind::Twiki => {
+                    if !has_url || !has_accessed {
+                        return Err(format!(
+                            "pack {}@{} twiki source '{}' must declare non-empty url and accessed date",
+                            pack.id, pack.edition, key
+                        )
+                        .into());
+                    }
+                }
+                _ => {
+                    if !has_doi && !has_arxiv && !has_url {
+                        return Err(format!(
+                            "pack {}@{} source '{}' must declare a non-empty doi, arxiv, or url",
+                            pack.id, pack.edition, key
+                        )
+                        .into());
+                    }
+                }
             }
+
             let bibtex = src.bibtex.as_deref().ok_or_else(|| {
                 format!(
                     "pack {}@{} source '{}' is missing bibtex",
                     pack.id, pack.edition, key
                 )
             })?;
-            validate_bibtex(key, bibtex).map_err(|reason| {
+            validate_bibtex(key, bibtex, kind).map_err(|reason| {
                 format!(
                     "pack {}@{} source '{}' has invalid bibtex: {reason}",
                     pack.id, pack.edition, key
@@ -197,7 +294,9 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             })?;
         }
 
-        // Validate every [[process]] entry has explicit theory inputs and record coverage keys.
+        let pack_claims_open_cc = OPEN_CC_LICENSES.contains(&pack.license.as_str());
+
+        // Validate every [[process]] entry has explicit theory inputs, origin, symbol, and honest license.
         for proc in &pack.processes {
             let has_pdf = proc
                 .inputs
@@ -214,6 +313,32 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
                 )
                 .into());
             }
+            if proc.symbol.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return Err(format!(
+                    "process {}@{} ({} TeV) must declare a non-empty LaTeX symbol",
+                    proc.id,
+                    pack.edition,
+                    proc.sqrt_s.tev()
+                )
+                .into());
+            }
+            validate_entry_origin(
+                &format!("{}@{} ({} TeV)", proc.id, pack.edition, proc.sqrt_s.tev()),
+                proc.origin.as_ref(),
+            )?;
+
+            if pack_claims_open_cc {
+                let src = &pack.sources[&proc.source];
+                let src_lic = src.license.as_deref().unwrap_or("");
+                if !OPEN_CC_LICENSES.contains(&src_lic) {
+                    return Err(format!(
+                        "pack {}@{} claims '{}' but process '{}' cites primary source '{}' with license '{}'",
+                        pack.id, pack.edition, pack.license, proc.id, proc.source, src_lic
+                    )
+                    .into());
+                }
+            }
+
             let cov_key = (
                 pack.id.clone(),
                 pack.edition.clone(),
@@ -229,8 +354,29 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             }
         }
 
-        // Record every [[br]] entry for 1-to-1 coverage.
+        // Validate every [[br]] entry has origin, symbol, honest license, and record 1-to-1 coverage.
         for br in &pack.branching_ratios {
+            if br.symbol.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return Err(format!(
+                    "br {}@{} must declare a non-empty LaTeX symbol",
+                    br.id, pack.edition
+                )
+                .into());
+            }
+            validate_entry_origin(&format!("{}@{}", br.id, pack.edition), br.origin.as_ref())?;
+
+            if pack_claims_open_cc {
+                let src = &pack.sources[&br.source];
+                let src_lic = src.license.as_deref().unwrap_or("");
+                if !OPEN_CC_LICENSES.contains(&src_lic) {
+                    return Err(format!(
+                        "pack {}@{} claims '{}' but br '{}' cites primary source '{}' with license '{}'",
+                        pack.id, pack.edition, pack.license, br.id, br.source, src_lic
+                    )
+                    .into());
+                }
+            }
+
             let cov_key = (pack.id.clone(), pack.edition.clone(), br.id.to_string());
             if !expected_brs.insert(cov_key.clone()) {
                 return Err(format!(
@@ -272,6 +418,9 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
     // Verify alias uniqueness across the entire bundled registry.
     registry.check_alias_uniqueness()?;
 
+    // Recompute EVERY `EntryOrigin::Derived` entry from its declared inputs + op and fail on any drift.
+    verify_all_derived_entries(&registry)?;
+
     // Verify every CSV file on disk under packs/ is wired into BundledPack.tables.
     for path in collect_files_recursive(&packs_dir)? {
         if path.extension().and_then(|e| e.to_str()) == Some("csv") {
@@ -303,12 +452,14 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             )
             .into());
         }
+        let label = format!("{}@{}", row.process, row.edition);
         validate_provenance_meta(
-            &format!("{}@{}", row.process, row.edition),
+            &label,
             &row.source_ref,
             &row.table_ref,
             row.doi.as_deref(),
             row.arxiv.as_deref(),
+            row.url.as_deref(),
         )?;
         let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev)?;
         let mut params = BTreeMap::new();
@@ -345,13 +496,16 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
         if let (Some(native_val), Some(native_unit)) =
             (row.printed_native, row.native_unit.as_deref())
         {
-            verify_native_conversion(
-                &format!("{}@{}", row.process, row.edition),
-                native_val,
-                native_unit,
-                row.printed,
-            )?;
+            verify_native_conversion(&label, native_val, native_unit, row.printed)?;
         }
+        verify_golden_unc(
+            &format!("{label} (sqrt_s={} TeV, m_h={:?})", row.sqrt_s_tev, row.m_h),
+            out.eval.xsec.pb(),
+            &out.eval.unc,
+            row.printed_unc_down,
+            row.printed_unc_up,
+            &row.unc_unit,
+        )?;
         let cov_key = (
             row.pack.clone(),
             row.edition.clone(),
@@ -372,12 +526,14 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             )
             .into());
         }
+        let label = format!("{}@{}", row.process, row.edition);
         validate_provenance_meta(
-            &format!("{}@{}", row.process, row.edition),
+            &label,
             &row.source_ref,
             &row.table_ref,
             row.doi.as_deref(),
             row.arxiv.as_deref(),
+            row.url.as_deref(),
         )?;
         let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev)?;
         let out = registry.lookup(&row.process, sqrt_s, &row.params)?;
@@ -410,13 +566,19 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
         if let (Some(native_val), Some(native_unit)) =
             (row.printed_native, row.native_unit.as_deref())
         {
-            verify_native_conversion(
-                &format!("{}@{}", row.process, row.edition),
-                native_val,
-                native_unit,
-                row.printed,
-            )?;
+            verify_native_conversion(&label, native_val, native_unit, row.printed)?;
         }
+        verify_golden_unc(
+            &format!(
+                "{label} (sqrt_s={} TeV, params={:?})",
+                row.sqrt_s_tev, row.params
+            ),
+            out.eval.xsec.pb(),
+            &out.eval.unc,
+            row.printed_unc_down,
+            row.printed_unc_up,
+            &row.unc_unit,
+        )?;
         let cov_key = (
             row.pack.clone(),
             row.edition.clone(),
@@ -451,12 +613,14 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
     let mut br_table_refs: BTreeMap<(String, String, String), String> = BTreeMap::new();
 
     for row in &gb.golden_br {
+        let label = format!("{}@{}", row.br, row.edition);
         validate_provenance_meta(
-            &format!("{}@{}", row.br, row.edition),
+            &label,
             &row.source_ref,
             &row.table_ref,
             row.doi.as_deref(),
             row.arxiv.as_deref(),
+            row.url.as_deref(),
         )?;
         let (pack, br) = registry.resolve_br(&row.br)?;
         if pack.id != row.pack || pack.edition != row.edition {
@@ -466,11 +630,25 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             )
             .into());
         }
+        let is_derived = matches!(br.origin, Some(EntryOrigin::Derived { .. }));
+        if row.derived != is_derived {
+            return Err(format!(
+                "golden_br entry '{label}' has derived={} but pack origin derived={is_derived}",
+                row.derived
+            )
+            .into());
+        }
+        if row.derived && row.table_ref.to_ascii_lowercase().contains("as printed") {
+            return Err(format!(
+                "derived golden_br entry '{label}' must not claim 'as printed' in table_ref"
+            )
+            .into());
+        }
         let mut params = BTreeMap::new();
         if let Some(mh) = row.m_h {
             params.insert("m_h".to_string(), mh);
         }
-        let (val, _) = br.evaluate(&params)?;
+        let (val, unc) = br.evaluate(&params)?;
         if val.to_bits() != row.printed.to_bits() {
             return Err(format!(
                 "golden_br printed-digit mismatch for {}@{} (m_h={:?}): pack={}, golden={}",
@@ -478,6 +656,14 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             )
             .into());
         }
+        verify_golden_unc(
+            &format!("{label} (m_h={:?})", row.m_h),
+            val,
+            &unc,
+            row.printed_unc_down,
+            row.printed_unc_up,
+            &row.unc_unit,
+        )?;
         let cov_key = (row.pack.clone(), row.edition.clone(), row.br.clone());
         covered_brs.insert(cov_key.clone());
         br_table_refs
@@ -527,12 +713,210 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
     })
 }
 
+fn validate_entry_origin(label: &str, origin: Option<&EntryOrigin>) -> Result<(), Box<dyn Error>> {
+    let Some(orig) = origin else {
+        return Err(
+            format!("entry '{label}' is missing required [origin] provenance block").into(),
+        );
+    };
+    match orig {
+        EntryOrigin::Transcribed {
+            locator, printed, ..
+        } => {
+            if locator.trim().is_empty() {
+                return Err(format!("transcribed entry '{label}' has empty origin.locator").into());
+            }
+            if printed.trim().is_empty() {
+                return Err(format!("transcribed entry '{label}' has empty origin.printed").into());
+            }
+        }
+        EntryOrigin::Derived { inputs, .. } => {
+            if inputs.is_empty() {
+                return Err(format!("derived entry '{label}' must declare origin.inputs").into());
+            }
+        }
+        EntryOrigin::Imported {
+            file,
+            sha256,
+            location,
+            importer,
+            ..
+        } => {
+            if file.trim().is_empty()
+                || sha256.trim().is_empty()
+                || location.trim().is_empty()
+                || importer.trim().is_empty()
+            {
+                return Err(
+                    format!("imported entry '{label}' has incomplete origin metadata").into(),
+                );
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn verify_all_derived_entries(registry: &PackRegistry) -> Result<(), Box<dyn Error>> {
+    for pack in registry.mounted_packs() {
+        for br in &pack.branching_ratios {
+            let Some(EntryOrigin::Derived {
+                op, factor, inputs, ..
+            }) = br.origin.as_ref()
+            else {
+                continue;
+            };
+            let pinned_ref = format!("{}@{}:{}", pack.id, pack.edition, br.id.slug);
+            let params = BTreeMap::new();
+            let (stored_val, _) = br.evaluate(&params)?;
+
+            // Independently resolve each declared input and recompute according to `op` & `factor`.
+            let mut input_vals = Vec::with_capacity(inputs.len());
+            for inp in inputs {
+                let (_, inp_br) = registry.resolve_br(inp)?;
+                let (v, _) = inp_br.evaluate(&params)?;
+                input_vals.push(v);
+            }
+            let recomputed = eval_derived_op(*op, *factor, &input_vals, &pinned_ref)?;
+            let rel_diff = (recomputed - stored_val).abs() / stored_val.abs().max(1e-30);
+            if rel_diff > 1e-12 {
+                return Err(format!(
+                    "derived BR '{pinned_ref}' disagrees with recomputed inputs: stored={stored_val}, recomputed={recomputed}"
+                )
+                .into());
+            }
+
+            // Also verify `registry.explain_br()` expands the derivation tree completely.
+            let report = registry.explain_br(&pinned_ref, &params)?;
+            match &report.derivation {
+                Derivation::Derived {
+                    inputs: expanded, ..
+                } if expanded.len() == inputs.len() => {
+                    report.derivation.recompute_value()?;
+                }
+                other => {
+                    return Err(format!(
+                        "derived BR '{pinned_ref}' failed to expand into {} inputs in explain_br (got {other:?})",
+                        inputs.len()
+                    )
+                    .into());
+                }
+            }
+        }
+
+        for proc in &pack.processes {
+            let Some(EntryOrigin::Derived {
+                op, factor, inputs, ..
+            }) = proc.origin.as_ref()
+            else {
+                continue;
+            };
+            let pinned_ref = format!("{}@{}:{}", pack.id, pack.edition, proc.id.slug);
+            let params = BTreeMap::new();
+            let eval = proc.evaluate(&params)?;
+            let mut input_vals = Vec::with_capacity(inputs.len());
+            for inp in inputs {
+                let out = registry.lookup(inp, proc.sqrt_s, &params)?;
+                input_vals.push(out.eval.xsec.pb());
+            }
+            let recomputed = eval_derived_op(*op, *factor, &input_vals, &pinned_ref)?;
+            let stored = eval.xsec.pb();
+            let rel_diff = (recomputed - stored).abs() / stored.abs().max(1e-30);
+            if rel_diff > 1e-12 {
+                return Err(format!(
+                    "derived process '{pinned_ref}' disagrees with recomputed inputs: stored={stored}, recomputed={recomputed}"
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn eval_derived_op(
+    op: DerivedOp,
+    factor: Option<f64>,
+    vals: &[f64],
+    label: &str,
+) -> Result<f64, Box<dyn Error>> {
+    if vals.is_empty() {
+        return Err(format!("derived entry '{label}' has no inputs").into());
+    }
+    let out = match op {
+        DerivedOp::Sum => vals.iter().copied().sum(),
+        DerivedOp::Product => vals.iter().copied().product(),
+        DerivedOp::Scale => {
+            let fac = factor.ok_or_else(|| {
+                format!("derived entry '{label}' with op=scale requires explicit factor")
+            })?;
+            vals.iter().copied().product::<f64>() * fac
+        }
+        DerivedOp::OneMinus => 1.0 - vals.iter().copied().sum::<f64>(),
+        DerivedOp::Ratio => {
+            if vals.len() != 2 || vals[1] == 0.0 {
+                return Err(
+                    format!("derived entry '{label}' with op=ratio requires 2 inputs").into(),
+                );
+            }
+            vals[0] / vals[1]
+        }
+        DerivedOp::LinearPlusQuadrature => {
+            let quad: f64 = vals[1..].iter().map(|v| v * v).sum();
+            vals[0] + quad.sqrt()
+        }
+        _ => return Err(format!("unsupported derived op on '{label}'").into()),
+    };
+    Ok(out)
+}
+
+fn verify_golden_unc(
+    label: &str,
+    central: f64,
+    unc: &TheoryUnc,
+    expected_down: f64,
+    expected_up: f64,
+    unc_unit: &str,
+) -> Result<(), Box<dyn Error>> {
+    if !expected_down.is_finite()
+        || !expected_up.is_finite()
+        || expected_down < 0.0
+        || expected_up < 0.0
+    {
+        return Err(format!(
+            "golden entry '{label}' has invalid printed_unc_down/up ({expected_down}/{expected_up})"
+        )
+        .into());
+    }
+    let tot = unc.total()?;
+    let (actual_down, actual_up) = match unc_unit {
+        "abs" | "pb" => (central * tot.down, central * tot.up),
+        "rel_percent" => (tot.down * 100.0, tot.up * 100.0),
+        "rel" => (tot.down, tot.up),
+        other => {
+            return Err(format!(
+                "golden entry '{label}' has unknown unc_unit '{other}' (expected abs, pb, rel_percent, rel)"
+            )
+            .into());
+        }
+    };
+    let is_exact_single = unc.total_rule == TotalRule::Given || unc.components.len() <= 1;
+    let tol = if is_exact_single { 1e-12 } else { 1e-4 };
+    if (actual_down - expected_down).abs() > tol || (actual_up - expected_up).abs() > tol {
+        return Err(format!(
+            "golden uncertainty mismatch for '{label}' (unit={unc_unit}): pack=(-{actual_down:.6}, +{actual_up:.6}) vs golden=(-{expected_down}, +{expected_up}) [tol={tol}]"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn validate_provenance_meta(
     label: &str,
     source_ref: &str,
     table_ref: &str,
     doi: Option<&str>,
     arxiv: Option<&str>,
+    url: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     if source_ref.trim().is_empty() {
         return Err(format!("provenance entry '{label}' has empty source_ref").into());
@@ -542,23 +926,42 @@ fn validate_provenance_meta(
     }
     let has_doi = doi.is_some_and(|s| !s.trim().is_empty());
     let has_arxiv = arxiv.is_some_and(|s| !s.trim().is_empty());
-    if !has_doi && !has_arxiv {
-        return Err(format!("provenance entry '{label}' must declare doi or arxiv").into());
+    let has_url = url.is_some_and(|s| !s.trim().is_empty());
+    if !has_doi && !has_arxiv && !has_url {
+        return Err(format!("provenance entry '{label}' must declare doi, arxiv, or url").into());
     }
     Ok(())
 }
 
-/// Strictly validate BibTeX entry header (`@article{<key>,` or `@techreport{<key>,`),
-/// balanced braces, and core fields (`title`, `year`).
-fn validate_bibtex(expected_key: &str, raw: &str) -> Result<(), String> {
+/// Strictly validate BibTeX entry header (`@article`, `@techreport`, or `@misc`),
+/// balanced braces, core fields (`title`, `year`), and LaTeX math-mode hygiene
+/// (zero unescaped bare `_` or `^` outside `$...$` or verbatim URL/DOI/eprint fields).
+pub fn validate_bibtex(expected_key: &str, raw: &str, kind: SourceKind) -> Result<(), String> {
     let trimmed = raw.trim();
     let expected_article = format!("@article{{{expected_key},");
     let expected_techrep = format!("@techreport{{{expected_key},");
-    if !trimmed.starts_with(&expected_article) && !trimmed.starts_with(&expected_techrep) {
+    let expected_misc = format!("@misc{{{expected_key},");
+
+    let valid_header = match kind {
+        SourceKind::Paper => trimmed.starts_with(&expected_article),
+        SourceKind::Report => {
+            trimmed.starts_with(&expected_article)
+                || trimmed.starts_with(&expected_techrep)
+                || trimmed.starts_with(&expected_misc)
+        }
+        SourceKind::Twiki => trimmed.starts_with(&expected_misc),
+        _ => {
+            trimmed.starts_with(&expected_article)
+                || trimmed.starts_with(&expected_techrep)
+                || trimmed.starts_with(&expected_misc)
+        }
+    };
+    if !valid_header {
         return Err(format!(
-            "must start with '@article{{{expected_key},' or '@techreport{{{expected_key},'"
+            "entry header for kind={kind:?} does not match expected BibTeX type with key '{expected_key}'"
         ));
     }
+
     let mut depth: i32 = 0;
     let mut closed_at_end = false;
     let total_chars = trimmed.chars().count();
@@ -587,6 +990,154 @@ fn validate_bibtex(expected_key: &str, raw: &str) -> Result<(), String> {
     let lower = trimmed.to_ascii_lowercase();
     if !lower.contains("title") || !lower.contains("year") {
         return Err("bibtex entry must include 'title' and 'year' fields".to_string());
+    }
+
+    check_bibtex_latex_hygiene(trimmed)?;
+    Ok(())
+}
+
+/// Ensure zero unescaped bare `_` or `^` characters appear outside `$...$` math mode
+/// or verbatim URL/DOI/eprint fields in any BibTeX entry (prevents `pdflatex` `Missing $ inserted`).
+pub fn check_bibtex_latex_hygiene(bibtex: &str) -> Result<(), String> {
+    let bytes = bibtex.as_bytes();
+    let Some(first_comma) = bibtex.find(',') else {
+        return Err("missing comma after citation key".to_string());
+    };
+    let mut i = first_comma + 1;
+    let end = bibtex.len().saturating_sub(1);
+
+    const VERBATIM_FIELDS: &[&str] = &[
+        "url",
+        "doi",
+        "eprint",
+        "archiveprefix",
+        "primaryclass",
+        "issn",
+        "isbn",
+    ];
+
+    while i < end {
+        // Skip whitespace and commas.
+        while i < end && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        // Parse field name up to '='.
+        let name_start = i;
+        while i < end && bytes[i] != b'=' {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let field_name = bibtex[name_start..i].trim().to_ascii_lowercase();
+        i += 1; // skip '='
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+
+        // Parse field value (braced `{...}`, quoted `"..."`, or bare token).
+        let (val_start, val_end) = if bytes[i] == b'{' {
+            let start = i + 1;
+            let mut depth = 1i32;
+            i += 1;
+            while i < end && depth > 0 {
+                if bytes[i] == b'\\' && i + 1 < end {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'{' {
+                    depth += 1;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            (start, i.saturating_sub(1))
+        } else if bytes[i] == b'"' {
+            let start = i + 1;
+            i += 1;
+            while i < end && bytes[i] != b'"' {
+                if bytes[i] == b'\\' && i + 1 < end {
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+            }
+            let stop = i;
+            if i < end {
+                i += 1;
+            }
+            (start, stop)
+        } else {
+            let start = i;
+            while i < end && bytes[i] != b',' {
+                i += 1;
+            }
+            (start, i)
+        };
+
+        if VERBATIM_FIELDS.contains(&field_name.as_str()) {
+            continue;
+        }
+
+        let val = &bibtex[val_start..val_end];
+        check_latex_field_value(&field_name, val)?;
+    }
+    Ok(())
+}
+
+fn check_latex_field_value(field_name: &str, val: &str) -> Result<(), String> {
+    let chars: Vec<char> = val.chars().collect();
+    let mut i = 0usize;
+    let mut in_math = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\\' {
+            // Check for `\url{...}` verbatim block inside e.g. `howpublished` or `note`.
+            let rest: String = chars[i..].iter().collect();
+            if rest.starts_with("\\url{") {
+                i += 5;
+                let mut depth = 1i32;
+                while i < chars.len() && depth > 0 {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if chars[i] == '{' {
+                        depth += 1;
+                    } else if chars[i] == '}' {
+                        depth -= 1;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            // Skip escaped character (`\_`, `\^`, `\$`, `\\`, etc.).
+            i += 2;
+            continue;
+        }
+        if ch == '$' {
+            in_math = !in_math;
+            i += 1;
+            continue;
+        }
+        if (ch == '_' || ch == '^') && !in_math {
+            return Err(format!(
+                "unescaped '{ch}' outside math mode in BibTeX field '{field_name}': \"{val}\""
+            ));
+        }
+        i += 1;
+    }
+    if in_math {
+        return Err(format!(
+            "unclosed '$' math mode in BibTeX field '{field_name}': \"{val}\""
+        ));
     }
     Ok(())
 }

@@ -60,6 +60,13 @@
         "order": {
           "type": "string"
         },
+        "overridden": {
+          "default": false,
+          "type": "boolean"
+        },
+        "override_reason": {
+          "type": "string"
+        },
         "process": {
           "type": "string"
         },
@@ -72,7 +79,7 @@
         },
         "sqrt_s_tev": {
           "maximum": 200.0,
-          "minimum": 1.0,
+          "minimum": 0.05,
           "type": "number"
         },
         "unc_down_rel": {

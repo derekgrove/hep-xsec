@@ -8,7 +8,8 @@ use crate::verify::repo_root;
 
 const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 const SLUG_PATTERN: &str = "^[a-z0-9][a-z0-9_.-]*$";
-const INCLUDE_TAG_PATTERN: &str = "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$";
+const INCLUDE_TAG_PATTERN: &str =
+    "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$|^subprocess:.+$";
 const SHA256_HEX_PATTERN: &str = "^[0-9a-f]{64}$";
 
 pub fn generate_schemas(check_only: bool) -> Result<usize, Box<dyn Error>> {
@@ -102,10 +103,18 @@ fn def_order() -> Value {
     })
 }
 
+fn def_source_kind() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["paper", "report", "twiki", "database", "generator_log", "private"],
+        "description": "High-level bibliographic or technical source category."
+    })
+}
+
 fn def_source_entry() -> Value {
     json!({
         "type": "object",
-        "description": "Primary publication bibliographic source record.",
+        "description": "Primary publication or working-group bibliographic source record.",
         "required": ["key"],
         "additionalProperties": false,
         "properties": {
@@ -114,8 +123,67 @@ fn def_source_entry() -> Value {
             "arxiv": { "type": "string", "minLength": 1 },
             "url": { "type": "string", "format": "uri" },
             "see_also": { "type": "string", "minLength": 1 },
-            "bibtex": { "type": "string", "minLength": 1 }
+            "bibtex": { "type": "string", "minLength": 1 },
+            "kind": { "$ref": "#/$defs/SourceKind" },
+            "revision": { "type": "string", "minLength": 1 },
+            "accessed": { "type": "string", "minLength": 1 },
+            "license": { "type": "string", "minLength": 1 }
         }
+    })
+}
+
+fn def_derived_op() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["sum", "product", "scale", "one_minus", "ratio", "linear_plus_quadrature"],
+        "description": "Mathematical operation relating a derived pack entry to its declared inputs."
+    })
+}
+
+fn def_entry_origin() -> Value {
+    json!({
+        "description": "Machine-readable provenance declaration attached to a process or branching-ratio entry.",
+        "oneOf": [
+            {
+                "type": "object",
+                "required": ["kind", "locator", "printed"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "transcribed" },
+                    "locator": { "type": "string", "minLength": 1 },
+                    "printed": { "type": "string", "minLength": 1 },
+                    "printed_unit": { "type": "string", "minLength": 1 }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "op"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "derived" },
+                    "op": { "$ref": "#/$defs/DerivedOp" },
+                    "factor": { "type": "number" },
+                    "inputs": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 }
+                    },
+                    "note": { "type": "string", "minLength": 1 }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "file", "sha256", "location", "importer"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "imported" },
+                    "file": { "type": "string", "minLength": 1 },
+                    "sha256": { "type": "string", "pattern": SHA256_HEX_PATTERN },
+                    "location": { "type": "string", "minLength": 1 },
+                    "importer": { "type": "string", "minLength": 1 },
+                    "transform": { "type": "string", "minLength": 1 }
+                }
+            }
+        ]
     })
 }
 
@@ -131,7 +199,7 @@ fn def_include_tag() -> Value {
     json!({
         "type": "string",
         "pattern": INCLUDE_TAG_PATTERN,
-        "description": "Factor already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity, with optional ':detail')."
+        "description": "Factor or inclusive subprocess already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity with optional ':detail', or subprocess:<pack:slug>)."
     })
 }
 
@@ -149,18 +217,40 @@ fn def_unc_kind() -> Value {
     })
 }
 
+fn def_xsec_unit() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["mb", "nb", "pb", "fb"]
+    })
+}
+
+fn def_axis_scale() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["log", "linear"]
+    })
+}
+
+fn def_interp_method() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["pchip", "linear", "none"],
+        "default": "pchip"
+    })
+}
+
 fn def_pack_defs() -> Value {
     json!({
+        "SourceKind": def_source_kind(),
         "SourceEntry": def_source_entry(),
+        "DerivedOp": def_derived_op(),
+        "EntryOrigin": def_entry_origin(),
         "Order": def_order(),
         "ChargeConjugate": def_charge_conjugate(),
         "IncludeTag": def_include_tag(),
         "TotalRule": def_total_rule(),
         "UncKind": def_unc_kind(),
-        "XsecUnit": {
-            "type": "string",
-            "enum": ["mb", "nb", "pb", "fb"]
-        },
+        "XsecUnit": def_xsec_unit(),
         "EwTreatment": {
             "type": "string",
             "enum": ["none", "included:multiplicative", "included:additive"],
@@ -176,6 +266,7 @@ fn def_pack_defs() -> Value {
                 "scale": { "type": "string", "minLength": 1 }
             }
         },
+        "AxisScale": def_axis_scale(),
         "AxisSpec": {
             "type": "object",
             "required": ["name", "scale"],
@@ -183,14 +274,10 @@ fn def_pack_defs() -> Value {
             "properties": {
                 "name": { "type": "string", "minLength": 1 },
                 "unit": { "type": "string", "minLength": 1 },
-                "scale": { "type": "string", "enum": ["log", "linear"] }
+                "scale": { "$ref": "#/$defs/AxisScale" }
             }
         },
-        "InterpMethod": {
-            "type": "string",
-            "enum": ["pchip", "linear", "none"],
-            "default": "pchip"
-        },
+        "InterpMethod": def_interp_method(),
         "UncPair": {
             "type": "object",
             "required": ["down", "up"],
@@ -260,7 +347,7 @@ fn def_pack_process() -> Value {
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 }
             },
-            "sqrt_s_tev": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+            "sqrt_s_tev": { "type": "number", "minimum": 0.05, "maximum": 200.0 },
             "initial": { "type": "string", "default": "pp" },
             "cc": { "$ref": "#/$defs/ChargeConjugate" },
             "order": { "$ref": "#/$defs/Order" },
@@ -271,6 +358,12 @@ fn def_pack_process() -> Value {
                 "items": { "$ref": "#/$defs/IncludeTag" }
             },
             "source": { "type": "string", "minLength": 1 },
+            "method_refs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "symbol": { "type": "string", "minLength": 1 },
+            "origin": { "$ref": "#/$defs/EntryOrigin" },
             "unit": { "$ref": "#/$defs/XsecUnit" },
             "signed": { "type": "boolean", "default": false },
             "value": { "type": "number" },
@@ -327,6 +420,12 @@ fn def_pack_br() -> Value {
             "id": { "type": "string", "pattern": SLUG_PATTERN },
             "source": { "type": "string", "minLength": 1 },
             "br_source": { "type": "string", "default": "pdg" },
+            "method_refs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "symbol": { "type": "string", "minLength": 1 },
+            "origin": { "$ref": "#/$defs/EntryOrigin" },
             "value": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
             "unc": {
                 "anyOf": [
@@ -391,12 +490,12 @@ fn build_pack_schema() -> Value {
             "license": {
                 "type": "string",
                 "minLength": 1,
-                "description": "SPDX license identifier (bundled hep-xsec-data packs strictly require CC-BY-4.0 or CC0-1.0)."
+                "description": "SPDX license identifier (e.g. CC-BY-4.0, CC0-1.0, or LicenseRef-*-Mixed when combining CC-BY-4.0 reports with CERN TWiki tables)."
             },
             "superseded_by": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Optional newer pack edition identifier (triggers XS017 STALE_PACK_EDITION info lint)."
+                "description": "Optional newer pack/report reference (triggers XS017 STALE_PACK_EDITION info lint for production cross-section use)."
             },
             "source": {
                 "type": "array",
@@ -420,11 +519,12 @@ fn def_sample_spec() -> Value {
         "type": "object",
         "required": ["name"],
         "additionalProperties": false,
+        "patternProperties": { "^x-": {} },
         "properties": {
             "name": { "type": "string", "minLength": 1 },
             "dataset": { "type": "string", "minLength": 1 },
             "campaign": { "type": "string", "minLength": 1 },
-            "sqrt_s_tev": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+            "sqrt_s_tev": { "type": "number", "minimum": 0.05, "maximum": 200.0 },
             "cc": { "$ref": "#/$defs/ChargeConjugate" },
             "process": { "type": "string", "minLength": 1 },
             "params": {
@@ -457,7 +557,7 @@ fn def_br_term() -> Value {
             {
                 "type": "string",
                 "minLength": 1,
-                "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`)."
+                "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `pdg-br@2026:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`)."
             },
             {
                 "type": "object",
@@ -492,8 +592,9 @@ fn def_analysis_defs() -> Value {
         "AnalysisDefaults": {
             "type": "object",
             "additionalProperties": false,
+            "patternProperties": { "^x-": {} },
             "properties": {
-                "sqrt_s_tev": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                "sqrt_s_tev": { "type": "number", "minimum": 0.05, "maximum": 200.0 },
                 "params": {
                     "type": "object",
                     "additionalProperties": { "type": "number" }
@@ -504,6 +605,7 @@ fn def_analysis_defs() -> Value {
             "type": "object",
             "required": ["source"],
             "additionalProperties": false,
+            "patternProperties": { "^x-": {} },
             "oneOf": [
                 { "required": ["xsec_pb"] },
                 { "required": ["xsec_fb"] },
@@ -541,6 +643,7 @@ fn def_analysis_defs() -> Value {
             "type": "object",
             "required": ["pattern", "process"],
             "additionalProperties": false,
+            "patternProperties": { "^x-": {} },
             "properties": {
                 "pattern": { "type": "string", "minLength": 1 },
                 "process": { "type": "string", "minLength": 1 },
@@ -554,6 +657,7 @@ fn def_analysis_defs() -> Value {
             "type": "object",
             "required": ["name", "pattern", "ordered_by", "expect"],
             "additionalProperties": false,
+            "patternProperties": { "^x-": {} },
             "properties": {
                 "name": { "type": "string", "minLength": 1 },
                 "pattern": { "type": "string", "minLength": 1 },
@@ -581,6 +685,7 @@ fn def_analysis_defs() -> Value {
             "type": "object",
             "required": ["sample", "set", "reason", "source"],
             "additionalProperties": false,
+            "patternProperties": { "^x-": {} },
             "properties": {
                 "sample": { "type": "string", "minLength": 1 },
                 "set": { "$ref": "#/$defs/OverrideValue" },
@@ -598,10 +703,13 @@ fn build_analysis_schema() -> Value {
         "$schema": DRAFT_2020_12,
         "$id": "https://hep-xsec.org/schemas/xsec-analysis-0.schema.json",
         "title": "hep-xsec Analysis Manifest (xsec-analysis/0)",
-        "description": "Strict schema for declarative analysis cross-section manifests (`xsec.toml`).",
+        "description": "Strict schema for declarative analysis cross-section manifests (`xsec.toml`). Unknown fields are rejected except `x-*` extension namespaces.",
         "type": "object",
         "required": ["schema"],
         "additionalProperties": false,
+        "patternProperties": {
+            "^x-": {}
+        },
         "properties": {
             "schema": { "const": "xsec-analysis/0" },
             "packs": {
@@ -615,7 +723,7 @@ fn build_analysis_schema() -> Value {
             "defaults": { "$ref": "#/$defs/AnalysisDefaults" },
             "lint": {
                 "type": "object",
-                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS018`) or rule name.",
+                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS019`) or rule name.",
                 "additionalProperties": { "$ref": "#/$defs/LintLevel" }
             },
             "route": {
@@ -648,10 +756,11 @@ fn def_locked_sample() -> Value {
             "name": { "type": "string", "minLength": 1 },
             "dataset": { "type": "string" },
             "campaign": { "type": "string" },
-            "sqrt_s_gev": { "type": "integer", "minimum": 1000, "maximum": 200000 },
+            "sqrt_s_gev": { "type": "integer", "minimum": 50, "maximum": 200000 },
             "process": { "type": "string" },
             "order": { "$ref": "#/$defs/Order" },
             "exact_node": { "type": "boolean" },
+            "signed": { "type": "boolean", "default": false },
             "params": {
                 "type": "object",
                 "additionalProperties": { "type": "number" }
@@ -660,6 +769,11 @@ fn def_locked_sample() -> Value {
             "generator_xsec_pb": { "type": "number" },
             "factors": { "$ref": "#/$defs/LockedFactors" },
             "deferred_recipe": { "$ref": "#/$defs/DeferredRecipe" },
+            "deferred_brackets": { "$ref": "#/$defs/DeferredBrackets" },
+            "terms": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/LockedTerm" }
+            },
             "implied_k": { "type": "number" },
             "unc": { "$ref": "#/$defs/TheoryUnc" },
             "overridden": { "type": "boolean" },
@@ -675,9 +789,71 @@ fn def_locked_sample() -> Value {
 fn def_lock_defs() -> Value {
     json!({
         "Order": def_order(),
+        "SourceKind": def_source_kind(),
         "SourceEntry": def_source_entry(),
         "TotalRule": def_total_rule(),
         "BrTerm": def_br_term(),
+        "XsecUnit": def_xsec_unit(),
+        "AxisScale": def_axis_scale(),
+        "InterpMethod": def_interp_method(),
+        "LockedPackRef": {
+            "type": "object",
+            "description": "Pinned pack license and deterministic content SHA-256 digest.",
+            "required": ["license", "sha256"],
+            "additionalProperties": false,
+            "properties": {
+                "license": { "type": "string", "minLength": 1 },
+                "sha256": { "type": "string", "pattern": SHA256_HEX_PATTERN }
+            }
+        },
+        "LockedTerm": {
+            "type": "object",
+            "description": "Self-explaining exact multiplicative factor term persisted on a locked sample.",
+            "required": ["role", "value"],
+            "additionalProperties": false,
+            "properties": {
+                "role": { "type": "string", "minLength": 1 },
+                "reference": { "type": "string", "minLength": 1 },
+                "value": { "type": "number" },
+                "unit": { "$ref": "#/$defs/XsecUnit" },
+                "power": { "type": "integer", "default": 1 },
+                "locator": { "type": "string", "minLength": 1 },
+                "printed": { "type": "string", "minLength": 1 }
+            }
+        },
+        "DeferredBracket1D": {
+            "type": "object",
+            "description": "Exact tabulated bracketing interval for one off-node 1D grid (zero transcendentals).",
+            "required": ["reference", "axis", "scale", "method", "query", "lo_x", "lo_val", "hi_x", "hi_val"],
+            "additionalProperties": false,
+            "properties": {
+                "reference": { "type": "string", "minLength": 1 },
+                "axis": { "type": "string", "minLength": 1 },
+                "scale": { "$ref": "#/$defs/AxisScale" },
+                "method": { "$ref": "#/$defs/InterpMethod" },
+                "query": { "type": "number" },
+                "lo_x": { "type": "number" },
+                "lo_val": { "type": "number" },
+                "hi_x": { "type": "number" },
+                "hi_val": { "type": "number" },
+                "unit": { "$ref": "#/$defs/XsecUnit" },
+                "power": { "type": "integer", "default": 1 },
+                "locator": { "type": "string", "minLength": 1 },
+                "source_key": { "type": "string", "minLength": 1 }
+            }
+        },
+        "DeferredBrackets": {
+            "type": "object",
+            "description": "Exact tabulated bracketing intervals for deferred off-node 1D grids.",
+            "additionalProperties": false,
+            "properties": {
+                "process": { "$ref": "#/$defs/DeferredBracket1D" },
+                "brs": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/DeferredBracket1D" }
+                }
+            }
+        },
         "DeferredRecipe": {
             "type": "object",
             "description": "Exact deferred multiplication recipe persisted for off-node samples so resolved export applies BRs, filter efficiency, multiplicity, and k-factors without storing interpolated floats in xsec-lock/0.",
@@ -759,7 +935,7 @@ fn def_lock_defs() -> Value {
                 "schema": { "const": "xsec-lock/0" },
                 "packs": {
                     "type": "object",
-                    "additionalProperties": { "type": "string", "minLength": 1 }
+                    "additionalProperties": { "$ref": "#/$defs/LockedPackRef" }
                 },
                 "samples": {
                     "type": "object",
@@ -783,7 +959,7 @@ fn build_lock_schema() -> Value {
         "$schema": DRAFT_2020_12,
         "$id": "https://hep-xsec.org/schemas/xsec-lock-0.schema.json",
         "title": "hep-xsec Deterministic Lockfile (xsec-lock/0)",
-        "description": "Canonical lockfile schema with SHA-256 integrity hash over canonical UTF-8 payload bytes.",
+        "description": "Canonical lockfile schema with SHA-256 integrity hash over canonical UTF-8 payload bytes and optional non-hashed `meta` object.",
         "type": "object",
         "required": ["schema", "lock_sha256", "payload"],
         "additionalProperties": false,
@@ -794,7 +970,11 @@ fn build_lock_schema() -> Value {
                 "pattern": SHA256_HEX_PATTERN,
                 "description": "Lowercase hex SHA-256 of compact canonical JSON serialization of `payload`."
             },
-            "payload": { "$ref": "#/$defs/LockPayload" }
+            "payload": { "$ref": "#/$defs/LockPayload" },
+            "meta": {
+                "type": "object",
+                "description": "Optional non-hashed extension metadata outside `payload` (does not affect `lock_sha256`)."
+            }
         },
         "$defs": def_lock_defs()
     })
@@ -842,7 +1022,7 @@ fn build_export_schema() -> Value {
                     "name": { "type": "string", "minLength": 1 },
                     "dataset": { "type": "string" },
                     "campaign": { "type": "string" },
-                    "sqrt_s_tev": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
+                    "sqrt_s_tev": { "type": "number", "minimum": 0.05, "maximum": 200.0 },
                     "xsec_pb": { "type": "number" },
                     "factors": { "$ref": "#/$defs/ExportFactors" },
                     "unc_down_rel": { "type": "number", "minimum": 0 },
@@ -850,6 +1030,8 @@ fn build_export_schema() -> Value {
                     "process": { "type": "string" },
                     "order": { "type": "string" },
                     "implied_k": { "type": "number" },
+                    "overridden": { "type": "boolean", "default": false },
+                    "override_reason": { "type": "string" },
                     "refs": {
                         "type": "array",
                         "items": { "type": "string", "minLength": 1 }

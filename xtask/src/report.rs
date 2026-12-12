@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::fs;
 
 use hep_xsec::process::BranchingRatioGrid;
-use hep_xsec::{ChargeConjugate, EwTreatment};
+use hep_xsec::{ChargeConjugate, EntryOrigin, EwTreatment, SourceKind};
 
 use crate::verify::{process_grid_desc, repo_root, run_verification, MAX_DATA_BYTES};
 
@@ -23,11 +23,11 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "from the curated, open-licensed (`CC-BY-4.0` / `CC0-1.0`) physics reference packs in"
+        "from the curated, immutable physics reference packs in `crates/hep-xsec-data/`"
     )?;
     writeln!(
         md,
-        "`crates/hep-xsec-data/` and their 1-to-1 value-as-printed provenance ledgers."
+        "and their 1-to-1 golden transcription & derivation ledgers (`provenance/golden_values.toml`, `provenance/golden_br.toml`)."
     )?;
     writeln!(md)?;
 
@@ -78,7 +78,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "- **Totals:** {} bundled packs, {} primary bibliographic sources, {} process records, {} branching ratios, {} CSV tables.",
+        "- **Totals:** {} bundled packs, {} bibliographic sources, {} process records, {} branching ratios, {} CSV tables.",
         summary.packs.len(),
         total_sources,
         total_processes,
@@ -96,7 +96,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "- **Provenance ledger coverage:** **100% 1-to-1** across all {} bundled processes (`golden_values.toml`: {} `[[golden]]` + {} `[[golden_param]]` exact-node checks) and all {} bundled branching ratios (`golden_br.toml`: {} `[[golden_br]]` exact checks).",
+        "- **Provenance ledger coverage:** **100% 1-to-1** across all {} bundled processes (`golden_values.toml`: {} `[[golden]]` + {} `[[golden_param]]` exact-node central + uncertainty checks) and all {} bundled branching ratios (`golden_br.toml`: {} `[[golden_br]]` exact central + uncertainty checks, with all derived entries explicitly tagged `derived = true` and recomputed from their declared inputs).",
         total_processes,
         summary.golden_process_count,
         summary.golden_param_count,
@@ -106,25 +106,37 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
 
     // ------------------------------------------------------------------------
-    // 2. Licensing & Scope Policy
+    // 2. Licensing & Primary-Source Policy
     // ------------------------------------------------------------------------
     writeln!(md, "## 2. Licensing & Primary-Source Policy")?;
     writeln!(md)?;
     writeln!(
         md,
-        "- Every bundled pack in `crates/hep-xsec-data` is strictly `CC-BY-4.0` or `CC0-1.0` and transcribed directly from primary open-access publications (PDG, CERN Yellow Report 4, LHCHWG-2024-001, and LHCTopWG / SCOAP3 primary papers)."
+        "- **Honest per-pack and per-source licensing:** Every `[[source]]` carries explicit `kind` and `license` fields, and `xtask verify-packs` enforces that no pack may declare `CC-BY-4.0` if any entry cites a non-CC source."
     )?;
     writeln!(
         md,
-        "- No third-party aggregate databases or copyleft/unlicensed repositories are vendored."
+        "  - `pdg-br@2026` and `lhc-top-rare@2025.05` are purely `CC-BY-4.0` (peer-reviewed open-access papers: PDG 2024/2026, `Buonocore:2023ljm`, `vanBeekveld:2025ghw`)."
     )?;
     writeln!(
         md,
-        "- Multi-point Higgs mass grids (`m_H in [120, 130] GeV`) and top-mass scans tabulate **only** published working-group knots with zero extrapolation beyond published bounds."
+        "  - `lhc-top@2026.12` declares `LicenseRef-LHCTopWG-Mixed`: single-top cross sections come from `ATL-PHYS-PUB-2025-035` (CDS 2942746, `CC-BY-4.0`), while `ttbar` and `ttz` (`ttz_mt_scan`) come from LHCTopWG CERN TWiki summary tables (`LicenseRef-LHCTopWG-TWiki`, which carry no explicit Creative Commons license) with theory papers cited in `method_refs`."
     )?;
     writeln!(
         md,
-        "- Reproducible PDG branching-ratio subset extraction is documented in `xtask/scripts/extract_pdg_br.py` (supporting both the official `pdg` Python API and local CSV snapshots)."
+        "  - `lhc-higgs-wg@yr4` and `lhc-higgs-wg@interim-2024` declare `LicenseRef-LHCHWG-Mixed`: published report tables come from `CERN-2017-002-M` and `LHCHWG-2024-001` (`CC-BY-4.0`), while TWiki-sourced entries (`twh` at 13 TeV and `ggzh` at 13.6 TeV) explicitly cite `LicenseRef-LHCHWG-TWiki` with `method_refs`."
+    )?;
+    writeln!(
+        md,
+        "- **Supersession tracking (`XS017`):** Immutable `pack.toml` files do not hardcode `superseded_by`. Supersession of `lhc-higgs-wg@{{yr4,interim-2024}}` production cross sections by `LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)` is attached via `BundledPack` metadata in `hep-xsec-data` and triggers `XS017` **only** when those packs are used for production cross sections (never for YR4 Higgs branching-ratio-only lookups)."
+    )?;
+    writeln!(
+        md,
+        "- **100% entry provenance & BibTeX LaTeX hygiene:** Every bundled process and BR declares a structured `[origin]` (`transcribed` locator + printed string, or `derived` op + inputs verified by algebraic recomputation) and LaTeX `symbol`, and every BibTeX record is checked for zero unescaped bare `_` or `^` outside math mode (`$...$`)."
+    )?;
+    writeln!(
+        md,
+        "- **PDG extraction helper:** `xtask/scripts/extract_pdg_br.py` provides a maintenance helper for querying `pdg.connect()` or local CSV snapshots; PDG mode IDs and curated provenance locators are manually verified against PDG summary tables and checked against `provenance/golden_br.toml`."
     )?;
     writeln!(md)?;
 
@@ -140,16 +152,18 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
         if let Some(sup) = &ps.superseded_by {
             writeln!(
                 md,
-                "> Note: Marked `superseded_by = \"{sup}\"` (triggers `XS017` info lint when newer edition overlays are available)."
+                "> Note: Marked `superseded_by = \"{sup}\"` on `BundledPack` metadata (triggers `XS017` info lint for production cross-section use only; BR-only use is unaffected)."
             )?;
             writeln!(md)?;
         }
 
-        writeln!(md, "#### Primary Sources")?;
+        writeln!(md, "#### Sources & Per-Source Licensing")?;
         writeln!(md)?;
-        writeln!(md, "| Key | DOI | arXiv | Reference URL |")?;
-        writeln!(md, "| :--- | :--- | :--- | :--- |")?;
+        writeln!(md, "| Key | Kind | License | DOI | arXiv | Reference URL |")?;
+        writeln!(md, "| :--- | :--- | :--- | :--- | :--- | :--- |")?;
         for (key, src) in &ps.pack.sources {
+            let kind = src.kind.map(source_kind_str).unwrap_or("—");
+            let lic = src.license.as_deref().unwrap_or("—");
             let doi = src
                 .doi
                 .as_deref()
@@ -165,7 +179,10 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
                 .as_deref()
                 .or(src.see_also.as_deref())
                 .unwrap_or("—");
-            writeln!(md, "| `{key}` | {doi} | {arxiv} | {url} |")?;
+            writeln!(
+                md,
+                "| `{key}` | `{kind}` | `{lic}` | {doi} | {arxiv} | {url} |"
+            )?;
         }
         writeln!(md)?;
 
@@ -242,10 +259,16 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
             writeln!(md)?;
             writeln!(
                 md,
-                "| Branching Ratio | Tag | Kind / Nodes | Source | Provenance Table |"
+                "| Branching Ratio | Tag | Origin | Kind / Nodes | Source | Provenance Table |"
             )?;
-            writeln!(md, "| :--- | :--- | :--- | :--- | :--- |")?;
+            writeln!(md, "| :--- | :--- | :--- | :--- | :--- | :--- |")?;
             for br in &ps.pack.branching_ratios {
+                let origin_tag = match br.origin.as_ref() {
+                    Some(EntryOrigin::Transcribed { .. }) => "transcribed",
+                    Some(EntryOrigin::Derived { .. }) => "derived",
+                    Some(EntryOrigin::Imported { .. }) => "imported",
+                    _ => "unknown",
+                };
                 let kind = match &br.value {
                     BranchingRatioGrid::Scalar { .. } => "scalar (1)".to_string(),
                     BranchingRatioGrid::Grid1D { axis, nodes_x, .. } => {
@@ -260,8 +283,8 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
                     .unwrap_or("—");
                 writeln!(
                     md,
-                    "| `{}` | `{}` | {} | `{}` | {} |",
-                    br.id, br.br_source_tag, kind, br.source, tref
+                    "| `{}` | `{}` | `{}` | {} | `{}` | {} |",
+                    br.id, br.br_source_tag, origin_tag, kind, br.source, tref
                 )?;
             }
             writeln!(md)?;
@@ -269,37 +292,37 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     }
 
     // ------------------------------------------------------------------------
-    // 4. Primary-Source Verification Notes
+    // 4. Primary-Source Transcription Notes
     // ------------------------------------------------------------------------
-    writeln!(md, "## 4. Primary-Source Transcription Notes")?;
+    writeln!(md, "## 4. Primary-Source Transcription & Audit Notes")?;
     writeln!(md)?;
     writeln!(
         md,
-        "- **LHCHWG YR4 two-body BR total uncertainty prescription (`lhc-higgs-wg@yr4`):** Per CERN Yellow Report 4 (`arXiv:1610.07922`), parametric uncertainties (`PU(m_q)` and `PU(alpha_s)`) combine in quadrature and are added **linearly** to `THU` (`total = THU + sqrt(PU(m_q)^2 + PU(alpha_s)^2)`). All 7 two-body Higgs BR tables store exact YR4 `total_down`/`total_up` under `total_rule = \"given\"` while retaining `thu`, `pu_mq`, and `pu_alphas` columns for provenance breakdown (giving `-2.16/+2.18%` for `H -> ZZ` at `m_H = 125.00 GeV`, matching `H -> 4e`'s `2.18%`)."
+        "- **LHCTopWG vs. Rare Top split (`lhc-top@2026.12` & `lhc-top-rare@2025.05`):** Harmonised PDF4LHC21 (`m_top = 172.5 GeV`) LHCTopWG processes (`ttbar`, `single_top_tchan`, `single_top_schan`, `single_top_tw`, `ttz`, `ttz_mt_scan`) live in `lhc-top@2026.12` (`LicenseRef-LHCTopWG-Mixed`). Single-top cross sections are sourced directly to `ATL-PHYS-PUB-2025-035` (CDS 2942746, `CC-BY-4.0`, Tables 24/25, 38/39, 52/53); `ttbar` and `ttz` cite their LHCTopWG TWiki tables (`LicenseRef-LHCTopWG-TWiki`) with theory papers (`Czakon:2013goa`, `Czakon:2011xx`, `Ball:2022hsh`, `Kulesza:2018tqz`) in `method_refs`. Synthetic `ttbar_mt_scan` was removed because its `171.5`/`173.5 GeV` points were not printed in a table. Paper-sourced rare top predictions (`ttw` from `Buonocore:2023ljm` / `arXiv:2306.16311` Table I and `tttt` from `vanBeekveld:2025ghw` / `arXiv:2505.10381` Table 1) live in `lhc-top-rare@2025.05` (`CC-BY-4.0`)."
     )?;
     writeln!(
         md,
-        "- **LHCHWG YR4 four-lepton BR (`lhc-higgs-wg@yr4`):** Direct extraction from the CERN YR4 branching-ratio tables (`CERNYellowReportPageBR`, `arXiv:1610.07922`) gives `BR(H -> 4e) = 3.280e-5`, `BR(H -> 2e2mu) = 5.947e-5`, and `BR(H -> 4l, l=e,mu) = 1.251e-4` at `m_H = 125.09 GeV` (`2 * 3.280e-5 + 5.947e-5 = 1.2507e-4`)."
+        "- **`ttbar` total uncertainty composition (`lhc-top@2026.12:ttbar`):** Default quadrature total combines `scale`, `pdf_alphas`, and `+/-1 GeV m_top` (`+4.5/-5.2%` vs. `+3.5/-4.4%` without `m_top`)."
     )?;
     writeln!(
         md,
-        "- **LHCHWG VH scale correlation tags (`lhc-higgs-wg@{{yr4,interim-2024}}`):** `wh`, `wph`, and `wmh` share `\"higgs_wh_scale\"` (so `W+H + W-H = WH` adds linearly), while inclusive `zh` uses `\"higgs_zh_scale\"` so loop-induced `gg -> ZH` scale variations do not correlate 100% with Drell-Yan `qq -> WH`."
+        "- **LHCHWG `ggF` `thu` column (`lhc-higgs-wg@{{yr4,interim-2024}}:ggf`):** Renamed from `scale` to `thu` (`higgs_ggf_thu`) because the tabulated `+4.6/-6.7%` band is the flat 100% $\\Delta\\text{{TH}}$ theory interval (scale + truncation + quark-mass + EW effects), distinct from the published Gaussian `±3.9%` pure QCD scale uncertainty."
     )?;
     writeln!(
         md,
-        "- **PDG 2026 tau & top BRs (`pdg-br@2026`):** W and Z boson branching ratios remain unchanged from PDG 2024 (`Phys. Rev. D 110, 030001 (2024)`), while top quark and tau lepton branching ratios reflect the PDG 2026 summary tables (`Int. J. Mod. Phys. A 41, 2630011 (2026)`, including `tau -> e nu nubar = 0.1785 +/- 0.0004` and `tau -> mu nu nubar = 0.1737 +/- 0.0004`)."
+        "- **LHCHWG `ZH`/`ggZH` overlap guard & `ttH` additive EW (`lhc-higgs-wg@{{yr4,interim-2024}}`):** Inclusive `zh` declares `includes = [\"subprocess:lhc-higgs-wg:ggzh\"]` so binding both inclusive `zh` and `ggzh` in one analysis scope automatically triggers `XS014 DATASET_OVERLAP_DOUBLE_COUNT`. `tth` declares `ew = \"included:additive\"`."
     )?;
     writeln!(
         md,
-        "- **LHCTopWG single-top s-channel (`lhc-top@2022.07`):** Recorded to the full 3-decimal printed precision of `SingleTopNNLORef` (`11.073 pb` at 13 TeV; `11.778 pb` at 13.6 TeV)."
+        "- **LHCHWG YR4 two-body BR total uncertainty prescription (`lhc-higgs-wg@yr4`):** Per CERN Yellow Report 4 (`arXiv:1610.07922`), parametric uncertainties (`PU(m_q)` and `PU(alpha_s)`) combine in quadrature and are added **linearly** to `THU` (`total = THU + sqrt(PU(m_q)^2 + PU(alpha_s)^2)`). All 7 two-body Higgs BR tables store exact YR4 `total_down`/`total_up` under `total_rule = \"given\"` while retaining `thu`, `pu_mq`, and `pu_alphas` columns for provenance breakdown."
     )?;
     writeln!(
         md,
-        "- **LHCTopWG four-top (`lhc-top@2022.07:tttt`):** Adopts the LHCTopWG `FourTopReferenceCrossSections` recommendation from van Beekveld et al., `JHEP 10 (2025) 209` (`arXiv:2505.10381`, SCOAP3 `CC-BY-4.0`, Table 1, `mu_0 = Q/2`): `10.16 fb (+15.7% / -14.8%)` at 13 TeV and `12.00 fb (+15.8% / -14.9%)` at 13.6 TeV."
+        "- **LHCHWG YR4 four-lepton BR (`lhc-higgs-wg@yr4`):** Direct extraction from CERN YR4 gives `BR(H -> 4e) = 3.280e-5`, `BR(H -> 2e2mu) = 5.947e-5`, and `BR(H -> 4l, l=e,mu) = 1.251e-4` at `m_H = 125.09 GeV` (`2 * 3.280e-5 + 5.947e-5 = 1.2507e-4`)."
     )?;
     writeln!(
         md,
-        "- **Mixed input-scheme testability (`XS016`) & `ttW` PDF uncertainty:** `lhc-top:ttw` explicitly records its published input scheme (`NNPDF3.1-luxqed`, `m_top = 173.2 GeV`, `arXiv:2306.16311` / `PRL 131 (2023) 231901`), including scale (`±6.7%`), two-loop approximation (`±1.8%`), and PDF (`±1.8%`, `nnpdf31_luxqed`) uncertainties, distinct from the `PDF4LHC21_40_pdfas` / `m_top = 172.5 GeV` scheme of `ttbar`, single-top, and `ttz`."
+        "- **PDG 2026 branching ratios & derived convenience sums (`pdg-br@2026`):** `z_to_nunu` carries the exact PDG uncertainty `0.00055` (`(20.000 +/- 0.055)%`). Convenience sums (`w_to_lnu`, `z_to_emu`, `z_to_ll`, `tau_to_lnunu`, `tau_to_hadnu`) are explicitly marked `origin.kind = \"derived\"` and `derived = true` in `golden_br.toml`, and algebraically recomputed during verification. The SM assumption `t_to_wq = 1.0` was dropped; `t_to_wb = 0.957 +/- 0.034` carries an explicit locator warning that it is the PDG ratio `Gamma(W b) / Gamma(W q)`, not an absolute branching fraction."
     )?;
     writeln!(md)?;
 
@@ -317,7 +340,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md, "| :--- | :--- |")?;
     writeln!(
         md,
-        "| `public_provenance_audit.rs` | 100% `CC-BY-4.0`/`CC0-1.0` licenses, parseable primary BibTeX + DOI/arXiv, explicit `pdf`/`m_top` inputs, 1-to-1 bit-exact (`to_bits()`) golden provenance matching, Analysis Note LaTeX `\\caption` SHA-256 stamping, override & suppressed-lint footnotes, 1-to-1 `\\cite{{...}}` <-> `.bib` resolution, and clean JSON/CSV exports. |"
+        "| `public_provenance_audit.rs` | Honest per-pack/per-source SPDX licenses, parseable LaTeX-clean BibTeX, explicit `pdf`/`m_top` inputs, 100% `[origin]`/`symbol` coverage, 1-to-1 bit-exact (`to_bits()`) golden central + uncertainty matching, Analysis Note LaTeX `\\caption` SHA-256 stamping, override & suppressed-lint footnotes, 1-to-1 `\\cite{{...}}` <-> `.bib` resolution, and clean JSON/CSV exports. |"
     )?;
     writeln!(
         md,
@@ -325,11 +348,11 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "| `public_bug_regressions.rs` | Hall-of-Fame LHC bug regression gallery: `1000x` HT-binned typos (`check_table_str` + `XS008`/`XS011`/`XS013`), `1,647x` missing Higgs BRs, `2x–10x` matched LHE `XSECUP` (`XS009`), double-counting matrix (`XS003`), stale/unused overrides (`XS006`/`XS007`), campaign prefix collisions, mixed PDF/`m_top` (`XS016`), asymmetric HH `lnN` non-symmetrization, canonical hash & `must_reskim`, plus `XS012`/`XS014`/`XS017`/`XS018`. |"
+        "| `public_bug_regressions.rs` | Hall-of-Fame LHC bug regression gallery: `1000x` HT-binned typos (`check_table_str` + `XS008`/`XS011`/`XS013`), `1,647x` missing Higgs BRs, `2x–10x` matched LHE `XSECUP` (`XS009`), double-counting matrix (`XS003`), stale/unused overrides (`XS006`/`XS007`), campaign prefix collisions, mixed PDF/`m_top` (`XS016`), asymmetric HH `lnN` non-symmetrization, canonical hash & `must_reskim`, plus `XS012`/`XS014` (`zh`+`ggzh` overlap)/`XS017`/`XS018`/`XS019`. |"
     )?;
     writeln!(
         md,
-        "| `public_repo_hygiene.rs` | `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails in public assets, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` library modules. |"
+        "| `public_repo_hygiene.rs` | Full official `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails in public assets, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` core library modules. |"
     )?;
     writeln!(md)?;
 
@@ -346,35 +369,49 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md, "```bash")?;
     writeln!(
         md,
-        "# 1. Run the 4 flagship public verification & credibility suites (~0.1 s):"
+        "# 1. Inspect tool build provenance, mounted packs, and per-pack SHA-256 digests:"
+    )?;
+    writeln!(md, "hep-xsec about")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "# 2. Audit the complete mathematical derivation tree of any process, BR, or locked sample:"
+    )?;
+    writeln!(md, "hep-xsec explain lhc-top:ttbar --sqrt-s 13.6")?;
+    writeln!(md, "hep-xsec explain pdg-br:w_to_lnu")?;
+    writeln!(md, "hep-xsec explain xsec.lock.json --all")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "# 3. Run the 4 flagship public verification & credibility suites (~0.1 s):"
     )?;
     writeln!(md, "cargo test --offline -p hep-xsec --test 'public_*'")?;
     writeln!(md)?;
     writeln!(
         md,
-        "# 2. Verify SPDX licenses, BibTeX sources, alias uniqueness, 1-to-1 golden"
+        "# 4. Verify per-source licenses, BibTeX LaTeX hygiene, derived BR recomputation,"
     )?;
     writeln!(
         md,
-        "#    bit-exact printed digits, and < 1.5 MB uncompressed data budget:"
+        "#    1-to-1 golden central + uncertainty digits, and < 1.5 MB uncompressed budget:"
     )?;
     writeln!(md, "cargo run --offline -p xtask -- verify-packs")?;
     writeln!(md)?;
     writeln!(
         md,
-        "# 3. Verify Draft 2020-12 JSON Schemas in schemas/ match the codebase:"
+        "# 5. Verify Draft 2020-12 JSON Schemas in schemas/ match the codebase:"
     )?;
     writeln!(
         md,
         "cargo run --offline -p xtask -- generate-schemas --check"
     )?;
     writeln!(md)?;
-    writeln!(md, "# 4. Regenerate this verification & provenance report:")?;
+    writeln!(md, "# 6. Regenerate this verification & provenance report:")?;
     writeln!(md, "cargo run --offline -p xtask -- verification-report")?;
     writeln!(md)?;
     writeln!(
         md,
-        "# 5. Run the complete workspace test suite (unit tests, Phase-0 invariants,"
+        "# 7. Run the complete workspace test suite (unit tests, Phase-0 invariants,"
     )?;
     writeln!(
         md,
@@ -385,7 +422,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 6. Verify canonical lock determinism even under serde_json/preserve_order:"
+        "# 8. Verify canonical lock determinism even under serde_json/preserve_order:"
     )?;
     writeln!(
         md,
@@ -394,7 +431,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 7. Enforce formatting and zero compiler/clippy warnings:"
+        "# 9. Enforce formatting and zero compiler/clippy warnings:"
     )?;
     writeln!(md, "cargo fmt --all -- --check")?;
     writeln!(
@@ -406,4 +443,16 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     let out_path = docs_dir.join("VERIFICATION.md");
     fs::write(&out_path, &md)?;
     Ok(out_path.display().to_string())
+}
+
+fn source_kind_str(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Paper => "paper",
+        SourceKind::Report => "report",
+        SourceKind::Twiki => "twiki",
+        SourceKind::Database => "database",
+        SourceKind::GeneratorLog => "generator_log",
+        SourceKind::Private => "private",
+        _ => "other",
+    }
 }

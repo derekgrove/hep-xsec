@@ -1,0 +1,123 @@
+schema  = "xsec-pack/0"
+id      = "lhc-top-rare"
+edition = "2025.05"
+license = "CC-BY-4.0"
+
+# Paper-sourced rare top-quark production predictions (distinct PDF/m_top input schemes
+# from the harmonised PDF4LHC21 LHCTopWG lhc-top@2026.12 pack). All sources are open-access
+# CC-BY-4.0 peer-reviewed journal publications.
+
+[[source]]
+key     = "Buonocore:2023ljm"
+kind    = "paper"
+doi     = "10.1103/PhysRevLett.131.231901"
+arxiv   = "2306.16311"
+license = "CC-BY-4.0"
+bibtex  = '''@article{Buonocore:2023ljm,
+  author        = {Buonocore, Luca and Devoto, Simone and Grazzini, Massimiliano and Kallweit, Stefan and Mazzitelli, Javier and Rottoli, Luca and Savoini, Chiara},
+  title         = {Precise Predictions for the Associated Production of a W Boson with a Top-Antitop Quark Pair at the LHC},
+  journal       = {Phys. Rev. Lett.},
+  volume        = {131},
+  number        = {23},
+  pages         = {231901},
+  year          = {2023},
+  eprint        = {2306.16311},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1103/PhysRevLett.131.231901}
+}'''
+
+[[source]]
+key     = "vanBeekveld:2025ghw"
+kind    = "paper"
+doi     = "10.1007/JHEP10(2025)209"
+arxiv   = "2505.10381"
+license = "CC-BY-4.0"
+bibtex  = '''@article{vanBeekveld:2025ghw,
+  author        = {van Beekveld, Melissa and Kulesza, Anna and Lupattelli, Michele and Saracco, Tommaso},
+  title         = {Invariant-mass threshold resummation for the production of four top quarks at the LHC},
+  journal       = {JHEP},
+  volume        = {10},
+  pages         = {209},
+  year          = {2025},
+  eprint        = {2505.10381},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1007/JHEP10(2025)209}
+}'''
+
+# --- Associated ttW production (NNLO QCD + NLO EW, NNPDF3.1-luxqed, m_t = 173.2 GeV) ---
+
+[[process]]
+id         = "ttw"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nnlo", ew = "nlo", approx = true, label = "NNLO QCD (approx) + NLO EW" }
+inputs     = { pdf = "NNPDF3.1-luxqed", m_top = 173.2, scale = "M/2" }
+ew         = "included:additive"
+includes   = []
+source     = "Buonocore:2023ljm"
+symbol     = '\sigma(pp \to t\bar{t}W^\pm)'
+unit       = "fb"
+value      = 745.3
+x-note     = "Uncertainties from Table I of arXiv:2306.16311 (PRL 131, 231901): scale (+/-6.7%), two-loop virtual approximation (+/-1.8%), and NNPDF3.1-luxqed PDF (+/-1.8%); separate alpha_s variation not tabulated in Table I."
+[process.origin]
+kind         = "transcribed"
+locator      = "Phys. Rev. Lett. 131 (2023) 231901 (arXiv:2306.16311) Table I (13 TeV, NNPDF3.1-luxqed, m_top = 173.2 GeV, mu_0 = M/2)"
+printed      = "745.3"
+printed_unit = "fb"
+[process.unc]
+kind       = "rel_percent"
+total_rule = "quadrature"
+scale      = { down = 6.7, up = 6.7, correlation = "top_ttw_scale" }
+pdf        = { down = 1.8, up = 1.8, correlation = "nnpdf31_luxqed" }
+[process.unc.extra]
+twoloop_approx = { down = 1.8, up = 1.8 }
+
+# --- Four-top production (primary NLO(QCD+EW)+NLL' paper prediction, scale Q/2) ---
+
+[[process]]
+id         = "tttt"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nlo", resum = "nll", ew = "nlo", label = "NLO (QCD+EW) + NLL'" }
+inputs     = { pdf = "LUXqed_plus_PDF4LHC15_nnlo_100", m_top = 172.5, scale = "Q/2" }
+ew         = "included:additive"
+includes   = []
+source     = "vanBeekveld:2025ghw"
+symbol     = '\sigma(pp \to t\bar{t}t\bar{t})'
+unit       = "fb"
+value      = 10.16
+x-note     = "Primary NLO(QCD+EW)+NLL' paper prediction from Table 1 of arXiv:2505.10381 (not an LHCTopWG TWiki recommendation); scale uncertainty only (PDF uncertainty not tabulated in Table 1)."
+[process.origin]
+kind         = "transcribed"
+locator      = "JHEP 10 (2025) 209 (arXiv:2505.10381) Table 1 (13 TeV, NLO(QCD+EW)+NLL', mu_0 = Q/2)"
+printed      = "10.16"
+printed_unit = "fb"
+[process.unc]
+kind       = "rel_percent"
+total_rule = "quadrature"
+scale      = { down = 14.8, up = 15.7, correlation = "top_tttt_scale" }
+
+[[process]]
+id         = "tttt"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nlo", resum = "nll", ew = "nlo", label = "NLO (QCD+EW) + NLL'" }
+inputs     = { pdf = "LUXqed_plus_PDF4LHC15_nnlo_100", m_top = 172.5, scale = "Q/2" }
+ew         = "included:additive"
+includes   = []
+source     = "vanBeekveld:2025ghw"
+symbol     = '\sigma(pp \to t\bar{t}t\bar{t})'
+unit       = "fb"
+value      = 12.00
+x-note     = "Primary NLO(QCD+EW)+NLL' paper prediction from Table 1 of arXiv:2505.10381 (not an LHCTopWG TWiki recommendation); scale uncertainty only (PDF uncertainty not tabulated in Table 1)."
+[process.origin]
+kind         = "transcribed"
+locator      = "JHEP 10 (2025) 209 (arXiv:2505.10381) Table 1 (13.6 TeV, NLO(QCD+EW)+NLL', mu_0 = Q/2)"
+printed      = "12.00"
+printed_unit = "fb"
+[process.unc]
+kind       = "rel_percent"
+total_rule = "quadrature"
+scale      = { down = 14.9, up = 15.8, correlation = "top_tttt_scale" }

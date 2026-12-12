@@ -18,10 +18,17 @@
       ],
       "type": "object"
     },
+    "AxisScale": {
+      "enum": [
+        "log",
+        "linear"
+      ],
+      "type": "string"
+    },
     "BrTerm": {
       "oneOf": [
         {
-          "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`).",
+          "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `pdg-br@2026:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`).",
           "minLength": 1,
           "type": "string"
         },
@@ -45,6 +52,84 @@
           "type": "object"
         }
       ]
+    },
+    "DeferredBracket1D": {
+      "additionalProperties": false,
+      "description": "Exact tabulated bracketing interval for one off-node 1D grid (zero transcendentals).",
+      "properties": {
+        "axis": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "hi_val": {
+          "type": "number"
+        },
+        "hi_x": {
+          "type": "number"
+        },
+        "lo_val": {
+          "type": "number"
+        },
+        "lo_x": {
+          "type": "number"
+        },
+        "locator": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/$defs/InterpMethod"
+        },
+        "power": {
+          "default": 1,
+          "type": "integer"
+        },
+        "query": {
+          "type": "number"
+        },
+        "reference": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "scale": {
+          "$ref": "#/$defs/AxisScale"
+        },
+        "source_key": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "unit": {
+          "$ref": "#/$defs/XsecUnit"
+        }
+      },
+      "required": [
+        "reference",
+        "axis",
+        "scale",
+        "method",
+        "query",
+        "lo_x",
+        "lo_val",
+        "hi_x",
+        "hi_val"
+      ],
+      "type": "object"
+    },
+    "DeferredBrackets": {
+      "additionalProperties": false,
+      "description": "Exact tabulated bracketing intervals for deferred off-node 1D grids.",
+      "properties": {
+        "brs": {
+          "items": {
+            "$ref": "#/$defs/DeferredBracket1D"
+          },
+          "type": "array"
+        },
+        "process": {
+          "$ref": "#/$defs/DeferredBracket1D"
+        }
+      },
+      "type": "object"
     },
     "DeferredRecipe": {
       "additionalProperties": false,
@@ -82,13 +167,21 @@
       ],
       "type": "object"
     },
+    "InterpMethod": {
+      "default": "pchip",
+      "enum": [
+        "pchip",
+        "linear",
+        "none"
+      ],
+      "type": "string"
+    },
     "LockPayload": {
       "additionalProperties": false,
       "properties": {
         "packs": {
           "additionalProperties": {
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/$defs/LockedPackRef"
           },
           "type": "object"
         },
@@ -160,6 +253,25 @@
       ],
       "type": "object"
     },
+    "LockedPackRef": {
+      "additionalProperties": false,
+      "description": "Pinned pack license and deterministic content SHA-256 digest.",
+      "properties": {
+        "license": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "license",
+        "sha256"
+      ],
+      "type": "object"
+    },
     "LockedSample": {
       "additionalProperties": false,
       "properties": {
@@ -168,6 +280,9 @@
         },
         "dataset": {
           "type": "string"
+        },
+        "deferred_brackets": {
+          "$ref": "#/$defs/DeferredBrackets"
         },
         "deferred_recipe": {
           "$ref": "#/$defs/DeferredRecipe"
@@ -213,10 +328,20 @@
           },
           "type": "array"
         },
+        "signed": {
+          "default": false,
+          "type": "boolean"
+        },
         "sqrt_s_gev": {
           "maximum": 200000,
-          "minimum": 1000,
+          "minimum": 50,
           "type": "integer"
+        },
+        "terms": {
+          "items": {
+            "$ref": "#/$defs/LockedTerm"
+          },
+          "type": "array"
         },
         "unc": {
           "$ref": "#/$defs/TheoryUnc"
@@ -232,6 +357,43 @@
         "params",
         "overridden",
         "refs"
+      ],
+      "type": "object"
+    },
+    "LockedTerm": {
+      "additionalProperties": false,
+      "description": "Self-explaining exact multiplicative factor term persisted on a locked sample.",
+      "properties": {
+        "locator": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "power": {
+          "default": 1,
+          "type": "integer"
+        },
+        "printed": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "reference": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "role": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "unit": {
+          "$ref": "#/$defs/XsecUnit"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "role",
+        "value"
       ],
       "type": "object"
     },
@@ -280,8 +442,12 @@
     },
     "SourceEntry": {
       "additionalProperties": false,
-      "description": "Primary publication bibliographic source record.",
+      "description": "Primary publication or working-group bibliographic source record.",
       "properties": {
+        "accessed": {
+          "minLength": 1,
+          "type": "string"
+        },
         "arxiv": {
           "minLength": 1,
           "type": "string"
@@ -298,6 +464,17 @@
           "minLength": 1,
           "type": "string"
         },
+        "kind": {
+          "$ref": "#/$defs/SourceKind"
+        },
+        "license": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "minLength": 1,
+          "type": "string"
+        },
         "see_also": {
           "minLength": 1,
           "type": "string"
@@ -311,6 +488,18 @@
         "key"
       ],
       "type": "object"
+    },
+    "SourceKind": {
+      "description": "High-level bibliographic or technical source category.",
+      "enum": [
+        "paper",
+        "report",
+        "twiki",
+        "database",
+        "generator_log",
+        "private"
+      ],
+      "type": "string"
     },
     "SuppressedLint": {
       "additionalProperties": false,
@@ -392,17 +581,30 @@
         "up"
       ],
       "type": "object"
+    },
+    "XsecUnit": {
+      "enum": [
+        "mb",
+        "nb",
+        "pb",
+        "fb"
+      ],
+      "type": "string"
     }
   },
   "$id": "https://hep-xsec.org/schemas/xsec-lock-0.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Canonical lockfile schema with SHA-256 integrity hash over canonical UTF-8 payload bytes.",
+  "description": "Canonical lockfile schema with SHA-256 integrity hash over canonical UTF-8 payload bytes and optional non-hashed `meta` object.",
   "properties": {
     "lock_sha256": {
       "description": "Lowercase hex SHA-256 of compact canonical JSON serialization of `payload`.",
       "pattern": "^[0-9a-f]{64}$",
       "type": "string"
+    },
+    "meta": {
+      "description": "Optional non-hashed extension metadata outside `payload` (does not affect `lock_sha256`).",
+      "type": "object"
     },
     "payload": {
       "$ref": "#/$defs/LockPayload"

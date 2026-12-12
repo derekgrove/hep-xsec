@@ -1,22 +1,45 @@
-schema        = "xsec-pack/0"
-id            = "lhc-higgs-wg"
-edition       = "yr4"
-license       = "CC-BY-4.0"
-superseded_by = "lhc-higgs-wg@r5-2026"
+schema  = "xsec-pack/0"
+id      = "lhc-higgs-wg"
+edition = "yr4"
+license = "LicenseRef-LHCHWG-Mixed"
+
+# Immutable CERN Yellow Report 4 (13 TeV) production cross sections and Higgs branching ratios.
+# Supersession of production cross sections by LHCHWG Report 5 (arXiv:2611.26281) is tracked
+# on BundledPack metadata in hep-xsec-data rather than mutating this immutable pack.
+# Top-level license is LicenseRef-LHCHWG-Mixed because CERN-2017-002-M is CC-BY-4.0 while the
+# 13 TeV tWH DR2 entry comes from the LHCHWG CERN TWiki (LicenseRef-LHCHWG-TWiki).
 
 [[source]]
 key      = "LHCHXSWG:2016yr4"
+kind     = "report"
 doi      = "10.23731/CYRM-2017-002"
 arxiv    = "1610.07922"
 see_also = "https://twiki.cern.ch/twiki/bin/view/LHCPhysics/CERNYellowReportPageAt13TeV"
+license  = "CC-BY-4.0"
 bibtex   = '''@article{LHCHXSWG:2016yr4,
-  author  = {de Florian, D. and others},
+  author        = {de Florian, D. and others},
   collaboration = {LHC Higgs Cross Section Working Group},
-  title   = {Handbook of LHC Higgs Cross Sections: 4. Deciphering the Nature of the Higgs Sector},
-  year    = {2017},
-  eprint  = {1610.07922},
+  title         = {Handbook of LHC Higgs Cross Sections: 4. Deciphering the Nature of the Higgs Sector},
+  year          = {2017},
+  eprint        = {1610.07922},
   archivePrefix = {arXiv},
-  doi     = {10.23731/CYRM-2017-002}
+  primaryClass  = {hep-ph},
+  doi           = {10.23731/CYRM-2017-002}
+}'''
+
+[[source]]
+key      = "LHCHWG:YR4TWiki"
+kind     = "twiki"
+url      = "https://twiki.cern.ch/twiki/bin/view/LHCPhysics/CERNYellowReportPageAt13TeV"
+revision = "YR4-13TeV"
+accessed = "2026-12-11"
+license  = "LicenseRef-LHCHWG-TWiki"
+bibtex   = '''@misc{LHCHWG:YR4TWiki,
+  collaboration = {LHC Higgs Working Group},
+  title         = {CERN Yellow Report 4 Reference Higgs Cross Sections at 13 TeV (TWiki)},
+  howpublished  = {\url{https://twiki.cern.ch/twiki/bin/view/LHCPhysics/CERNYellowReportPageAt13TeV}},
+  year          = {2017},
+  note          = {Accessed 2026-12-11}
 }'''
 
 # ============================================================================
@@ -32,11 +55,18 @@ inputs     = { pdf = "PDF4LHC15_nnlo_30", m_top = 172.5, alphas = 0.118 }
 ew         = "included:multiplicative"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(gg \to H)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/ggf_13tev.csv"
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_ggf_scale", pdf_alphas = "pdf4lhc15" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_ggf_thu", pdf_alphas = "pdf4lhc15" } }
+x-note     = "The thu column records the YR4 flat 100% theory uncertainty interval Delta_TH (+4.6/-6.7% at m_H = 125 GeV, encompassing QCD scale, truncation, top/bottom mass, and EW effects), distinct from the published Gaussian +/-3.9% pure QCD scale uncertainty."
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) ggF 13 TeV N3LO QCD + NLO EW table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "vbf"
@@ -47,11 +77,17 @@ inputs     = { pdf = "PDF4LHC15_nnlo_100", m_top = 172.5, alphas = 0.118 }
 ew         = "included:multiplicative"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(qq \to qqH)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/vbf_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vbf_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) VBF 13 TeV NNLO QCD (DIS) + NLO EW table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "wh"
@@ -62,11 +98,17 @@ inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
 ew         = "included:multiplicative"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to W^\pm H)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/wh_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) WH total 13 TeV NNLO QCD + NLO EW table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "wph"
@@ -77,11 +119,17 @@ inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
 ew         = "included:multiplicative"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to W^+ H)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/wph_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) W+H 13 TeV NNLO QCD + NLO EW table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "wmh"
@@ -92,11 +140,17 @@ inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
 ew         = "included:multiplicative"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to W^- H)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/wmh_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) W-H 13 TeV NNLO QCD + NLO EW table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "zh"
@@ -105,13 +159,19 @@ cc         = "self"
 order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
 inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
 ew         = "included:multiplicative"
-includes   = []
+includes   = ["subprocess:lhc-higgs-wg:ggzh"]
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to ZH)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/zh_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_zh_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) ZH inclusive 13 TeV NNLO QCD + NLO EW table (includes gg -> ZH; m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "ggzh"
@@ -122,11 +182,17 @@ inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
 ew         = "none"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(gg \to ZH)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/ggzh_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_ggzh_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) gg -> ZH 13 TeV NLO+NLL QCD table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "tth"
@@ -134,14 +200,20 @@ sqrt_s_tev = 13.0
 cc         = "self"
 order      = { qcd = "nlo", ew = "nlo", label = "NLO QCD + NLO EW" }
 inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
-ew         = "included:multiplicative"
+ew         = "included:additive"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to t\bar{t}H)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/tth_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_tth_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) ttH 13 TeV NLO QCD + NLO EW (additive) table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "th_tchan"
@@ -152,11 +224,17 @@ inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
 ew         = "none"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to tHq + \bar{t}Hq, \text{t-ch.})'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/th_tchan_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_th_tchan_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) tH t-channel 13 TeV NLO QCD (5FS) table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
 id         = "th_schan"
@@ -167,29 +245,42 @@ inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
 ew         = "none"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to tH\bar{b} + \bar{t}Hb, \text{s-ch.})'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/th_schan_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_th_schan_scale", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) tH s-channel 13 TeV NLO QCD (5FS) table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 [[process]]
-id         = "twh"
-sqrt_s_tev = 13.0
-cc         = "included"
-order      = { qcd = "nlo", label = "NLO QCD (DR2)" }
-inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
-ew         = "none"
-includes   = []
-source     = "LHCHXSWG:2016yr4"
-unit       = "pb"
-axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
-interp     = "none"
-columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_twh_scale", pdf_alphas = "pdf4lhc15" } }
-points     = [
+id          = "twh"
+sqrt_s_tev  = 13.0
+cc          = "included"
+order       = { qcd = "nlo", label = "NLO QCD (DR2)" }
+inputs      = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
+ew          = "none"
+includes    = []
+source      = "LHCHWG:YR4TWiki"
+method_refs = ["LHCHXSWG:2016yr4"]
+symbol      = '\sigma(pp \to tWH + \bar{t}WH)'
+unit        = "pb"
+axes        = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp      = "none"
+columns     = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+unc         = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_twh_scale", pdf_alphas = "pdf4lhc15" } }
+points      = [
   [125.00, 0.01517, 6.7, 4.9, 6.3, 6.3],
 ]
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG CERNYellowReportPageAt13TeV TWiki tH W-associated (DR2) table at m_H = 125.00 GeV"
+printed      = "0.01517"
+printed_unit = "pb"
 
 [[process]]
 id         = "bbh"
@@ -200,11 +291,17 @@ inputs     = { pdf = "PDF4LHC15_nnlo_100", m_top = 172.5, alphas = 0.118 }
 ew         = "none"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
+symbol     = '\sigma(pp \to b\bar{b}H)'
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/bbh_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "given" }
+[process.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) bbH 13 TeV Santander-matched table (m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
 
 # ============================================================================
 # Higgs Branching Ratios across m_H in [120, 130] GeV (YR4, m_h strictly required)
@@ -215,115 +312,193 @@ unc        = { kind = "rel_percent", total_rule = "given" }
 id        = "br_h_to_bb"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to b\bar{b})'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_bb.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 2 fermions BR table (H -> bb, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_tautau"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to \tau^+\tau^-)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_tautau.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 2 fermions BR table (H -> tau+ tau-, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_mumu"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to \mu^+\mu^-)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_mumu.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 2 fermions BR table (H -> mu+ mu-, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_gamgam"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to \gamma\gamma)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_gamgam.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 2 gauge bosons BR table (H -> gamma gamma, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_zgam"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to Z\gamma)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_zgam.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 2 gauge bosons BR table (H -> Z gamma, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_ww"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to WW^*)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_ww.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 2 gauge bosons BR table (H -> WW*, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_zz"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to ZZ^*)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_zz.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 2 gauge bosons BR table (H -> ZZ*, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_4e"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to 4e)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_4e.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 4 fermions BR table (H -> 4e, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_2e2mu"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to 2e2\mu)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_2e2mu.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 4 fermions BR table (H -> 2e2mu, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_4l"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to 4\ell,\; \ell=e,\mu)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_4l.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 4 fermions BR table (H -> 4l, l=e,mu, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_4l_emt"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to 4\ell,\; \ell=e,\mu,\tau)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_4l_emt.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 4 fermions BR table (H -> 4l, l=e,mu,tau, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_2l2nu"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to 2\ell 2\nu,\; \ell=e,\mu)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_2l2nu.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 4 fermions BR table (H -> 2l2nu, l=e,mu, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
 
 [[br]]
 id        = "br_h_to_2l2nu_emt"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
+symbol    = '\mathcal{B}(H \to 2\ell 2\nu,\; \ell=e,\mu,\tau)'
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_2l2nu_emt.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
+[br.origin]
+kind         = "transcribed"
+locator      = "CERN-2017-002-M (arXiv:1610.07922) SM Higgs -> 4 fermions BR table (H -> 2l2nu, l=e,mu,tau, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fraction"
