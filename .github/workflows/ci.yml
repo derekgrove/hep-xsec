@@ -80,14 +80,30 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "maturin>=1.15,<2"
           maturin build --release --locked --out dist -m python/Cargo.toml
-          whl_list="$(unzip -l dist/*.whl)"
-          if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
-            echo "Error: top-level LICENSES/ or NOTICE found in wheel (must reside under *.dist-info/licenses/)" >&2
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "Error: expected exactly 1 wheel in dist/, found ${#wheels[@]}: ${wheels[*]}" >&2
             exit 1
           fi
-          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/NOTICE$'
-          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/Apache-2\.0\.txt$'
-          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
+          for whl in "${wheels[@]}"; do
+            base="$(basename "$whl")"
+            case "$base" in
+              *-cp39-abi3-*.whl) ;;
+              *)
+                echo "Error: expected cp39-abi3 wheel, got $base" >&2
+                exit 1
+                ;;
+            esac
+            whl_list="$(unzip -l "$whl")"
+            if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
+              echo "Error: top-level LICENSES/ or NOTICE found in $whl (must reside under *.dist-info/licenses/)" >&2
+              exit 1
+            fi
+            printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/NOTICE$'
+            printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/Apache-2\.0\.txt$'
+            printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
+          done
           python -m pip install --no-index --no-deps --find-links dist hep-xsec
       - name: Test Python bindings
         working-directory: python
@@ -136,18 +152,43 @@ jobs:
       - name: Clippy (Python extension — free-threaded)
         run: cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features pyo3/extension-module -- -D warnings
       - name: Build and install free-threaded wheel (zero dependencies)
+        env:
+          PY_VER: ${{ matrix.python }}
         run: |
           python -m pip install --upgrade pip
           python -m pip install "maturin>=1.15,<2"
-          maturin build --release --locked --no-default-features --features pyo3/extension-module --out dist -m python/Cargo.toml
-          whl_list="$(unzip -l dist/*.whl)"
-          if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
-            echo "Error: top-level LICENSES/ or NOTICE found in wheel (must reside under *.dist-info/licenses/)" >&2
+          maturin build --release --locked --no-default-features --features pyo3/extension-module -i "$(which python)" --out dist -m python/Cargo.toml
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ "${#wheels[@]}" -ne 1 ]; then
+            echo "Error: expected exactly 1 wheel in dist/, found ${#wheels[@]}: ${wheels[*]}" >&2
             exit 1
           fi
-          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/NOTICE$'
-          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/Apache-2\.0\.txt$'
-          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
+          py_nodot="${PY_VER/./}"
+          py_gil="${py_nodot%t}"
+          expected_tag="-cp${py_gil}-cp${py_nodot}-"
+          for whl in "${wheels[@]}"; do
+            base="$(basename "$whl")"
+            case "$base" in
+              *abi3*)
+                echo "Error: free-threaded build unexpectedly produced abi3 wheel: $base" >&2
+                exit 1
+                ;;
+              *"$expected_tag"*.whl) ;;
+              *)
+                echo "Error: expected free-threaded wheel matching *${expected_tag}*.whl, got $base" >&2
+                exit 1
+                ;;
+            esac
+            whl_list="$(unzip -l "$whl")"
+            if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
+              echo "Error: top-level LICENSES/ or NOTICE found in $whl (must reside under *.dist-info/licenses/)" >&2
+              exit 1
+            fi
+            printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/NOTICE$'
+            printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/Apache-2\.0\.txt$'
+            printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
+          done
           python -m pip install --no-index --no-deps --find-links dist hep-xsec
       - name: Verify importing hep_xsec keeps GIL disabled
         run: |

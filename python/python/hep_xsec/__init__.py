@@ -449,14 +449,18 @@ def export_fig(
             title=title,
             lumi_label=lumi_label,
         )
-    if isinstance(target_or_process, os.PathLike) or (
-        isinstance(target_or_process, str)
-        and sqrt_s is None
-        and (
-            Path(target_or_process).is_file()
-            or _looks_like_file_path(target_or_process)
-        )
-    ):
+    is_lock_path = isinstance(target_or_process, os.PathLike)
+    if not is_lock_path and isinstance(target_or_process, str):
+        try:
+            is_file = Path(target_or_process).is_file()
+        except (OSError, ValueError):
+            is_file = False
+        is_lock_path = is_file or _looks_like_file_path(target_or_process)
+    if is_lock_path:
+        if sqrt_s is not None or params or scan_axis is not None:
+            raise InvalidValueError(
+                "sqrt_s, scan_axis, and fixed params are only valid when exporting a process curve"
+            )
         cat = Catalog.from_lock(Path(target_or_process))
         return cat.export_fig(
             registry=registry,
@@ -537,7 +541,13 @@ def sum_processes(
                 resolved.append(_do_lookup(proc, float(energy), {}))
             elif len(item) == 3:
                 proc, energy, p_map = item
-                resolved.append(_do_lookup(proc, float(energy), p_map))
+                if p_map is not None and not isinstance(p_map, Mapping):
+                    raise TypeError(
+                        f"params in sum_processes() tuple term must be a mapping or None, got {type(p_map).__name__}"
+                    )
+                resolved.append(
+                    _do_lookup(proc, float(energy), p_map if p_map is not None else {})
+                )
             else:
                 raise InvalidValueError(
                     "tuple terms in sum_processes() must be (process, sqrt_s) or (process, sqrt_s, params)"
@@ -549,12 +559,16 @@ def sum_processes(
                     "mapping terms in sum_processes() must contain string key 'process'"
                 )
             energy = item.get("sqrt_s", sqrt_s)
-            p_map = item.get("params", {})
+            p_map = item.get("params")
+            if p_map is not None and not isinstance(p_map, Mapping):
+                raise TypeError(
+                    f"mapping term 'params' in sum_processes() must be a mapping or None, got {type(p_map).__name__}"
+                )
             resolved.append(
                 _do_lookup(
                     proc,
                     float(energy) if energy is not None else None,
-                    p_map if isinstance(p_map, Mapping) else {},
+                    p_map if p_map is not None else {},
                 )
             )
         else:

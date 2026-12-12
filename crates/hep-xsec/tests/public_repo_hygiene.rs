@@ -302,12 +302,13 @@ fn contains_at_word_boundary(haystack: &str, needle: &str) -> bool {
 fn zero_unsafe_code_across_all_rust_crates_xtask_and_python_bindings() {
     let root = workspace_root();
 
-    // Every workspace crate root (and CLI binary) must declare `#![forbid(unsafe_code)]`.
+    // Every workspace crate root (and CLI binary + Python extension) must declare `#![forbid(unsafe_code)]`.
     for crate_root in [
         "crates/hep-xsec/src/lib.rs",
         "crates/hep-xsec/src/bin/hep-xsec.rs",
         "crates/hep-xsec-data/src/lib.rs",
         "xtask/src/main.rs",
+        "python/src/lib.rs",
     ] {
         let content = fs::read_to_string(root.join(crate_root)).unwrap();
         assert!(

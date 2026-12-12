@@ -1476,10 +1476,10 @@ fn cmd_ledger(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     };
 
     let lock = read_lock_file(&lock_path)?;
-    let reg = build_registry(&pack_paths)?;
+    let reg = resolve_lock_explain_registry(&lock, &pack_paths)?;
     let opts = LedgerOptions { strict };
 
-    let result = build_ledger(&manifest, &lock, Some(&reg), opts)?;
+    let result = build_ledger(&manifest, &lock, reg.as_ref(), opts)?;
     print_lint_report_stderr(&result.lint_report, io);
 
     if let Some(report_path) = json_report_path {
@@ -1502,10 +1502,8 @@ fn cmd_ledger(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     };
 
     match output_path {
-        None => write_trailing_newline(&ledger_json, io),
-        Some(ref p) if p.as_os_str() == "-" => io.out_str(&ledger_json),
-        Some(path) => {
-            write_output_file(&path, &ledger_json)?;
+        Some(ref path) if path.as_os_str() != "-" => {
+            write_output_file(path, &ledger_json)?;
             let short8: String = result.ledger.ledger_sha256.chars().take(8).collect();
             io.out_fmtln(format_args!(
                 "Wrote {} ({} samples, sha256={short8})",
@@ -1513,6 +1511,7 @@ fn cmd_ledger(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 result.ledger.payload.samples.len()
             ))
         }
+        _ => io.out_str(&ledger_json),
     }
 }
 
@@ -1864,7 +1863,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             || scan_axis.is_some()
         {
             return Err(
-                "--process, --sqrt-s, --param, and --scan-axis are only valid with '--format fig'"
+                "--process, --sqrt-s, --param, and --scan-axis are only valid with '--format fig --process <id>'"
                     .into(),
             );
         }
@@ -2095,10 +2094,9 @@ fn cmd_table(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         export_table(&lock, &opts)?
     };
 
-    if let Some(path) = out_path {
-        write_output_file(&path, &rendered)?;
-    } else {
-        io.out_str(&rendered)?;
+    match out_path {
+        Some(ref path) if path.as_os_str() != "-" => write_output_file(path, &rendered)?,
+        _ => io.out_str(&rendered)?,
     }
 
     if let Some(bib_out) = bib_path {
@@ -3854,6 +3852,161 @@ generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
         ]);
         assert_eq!(rc, 0);
         assert!(aud_out.contains("MATCH"), "{aud_out}");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cli_custom_pack_ledger_canonical_export_error_and_table_stdout() {
+        let base = env::temp_dir().join(format!(
+            "hep-xsec-cli-wave3-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        let custom_pack = base.join("custom.toml");
+        fs::write(
+            &custom_pack,
+            r#"
+schema  = "xsec-pack/0"
+id      = "cli-custom"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "Custom:2026"
+
+[[process]]
+id         = "sig"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "lo", label = "LO" }
+source     = "Custom:2026"
+origin     = { kind = "transcribed", locator = "Table 1", printed = "10.0 pb" }
+unit       = "pb"
+value      = 10.0
+unc        = { kind = "rel", total_rule = "quadrature", scale = { down = 0.05, up = 0.05, correlation = "custom_scale" } }
+"#,
+        )
+        .unwrap();
+
+        let manifest = base.join("xsec.toml");
+        let lockfile = base.join("xsec.lock.json");
+        fs::write(
+            &manifest,
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Sig"
+campaign = "Summer22EE"
+process = "cli-custom:sig"
+generator = { xsec_pb = 9.8, source = "genxsec", matching = "none" }
+"#,
+        )
+        .unwrap();
+
+        let (rc, _, err) = run_captured(&[
+            "lock",
+            manifest.to_str().unwrap(),
+            "--pack",
+            custom_pack.to_str().unwrap(),
+            "-o",
+            lockfile.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+
+        let lock = read_lock_file(&lockfile).unwrap();
+        let ledger_in = base.join("ledger.toml");
+        fs::write(
+            &ledger_in,
+            format!(
+                r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+lumi = 10.0
+lumi_unit = "inv_fb"
+[[sample]]
+name = "Sig"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+"#,
+                lock.lock_sha256
+            ),
+        )
+        .unwrap();
+
+        // MAJOR-3: exact-node custom-pack lockfile succeeds in `ledger` WITHOUT `--pack`.
+        let ledger_out = base.join("ledger.canon.json");
+        let (rc_stdout, out_stdout, err_stdout) = run_captured(&[
+            "ledger",
+            ledger_in.to_str().unwrap(),
+            "--lock",
+            lockfile.to_str().unwrap(),
+            "--canonical",
+        ]);
+        assert_eq!(rc_stdout, 0, "{err_stdout}");
+
+        let (rc_dash, out_dash, err_dash) = run_captured(&[
+            "ledger",
+            ledger_in.to_str().unwrap(),
+            "--lock",
+            lockfile.to_str().unwrap(),
+            "--canonical",
+            "-o",
+            "-",
+        ]);
+        assert_eq!(rc_dash, 0, "{err_dash}");
+
+        let (rc_file, _, err_file) = run_captured(&[
+            "ledger",
+            ledger_in.to_str().unwrap(),
+            "--lock",
+            lockfile.to_str().unwrap(),
+            "--canonical",
+            "-o",
+            ledger_out.to_str().unwrap(),
+        ]);
+        assert_eq!(rc_file, 0, "{err_file}");
+        let file_bytes = fs::read_to_string(&ledger_out).unwrap();
+
+        // MINOR-6a: `--canonical` bytes must match across default stdout, `-o -`, and `-o <file>`.
+        assert_eq!(out_stdout, out_dash);
+        assert_eq!(out_stdout, file_bytes);
+        assert!(!out_stdout.ends_with('\n'));
+
+        // MINOR-6b: `--format fig` without `--process` clarifies `--format fig --process <id>`.
+        let (rc_fig, _, err_fig) = run_captured(&[
+            "export",
+            lockfile.to_str().unwrap(),
+            "--format",
+            "fig",
+            "--sqrt-s",
+            "13.6",
+        ]);
+        assert_eq!(rc_fig, 1);
+        assert!(err_fig.contains("--format fig --process <id>"), "{err_fig}");
+
+        // MINOR-6c: `table -o -` writes cleanly to stdout (matching lock/ledger/reweight/export).
+        let (rc_tbl_plain, tbl_plain, err_tbl_plain) =
+            run_captured(&["table", lockfile.to_str().unwrap(), "--format", "markdown"]);
+        assert_eq!(rc_tbl_plain, 0, "{err_tbl_plain}");
+        let (rc_tbl_dash, tbl_dash, err_tbl_dash) = run_captured(&[
+            "table",
+            lockfile.to_str().unwrap(),
+            "--format",
+            "markdown",
+            "-o",
+            "-",
+        ]);
+        assert_eq!(rc_tbl_dash, 0, "{err_tbl_dash}");
+        assert_eq!(tbl_dash, tbl_plain);
+        assert!(tbl_dash.contains("Sig"), "{tbl_dash}");
 
         let _ = fs::remove_dir_all(&base);
     }
