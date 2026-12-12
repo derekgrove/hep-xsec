@@ -3169,56 +3169,61 @@ impl PyReweightPlan {
     }
 
     #[getter]
+    fn plan_sha256(&self) -> &str {
+        &self.plan.plan_sha256
+    }
+
+    #[getter]
     fn kind(&self) -> &'static str {
-        reweight_kind_str(self.plan.kind)
+        reweight_kind_str(self.plan.payload.kind)
     }
 
     #[getter]
     fn old_sha256(&self) -> &str {
-        &self.plan.old_sha256
+        &self.plan.payload.old_sha256
     }
 
     #[getter]
     fn new_sha256(&self) -> &str {
-        &self.plan.new_sha256
+        &self.plan.payload.new_sha256
     }
 
     #[getter]
     fn any_must_reskim(&self) -> bool {
-        self.plan.any_must_reskim
+        self.plan.payload.any_must_reskim
     }
 
     #[getter]
     fn blocked_samples(&self) -> Vec<String> {
-        self.plan.blocked_samples.clone()
+        self.plan.payload.blocked_samples.clone()
     }
 
     #[getter]
     fn entries<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
-        for (k, v) in &self.plan.entries {
+        for (k, v) in &self.plan.payload.entries {
             d.set_item(k, Py::new(py, PyReweightEntry::from(v))?)?;
         }
         Ok(d)
     }
 
     fn __getitem__(&self, sample_name: &str) -> PyResult<PyReweightEntry> {
-        match self.plan.entries.get(sample_name) {
+        match self.plan.payload.entries.get(sample_name) {
             Some(entry) => Ok(PyReweightEntry::from(entry)),
             None => Err(PyKeyError::new_err(sample_name.to_string())),
         }
     }
 
     fn __contains__(&self, sample_name: &str) -> bool {
-        self.plan.entries.contains_key(sample_name)
+        self.plan.payload.entries.contains_key(sample_name)
     }
 
     fn __len__(&self) -> usize {
-        self.plan.entries.len()
+        self.plan.payload.entries.len()
     }
 
     fn sample_names(&self) -> Vec<String> {
-        self.plan.entries.keys().cloned().collect()
+        self.plan.payload.entries.keys().cloned().collect()
     }
 
     fn to_text(&self) -> String {
@@ -3282,8 +3287,8 @@ impl PyReweightPlan {
         format!(
             "ReweightPlan(kind={:?}, entries={}, any_must_reskim={})",
             self.kind(),
-            self.plan.entries.len(),
-            self.plan.any_must_reskim
+            self.plan.payload.entries.len(),
+            self.plan.payload.any_must_reskim
         )
     }
 }
@@ -3758,13 +3763,13 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
         "ReweightPlan" => {
             let plan = ReweightPlan::from_json_str(payload_json).map_err(map_err)?;
             let mut expected_blocked: Vec<String> = Vec::new();
-            for (key, entry) in &plan.entries {
+            for (key, entry) in &plan.payload.entries {
                 entry.validate().map_err(map_err)?;
                 if entry.must_reskim {
                     expected_blocked.push(key.clone());
                 }
             }
-            if plan.blocked_samples != expected_blocked {
+            if plan.payload.blocked_samples != expected_blocked {
                 return Err(invalid_value_err(
                     "malformed ReweightPlan pickle: blocked_samples disagrees with must_reskim entries",
                 ));

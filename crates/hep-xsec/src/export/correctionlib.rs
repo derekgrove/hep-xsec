@@ -473,24 +473,25 @@ pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
 /// mapping `(sample) -> scale_factor`. Refuses with [`XsecError::ReweightBlocked`] when
 /// `plan.any_must_reskim` is true unless `allow_partial` is set.
 pub fn export_correctionlib_reweight(plan: &ReweightPlan, allow_partial: bool) -> Result<String> {
-    let mut blocked_set: BTreeSet<String> = plan.blocked_samples.iter().cloned().collect();
-    for (name, entry) in &plan.entries {
+    plan.verify_hash()?;
+    let mut blocked_set: BTreeSet<String> = plan.payload.blocked_samples.iter().cloned().collect();
+    for (name, entry) in &plan.payload.entries {
         if entry.must_reskim || entry.status == ReweightStatus::MustReskim {
             blocked_set.insert(name.clone());
         }
     }
     let blocked: Vec<String> = blocked_set.into_iter().collect();
-    let has_blocked = plan.any_must_reskim || !blocked.is_empty();
+    let has_blocked = plan.payload.any_must_reskim || !blocked.is_empty();
 
     if has_blocked && !allow_partial {
         return Err(XsecError::ReweightBlocked {
-            count: blocked.len().max(usize::from(plan.any_must_reskim)),
+            count: blocked.len().max(usize::from(plan.payload.any_must_reskim)),
             samples: blocked,
         });
     }
 
     let mut exportable: BTreeMap<String, f64> = BTreeMap::new();
-    for (name, entry) in &plan.entries {
+    for (name, entry) in &plan.payload.entries {
         if entry.must_reskim || entry.status == ReweightStatus::MustReskim {
             continue;
         }
@@ -535,11 +536,11 @@ pub fn export_correctionlib_reweight(plan: &ReweightPlan, allow_partial: bool) -
 
     let set_desc = format!(
         "hep-xsec reweight scale factors ({} -> {}){partial_note}",
-        plan.old_sha256, plan.new_sha256
+        plan.payload.old_sha256, plan.payload.new_sha256
     );
     let corr_desc = format!(
         "Multiplicative reweighting scale factor (new / old) keyed by sample; {} -> {}{partial_note}",
-        plan.old_sha256, plan.new_sha256
+        plan.payload.old_sha256, plan.payload.new_sha256
     );
 
     let set = CorrectionSet {
@@ -853,6 +854,8 @@ params = { m_h = 125.045 }
                 reasons: Vec::new(),
                 old_refs: Vec::new(),
                 new_refs: Vec::new(),
+                notes: Vec::new(),
+                acknowledged: Vec::new(),
                 derivation: None,
             },
         );
@@ -871,11 +874,13 @@ params = { m_h = 125.045 }
                 }],
                 old_refs: Vec::new(),
                 new_refs: Vec::new(),
+                notes: Vec::new(),
+                acknowledged: Vec::new(),
                 derivation: None,
             },
         );
 
-        let plan = ReweightPlan {
+        let plan = ReweightPlan::from_payload(crate::reweight::ReweightPayload {
             schema: "xsec-reweight/0".into(),
             kind: ReweightKind::LockXsec,
             old_sha256: "1".repeat(64),
@@ -883,7 +888,9 @@ params = { m_h = 125.045 }
             entries,
             any_must_reskim: true,
             blocked_samples: vec!["B_blocked".into()],
-        };
+            acknowledged: Vec::new(),
+        })
+        .unwrap();
 
         // Hard refusal by default!
         let err = export_correctionlib_reweight(&plan, false).unwrap_err();
@@ -908,8 +915,9 @@ params = { m_h = 125.045 }
         assert!((items[0]["value"].as_f64().unwrap() - 1.05).abs() < 1e-12);
 
         // Zero exportable entries fails cleanly.
-        let mut all_blocked = plan.clone();
-        all_blocked.entries.remove("A_safe");
+        let mut all_blocked_payload = plan.payload.clone();
+        all_blocked_payload.entries.remove("A_safe");
+        let all_blocked = ReweightPlan::from_payload(all_blocked_payload).unwrap();
         let err_empty = export_correctionlib_reweight(&all_blocked, true).unwrap_err();
         assert!(matches!(err_empty, XsecError::ExportError(_)));
     }

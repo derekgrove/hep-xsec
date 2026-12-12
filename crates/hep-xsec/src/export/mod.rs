@@ -14,11 +14,11 @@ pub use combine::{
 pub use correctionlib::{
     export_correctionlib_ledger, export_correctionlib_lock, export_correctionlib_reweight,
 };
-pub use csv::{export_csv, export_csv_resolved};
+pub use csv::{export_csv, export_csv_resolved, export_ledger_csv};
 pub use fig::{export_fig_lock, export_fig_process_curve, FigOptions};
 pub use json::{
-    build_export, export_json, export_json_resolved, export_short_hash_filename, ExportFactors,
-    ExportPayload, ExportRow,
+    build_export, export_json, export_json_resolved, export_ledger_json,
+    export_short_hash_filename, ExportFactors, ExportPayload, ExportRow,
 };
 pub use latex::{
     escape_latex, export_table, export_table_resolved, LatexGroupBy, LatexOptions, LatexRounding,

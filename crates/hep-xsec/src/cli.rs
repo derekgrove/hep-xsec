@@ -704,8 +704,8 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 &pack_paths,
             )?;
             if all {
-                let mut reports = Vec::with_capacity(plan.entries.len());
-                for name in plan.entries.keys() {
+                let mut reports = Vec::with_capacity(plan.payload.entries.len());
+                for name in plan.payload.entries.keys() {
                     reports.push(plan.explain_sample(
                         name,
                         old_lock.as_ref(),
@@ -716,8 +716,9 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 render_multi_explain_with_meta(
                     serde_json::json!({
                         "schema": "xsec-explain/unstable",
-                        "old_sha256": plan.old_sha256,
-                        "new_sha256": plan.new_sha256,
+                        "plan_sha256": plan.plan_sha256,
+                        "old_sha256": plan.payload.old_sha256,
+                        "new_sha256": plan.payload.new_sha256,
                         "reports": reports,
                     }),
                     &reports,

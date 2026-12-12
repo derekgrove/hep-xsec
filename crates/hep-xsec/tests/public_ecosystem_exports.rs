@@ -492,8 +492,11 @@ params = { m_h = 125.25 }
     .unwrap();
     let lock_v2 = build_lock(&m_v2, &reg, LockOptions::new()).unwrap().lock;
     let plan = plan_reweight(&lock, &lock_v2, Some(&reg)).unwrap();
-    assert!(plan.any_must_reskim);
-    assert_eq!(plan.blocked_samples, vec!["ggF_offnode_22EE".to_string()]);
+    assert!(plan.payload.any_must_reskim);
+    assert_eq!(
+        plan.payload.blocked_samples,
+        vec!["ggF_offnode_22EE".to_string()]
+    );
 
     assert!(matches!(
         export_correctionlib_reweight(&plan, false),
@@ -506,11 +509,11 @@ params = { m_h = 125.25 }
     assert!(rw_cset["description"]
         .as_str()
         .unwrap()
-        .contains(&plan.old_sha256));
+        .contains(&plan.payload.old_sha256));
     assert!(rw_cset["description"]
         .as_str()
         .unwrap()
-        .contains(&plan.new_sha256));
+        .contains(&plan.payload.new_sha256));
     assert!(rw_cset["description"]
         .as_str()
         .unwrap()
@@ -524,7 +527,7 @@ params = { m_h = 125.25 }
     assert_rel_close(
         "reweight TTTo2L2Nu_22EE scale_factor",
         eval_correction_v2(&rw_cset, "reweight_scale", &["TTTo2L2Nu_22EE"]).unwrap(),
-        plan.entries["TTTo2L2Nu_22EE"].scale_factor.unwrap(),
+        plan.payload.entries["TTTo2L2Nu_22EE"].scale_factor.unwrap(),
         1e-12,
     );
     assert!(eval_correction_v2(&rw_cset, "reweight_scale", &["ggF_offnode_22EE"]).is_err());

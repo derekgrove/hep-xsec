@@ -97,12 +97,15 @@ pub enum BrTerm {
     Literal(BrLiteral),
 }
 
-/// Optional sample-level inline lint suppression with mandatory justification.
+/// Optional sample-level or rule-level inline lint suppression with mandatory justification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LintSuppression {
     pub rule: String,
     pub reason: String,
+    /// Optional sample scope (when omitted, applies to the enclosing sample or globally in a ledger).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<String>,
 }
 
 /// One MC sample declaration inside `xsec.toml` (`xsec-analysis/0`).

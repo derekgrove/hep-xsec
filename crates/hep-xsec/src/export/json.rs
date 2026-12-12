@@ -287,6 +287,12 @@ pub fn export_json_resolved(lock: &LockFile, registry: &PackRegistry) -> Result<
     Ok(serde_json::to_string_pretty(&payload)?)
 }
 
+/// Export a verified [`crate::ledger::NormLedger`] as pretty-printed canonical JSON.
+pub fn export_ledger_json(ledger: &crate::ledger::NormLedger) -> Result<String> {
+    ledger.verify_hash()?;
+    ledger.to_pretty_json()
+}
+
 /// Construct a deterministic short-hash filename `<prefix>-<short8>.<ext>` from `lock.lock_sha256`.
 pub fn export_short_hash_filename(prefix: &str, ext: &str, lock: &LockFile) -> String {
     let short8: String = lock.lock_sha256.chars().take(8).collect();

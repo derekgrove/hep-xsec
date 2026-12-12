@@ -116,6 +116,9 @@ pub struct EraLumiSpec {
     pub lumi: f64,
     #[serde(default = "default_lumi_unit")]
     pub unit: LumiUnit,
+    /// Optional center-of-mass energy in TeV cross-checked against samples assigned to this era.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqrt_s_tev: Option<f64>,
 }
 
 fn default_lumi_unit() -> LumiUnit {
@@ -712,6 +715,21 @@ impl NormLedger {
             self.payload.packs.clone(),
         )
     }
+}
+
+/// Build a normalization ledger and return `Err(XsecError::LintDenied)` if any `Deny` diagnostic fired.
+pub fn build_ledger_checked(
+    manifest: &LedgerManifest,
+    lock: &LockFile,
+    registry: Option<&PackRegistry>,
+    opts: LedgerOptions,
+) -> Result<LedgerBuildResult> {
+    let out = build_ledger(manifest, lock, registry, opts)?;
+    let denied = out.lint_report.denied_count();
+    if denied > 0 {
+        return Err(XsecError::LintDenied { denied });
+    }
+    Ok(out)
 }
 
 /// Compile a [`LedgerManifest`] against a verified [`LockFile`] (and optional [`PackRegistry`] for

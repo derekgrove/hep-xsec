@@ -1510,25 +1510,31 @@ source = "AN-2026-002"
     let new_lock = build_lock(&m_new, &reg, LockOptions::new()).unwrap().lock;
 
     let plan = plan_reweight(&old_lock, &new_lock, Some(&reg)).unwrap();
-    assert_eq!(plan.kind, ReweightKind::LockXsec);
-    assert!(!plan.any_must_reskim);
-    assert!(plan.blocked_samples.is_empty());
+    assert_eq!(plan.payload.kind, ReweightKind::LockXsec);
+    assert!(!plan.payload.any_must_reskim);
+    assert!(plan.payload.blocked_samples.is_empty());
     assert_eq!(
-        plan.entries["Unchanged_TT"].status,
+        plan.payload.entries["Unchanged_TT"].status,
         ReweightStatus::Unchanged
     );
     assert_eq!(
-        plan.entries["Override_Central"].status,
+        plan.payload.entries["Override_Central"].status,
         ReweightStatus::Safe
     );
-    assert_eq!(plan.entries["BR_Update"].status, ReweightStatus::Safe);
     assert_eq!(
-        plan.entries["KFactor_FilterEff"].status,
+        plan.payload.entries["BR_Update"].status,
         ReweightStatus::Safe
     );
-    assert_eq!(plan.entries["Pack_Edition"].status, ReweightStatus::Safe);
+    assert_eq!(
+        plan.payload.entries["KFactor_FilterEff"].status,
+        ReweightStatus::Safe
+    );
+    assert_eq!(
+        plan.payload.entries["Pack_Edition"].status,
+        ReweightStatus::Safe
+    );
 
-    for (name, entry) in &plan.entries {
+    for (name, entry) in &plan.payload.entries {
         assert!(!entry.must_reskim);
         assert!(entry.reasons.is_empty());
         let old_v = entry.old_value.unwrap();
@@ -1561,19 +1567,21 @@ source = "AN-2026-002"
     // Check analytical ratio values for BR, k*filter_eff, and pack edition updates.
     assert_rel_close(
         "BR_Update ratio",
-        plan.entries["BR_Update"].scale_factor.unwrap(),
+        plan.payload.entries["BR_Update"].scale_factor.unwrap(),
         (0.3258 / 0.320) * (0.3258 / 0.320),
         1e-12,
     );
     assert_rel_close(
         "KFactor_FilterEff ratio",
-        plan.entries["KFactor_FilterEff"].scale_factor.unwrap(),
+        plan.payload.entries["KFactor_FilterEff"]
+            .scale_factor
+            .unwrap(),
         (1.08 * 0.85) / (1.05 * 0.80),
         1e-12,
     );
     assert_rel_close(
         "Pack_Edition ratio",
-        plan.entries["Pack_Edition"].scale_factor.unwrap(),
+        plan.payload.entries["Pack_Edition"].scale_factor.unwrap(),
         13.25 / 12.5,
         1e-12,
     );
@@ -1582,7 +1590,7 @@ source = "AN-2026-002"
     let csv = plan.to_csv(false).unwrap();
     let lines: Vec<&str> = csv.lines().collect();
     assert_eq!(lines[0], "sample,status,old_value,new_value,scale_factor");
-    assert_eq!(lines.len(), 1 + plan.entries.len());
+    assert_eq!(lines.len(), 1 + plan.payload.entries.len());
     for line in &lines[1..] {
         let cols: Vec<&str> = line.split(',').collect();
         assert_eq!(cols.len(), 5);
@@ -1591,7 +1599,7 @@ source = "AN-2026-002"
         assert_rel_close(
             &format!("CSV scale_factor for {sname}"),
             sf,
-            plan.entries[sname].scale_factor.unwrap(),
+            plan.payload.entries[sname].scale_factor.unwrap(),
             1e-12,
         );
     }
@@ -1645,9 +1653,9 @@ n_events_raw = 500000
         .ledger;
 
     let lplan = plan_ledger_reweight(&old_ledger, &new_ledger).unwrap();
-    assert_eq!(lplan.kind, ReweightKind::LedgerWeight);
-    assert!(!lplan.any_must_reskim);
-    for (name, entry) in &lplan.entries {
+    assert_eq!(lplan.payload.kind, ReweightKind::LedgerWeight);
+    assert!(!lplan.payload.any_must_reskim);
+    for (name, entry) in &lplan.payload.entries {
         assert!(!entry.must_reskim);
         let r = entry.scale_factor.unwrap();
         assert_rel_close(
@@ -1675,7 +1683,7 @@ n_events_raw = 500000
     let exp_tt_ratio = (26.6717 / 81_200_000.0) / (26.670 / 80_000_000.0);
     assert_rel_close(
         "ledger Unchanged_TT sumW+lumi ratio",
-        lplan.entries["Unchanged_TT"].scale_factor.unwrap(),
+        lplan.payload.entries["Unchanged_TT"].scale_factor.unwrap(),
         exp_tt_ratio,
         1e-12,
     );
@@ -1855,12 +1863,12 @@ params = { m_h = 125.25 }
     let new_lock = build_lock(&m_new, &reg, LockOptions::new()).unwrap().lock;
 
     let plan = plan_reweight(&old_lock, &new_lock, Some(&reg)).unwrap();
-    assert!(plan.any_must_reskim);
+    assert!(plan.payload.any_must_reskim);
     assert_eq!(
-        plan.entries["Safe_Anchor"].status,
+        plan.payload.entries["Safe_Anchor"].status,
         ReweightStatus::Unchanged
     );
-    assert!(!plan.entries["Safe_Anchor"].must_reskim);
+    assert!(!plan.payload.entries["Safe_Anchor"].must_reskim);
 
     let expected_blocked = [
         "Added_Sample",
@@ -1875,7 +1883,7 @@ params = { m_h = 125.25 }
         "Zero_Signed",
     ];
     assert_eq!(
-        plan.blocked_samples,
+        plan.payload.blocked_samples,
         expected_blocked
             .iter()
             .map(|s| (*s).to_string())
@@ -1883,7 +1891,7 @@ params = { m_h = 125.25 }
     );
 
     for name in expected_blocked {
-        let e = &plan.entries[name];
+        let e = &plan.payload.entries[name];
         assert!(e.must_reskim, "{name} must set must_reskim=true");
         assert_eq!(e.status, ReweightStatus::MustReskim);
         assert!(
@@ -1899,7 +1907,7 @@ params = { m_h = 125.25 }
         );
     }
 
-    assert!(plan.entries["Energy_Shift"]
+    assert!(plan.payload.entries["Energy_Shift"]
         .reasons
         .iter()
         .any(|r| matches!(
@@ -1909,15 +1917,15 @@ params = { m_h = 125.25 }
                 new_sqrt_s_gev: 13600
             }
         )));
-    assert!(plan.entries["Dataset_Change"]
+    assert!(plan.payload.entries["Dataset_Change"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::DatasetChanged { .. })));
-    assert!(plan.entries["Campaign_Change"]
+    assert!(plan.payload.entries["Campaign_Change"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::CampaignChanged { .. })));
-    assert!(plan.entries["SignPolicy_Flip"]
+    assert!(plan.payload.entries["SignPolicy_Flip"]
         .reasons
         .iter()
         .any(|r| matches!(
@@ -1927,27 +1935,27 @@ params = { m_h = 125.25 }
                 new_signed: true
             }
         )));
-    assert!(plan.entries["Sign_Flip"]
+    assert!(plan.payload.entries["Sign_Flip"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SignFlipOrNonPositive { .. })));
-    assert!(plan.entries["Zero_Signed"]
+    assert!(plan.payload.entries["Zero_Signed"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SignFlipOrNonPositive { .. })));
-    assert!(plan.entries["Removed_Sample"]
+    assert!(plan.payload.entries["Removed_Sample"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SampleRemoved)));
-    assert!(plan.entries["Added_Sample"]
+    assert!(plan.payload.entries["Added_Sample"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SampleAdded)));
-    assert!(plan.entries["Support_ExactToOffNode"]
+    assert!(plan.payload.entries["Support_ExactToOffNode"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
-    assert!(plan.entries["Support_OffNodeParamShift"]
+    assert!(plan.payload.entries["Support_OffNodeParamShift"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
@@ -2066,13 +2074,13 @@ signed_norm_policy = "absolute_magnitude"
         .unwrap()
         .ledger;
     let lplan = plan_ledger_reweight(&l1, &l2).unwrap();
-    assert!(lplan.any_must_reskim);
-    assert_eq!(lplan.blocked_samples.len(), 3);
-    assert!(lplan.entries["Era_Shift"]
+    assert!(lplan.payload.any_must_reskim);
+    assert_eq!(lplan.payload.blocked_samples.len(), 3);
+    assert!(lplan.payload.entries["Era_Shift"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::EraChanged { .. })));
-    assert!(lplan.entries["McEvents_Shift"]
+    assert!(lplan.payload.entries["McEvents_Shift"]
         .reasons
         .iter()
         .any(|r| matches!(
@@ -2082,11 +2090,11 @@ signed_norm_policy = "absolute_magnitude"
                 new_n_events_raw: 750_000
             }
         )));
-    assert!(lplan.entries["SignedNorm_Shift"]
+    assert!(lplan.payload.entries["SignedNorm_Shift"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
-    assert!(lplan.entries["SignedNorm_Shift"]
+    assert!(lplan.payload.entries["SignedNorm_Shift"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SignFlipOrNonPositive { .. })));
@@ -2870,17 +2878,19 @@ process = "rw-b4b5@2026.02:sig_int"
 
     let lock_plan = plan_reweight(&l_old, &l_new, Some(&reg)).unwrap();
     assert_eq!(
-        lock_plan.entries["EditionUpgrade"].status,
+        lock_plan.payload.entries["EditionUpgrade"].status,
         ReweightStatus::Safe
     );
     assert_rel_close(
         "EditionUpgrade ratio",
-        lock_plan.entries["EditionUpgrade"].scale_factor.unwrap(),
+        lock_plan.payload.entries["EditionUpgrade"]
+            .scale_factor
+            .unwrap(),
         1.1,
         1e-12,
     );
     for blocked in ["ExactParamShift", "ProcessSwap", "AnchorDrop"] {
-        let e = &lock_plan.entries[blocked];
+        let e = &lock_plan.payload.entries[blocked];
         assert!(e.must_reskim, "{blocked} must be blocked in plan_reweight");
         assert!(
             e.reasons
@@ -2995,26 +3005,26 @@ signed_norm_policy = "algebraic_signed"
 
     let ledger_plan = plan_ledger_reweight(&led_old, &led_new).unwrap();
     assert_eq!(
-        ledger_plan.entries["EditionUpgrade"].status,
+        ledger_plan.payload.entries["EditionUpgrade"].status,
         ReweightStatus::Safe
     );
-    assert!(ledger_plan.entries["DatasetChange"]
+    assert!(ledger_plan.payload.entries["DatasetChange"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::DatasetChanged { .. })));
-    assert!(ledger_plan.entries["ExactParamShift"]
+    assert!(ledger_plan.payload.entries["ExactParamShift"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
-    assert!(ledger_plan.entries["ProcessSwap"]
+    assert!(ledger_plan.payload.entries["ProcessSwap"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
-    assert!(ledger_plan.entries["SignedAbsFlip"]
+    assert!(ledger_plan.payload.entries["SignedAbsFlip"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SignFlipOrNonPositive { .. })));
-    assert!(ledger_plan.entries["SignedDoubleFlip"]
+    assert!(ledger_plan.payload.entries["SignedDoubleFlip"]
         .reasons
         .iter()
         .any(|r| matches!(r, ReskimReason::SignFlipOrNonPositive { .. })));

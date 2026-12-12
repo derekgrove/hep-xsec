@@ -113,6 +113,7 @@ impl TableCheckReport {
 pub enum TableAuditStatus {
     Match,
     Drift,
+    UncDrift,
     MissingInLock,
     MissingInTable,
     InvalidTableValue,
@@ -129,6 +130,14 @@ pub struct TableAuditRow {
     pub lock_xsec_pb: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_unc_down_rel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_unc_up_rel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_unc_down_rel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_unc_up_rel: Option<f64>,
     pub status: TableAuditStatus,
 }
 
@@ -138,6 +147,8 @@ pub struct TableAuditRow {
 pub struct TableAuditReport {
     pub lock_sha256: String,
     pub rel_tol: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unc_rel_tol: Option<f64>,
     pub rows: Vec<TableAuditRow>,
 }
 
@@ -170,6 +181,7 @@ impl TableAuditReport {
             let status_str = match row.status {
                 TableAuditStatus::Match => "MATCH",
                 TableAuditStatus::Drift => "DRIFT",
+                TableAuditStatus::UncDrift => "UNC_DRIFT",
                 TableAuditStatus::MissingInLock => "MISSING_IN_LOCK",
                 TableAuditStatus::MissingInTable => "MISSING_IN_TABLE",
                 TableAuditStatus::InvalidTableValue => "INVALID_TABLE_VALUE",
@@ -381,6 +393,20 @@ pub fn audit_table_against_lock_resolved(
     registry: Option<&crate::lock::PackRegistry>,
     rel_tol: f64,
 ) -> Result<TableAuditReport> {
+    audit_table_against_lock_full(input, format, lock, registry, rel_tol, None)
+}
+
+/// Full table audit comparing central values (within `rel_tol`) and, whenever uncertainties are
+/// present on both sides, total relative uncertainties (within `unc_rel_tol`, default `1e-2` rel
+/// when `None`).
+pub fn audit_table_against_lock_full(
+    input: &str,
+    format: TableFormat,
+    lock: &LockFile,
+    registry: Option<&crate::lock::PackRegistry>,
+    rel_tol: f64,
+    unc_rel_tol: Option<f64>,
+) -> Result<TableAuditReport> {
     crate::ledger::verify_lock_hash(lock)?;
 
     if !rel_tol.is_finite() || rel_tol < 0.0 {
@@ -447,6 +473,10 @@ pub fn audit_table_against_lock_resolved(
                             table_xsec_pb: tr.xsec_pb,
                             lock_xsec_pb: lock_pb,
                             ratio,
+                            table_unc_down_rel: tr.unc_down_rel,
+                            table_unc_up_rel: tr.unc_up_rel,
+                            lock_unc_down_rel: None,
+                            lock_unc_up_rel: None,
                             status: TableAuditStatus::DuplicateTableKey,
                         });
                         continue;
@@ -458,6 +488,10 @@ pub fn audit_table_against_lock_resolved(
                                 table_xsec_pb: tr.xsec_pb,
                                 lock_xsec_pb: lock_pb,
                                 ratio: None,
+                                table_unc_down_rel: tr.unc_down_rel,
+                                table_unc_up_rel: tr.unc_up_rel,
+                                lock_unc_down_rel: None,
+                                lock_unc_up_rel: None,
                                 status: TableAuditStatus::InvalidTableValue,
                             });
                         }
@@ -467,6 +501,10 @@ pub fn audit_table_against_lock_resolved(
                                 table_xsec_pb: tr.xsec_pb,
                                 lock_xsec_pb: None,
                                 ratio: None,
+                                table_unc_down_rel: tr.unc_down_rel,
+                                table_unc_up_rel: tr.unc_up_rel,
+                                lock_unc_down_rel: None,
+                                lock_unc_up_rel: None,
                                 status: TableAuditStatus::InvalidTableValue,
                             });
                         }
@@ -476,6 +514,10 @@ pub fn audit_table_against_lock_resolved(
                                 table_xsec_pb: Some(tx),
                                 lock_xsec_pb: None,
                                 ratio: None,
+                                table_unc_down_rel: tr.unc_down_rel,
+                                table_unc_up_rel: tr.unc_up_rel,
+                                lock_unc_down_rel: None,
+                                lock_unc_up_rel: None,
                                 status: TableAuditStatus::MissingInLock,
                             });
                         }
@@ -494,6 +536,10 @@ pub fn audit_table_against_lock_resolved(
                                         table_xsec_pb: Some(tx),
                                         lock_xsec_pb: Some(lx),
                                         ratio: Some(ratio),
+                                        table_unc_down_rel: tr.unc_down_rel,
+                                        table_unc_up_rel: tr.unc_up_rel,
+                                        lock_unc_down_rel: None,
+                                        lock_unc_up_rel: None,
                                         status,
                                     });
                                 } else if lx.is_finite() && lx == 0.0 && tx == 0.0 {
@@ -502,6 +548,10 @@ pub fn audit_table_against_lock_resolved(
                                         table_xsec_pb: Some(tx),
                                         lock_xsec_pb: Some(lx),
                                         ratio: None,
+                                        table_unc_down_rel: tr.unc_down_rel,
+                                        table_unc_up_rel: tr.unc_up_rel,
+                                        lock_unc_down_rel: None,
+                                        lock_unc_up_rel: None,
                                         status: TableAuditStatus::Match,
                                     });
                                 } else {
@@ -510,6 +560,10 @@ pub fn audit_table_against_lock_resolved(
                                         table_xsec_pb: Some(tx),
                                         lock_xsec_pb: Some(lx),
                                         ratio: None,
+                                        table_unc_down_rel: tr.unc_down_rel,
+                                        table_unc_up_rel: tr.unc_up_rel,
+                                        lock_unc_down_rel: None,
+                                        lock_unc_up_rel: None,
                                         status: TableAuditStatus::Drift,
                                     });
                                 }
@@ -519,6 +573,10 @@ pub fn audit_table_against_lock_resolved(
                                     table_xsec_pb: Some(tx),
                                     lock_xsec_pb: None,
                                     ratio: None,
+                                    table_unc_down_rel: tr.unc_down_rel,
+                                    table_unc_up_rel: tr.unc_up_rel,
+                                    lock_unc_down_rel: None,
+                                    lock_unc_up_rel: None,
                                     status: TableAuditStatus::Drift,
                                 });
                             }
@@ -532,6 +590,10 @@ pub fn audit_table_against_lock_resolved(
                     table_xsec_pb: None,
                     lock_xsec_pb: lock_pb,
                     ratio: None,
+                    table_unc_down_rel: None,
+                    table_unc_up_rel: None,
+                    lock_unc_down_rel: None,
+                    lock_unc_up_rel: None,
                     status: TableAuditStatus::MissingInTable,
                 });
             }
@@ -541,6 +603,7 @@ pub fn audit_table_against_lock_resolved(
     Ok(TableAuditReport {
         lock_sha256: lock.lock_sha256.clone(),
         rel_tol,
+        unc_rel_tol,
         rows: audit_rows,
     })
 }

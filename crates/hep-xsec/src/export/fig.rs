@@ -16,7 +16,7 @@ use crate::units::XsecUnit;
 
 /// Configuration for `hep-fig` `curve1d` JSON export.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FigOptions {
     pub experiment: String,
     pub status: String,
@@ -27,6 +27,9 @@ pub struct FigOptions {
     pub samples_per_interval: usize,
     pub title: Option<String>,
     pub lumi_label: Option<String>,
+    pub x_range: Option<(f64, f64)>,
+    pub y_range: Option<(f64, f64)>,
+    pub ratio_pad: bool,
 }
 
 impl Default for FigOptions {
@@ -41,6 +44,9 @@ impl Default for FigOptions {
             samples_per_interval: 8,
             title: None,
             lumi_label: None,
+            x_range: None,
+            y_range: None,
+            ratio_pad: false,
         }
     }
 }
@@ -82,6 +88,21 @@ impl FigOptions {
 
     pub fn with_lumi_label(mut self, lumi_label: impl Into<String>) -> Self {
         self.lumi_label = Some(lumi_label.into());
+        self
+    }
+
+    pub fn with_x_range(mut self, min: f64, max: f64) -> Self {
+        self.x_range = Some((min, max));
+        self
+    }
+
+    pub fn with_y_range(mut self, min: f64, max: f64) -> Self {
+        self.y_range = Some((min, max));
+        self
+    }
+
+    pub fn with_ratio_pad(mut self, ratio_pad: bool) -> Self {
+        self.ratio_pad = ratio_pad;
         self
     }
 }

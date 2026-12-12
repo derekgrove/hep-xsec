@@ -10,7 +10,9 @@ use crate::process::{
     AxisScale, BranchingRatio, ChargeConjugate, EvalResult, EwTreatment, IncludeKind, InterpMethod,
     Order, Process, ProcessGrid, SourceEntry, SqrtSGeV,
 };
-use crate::provenance::{Derivation, EntryOrigin, ExplainReport, ProductFactor, UncDerivation};
+use crate::provenance::{
+    Derivation, EntryOrigin, ExplainReport, ProductFactor, UncDerivation, ValueSpace,
+};
 use crate::sample::{AnalysisManifest, BrTerm, LintLevel, MatchingScheme, MonotonicityExpect};
 use crate::unc::TheoryUnc;
 use crate::units::{CrossSection, XsecUnit};
@@ -600,6 +602,8 @@ pub struct LockedTerm {
     pub locator: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matching: Option<MatchingScheme>,
 }
 
 /// Exact factor decomposition recorded for a locked sample.
@@ -919,6 +923,12 @@ impl LockedSample {
                 symbol: None,
             }
         } else {
+            let matching = self
+                .terms
+                .iter()
+                .find(|t| t.role == "anchor")
+                .and_then(|t| t.matching)
+                .unwrap_or(MatchingScheme::Unknown);
             Derivation::GeneratorAnchor {
                 sample: self.name.clone(),
                 source: self
@@ -926,7 +936,7 @@ impl LockedSample {
                     .first()
                     .cloned()
                     .unwrap_or_else(|| "generator".to_string()),
-                matching: MatchingScheme::Unknown,
+                matching,
                 includes: Vec::new(),
                 unit: XsecUnit::Pb,
                 value: xsec_pb,
@@ -978,19 +988,20 @@ impl LockedSample {
             anchor_node = Some((label, prov));
             anchor_unc = Some(eval.unc);
         } else if let Some(gen_pb) = self.generator_xsec_pb {
-            let src_label = self
-                .terms
-                .iter()
-                .find(|t| t.role == "anchor")
+            let anchor_term = self.terms.iter().find(|t| t.role == "anchor");
+            let src_label = anchor_term
                 .and_then(|t| t.reference.clone())
                 .or_else(|| self.refs.first().cloned())
                 .unwrap_or_else(|| "generator".to_string());
+            let matching = anchor_term
+                .and_then(|t| t.matching)
+                .unwrap_or(MatchingScheme::Unknown);
             anchor_node = Some((
                 format!("sigma_gen({})", self.name),
                 Derivation::GeneratorAnchor {
                     sample: self.name.clone(),
                     source: src_label,
-                    matching: MatchingScheme::Unknown,
+                    matching,
                     includes: Vec::new(),
                     unit: XsecUnit::Pb,
                     value: gen_pb,
@@ -1259,7 +1270,7 @@ fn derivation_from_locked_term(term: &LockedTerm, sample: &LockedSample) -> Deri
                 .reference
                 .clone()
                 .unwrap_or_else(|| "generator".to_string()),
-            matching: MatchingScheme::Unknown,
+            matching: term.matching.unwrap_or(MatchingScheme::Unknown),
             includes: Vec::new(),
             unit: term.unit.unwrap_or(XsecUnit::Pb),
             value: term.value,
@@ -1372,6 +1383,11 @@ fn derivation_from_bracket(bracket: &DeferredBracket1D, signed: bool) -> Result<
         lower: Box::new(lower),
         upper: Box::new(upper),
         pchip_slopes: None,
+        value_space: Some(if signed {
+            ValueSpace::Linear
+        } else {
+            ValueSpace::Log
+        }),
         unit: bracket.unit,
         value,
         symbol: None,
@@ -2263,6 +2279,7 @@ pub fn build_lock(
                         power: 1,
                         locator: None,
                         printed: None,
+                        matching: None,
                     });
                 }
                 _ => unreachable!(),
@@ -2435,6 +2452,7 @@ pub fn build_lock(
                     power: 1,
                     locator,
                     printed,
+                    matching: None,
                 });
             } else {
                 proc_bracket_1d = extract_bracket_1d(
@@ -2479,6 +2497,11 @@ pub fn build_lock(
                     power: 1,
                     locator: None,
                     printed: None,
+                    matching: if gw.matching != MatchingScheme::Unknown {
+                        Some(gw.matching)
+                    } else {
+                        None
+                    },
                 });
             }
             (
@@ -2703,6 +2726,7 @@ pub fn build_lock(
                         power: acc.count,
                         locator: acc.locator,
                         printed: acc.printed,
+                        matching: None,
                     });
                 } else if let Some(b) = acc.bracket {
                     offnode_br_brackets.push(b);
@@ -2719,6 +2743,7 @@ pub fn build_lock(
                 power: 1,
                 locator: None,
                 printed: None,
+                matching: None,
             });
         }
         if has_applied_mult {
@@ -2730,6 +2755,7 @@ pub fn build_lock(
                 power: 1,
                 locator: None,
                 printed: None,
+                matching: None,
             });
         }
         if has_applied_k {
@@ -2741,6 +2767,7 @@ pub fn build_lock(
                 power: 1,
                 locator: None,
                 printed: None,
+                matching: None,
             });
         }
         if has_applied_k_ew {
@@ -2752,6 +2779,7 @@ pub fn build_lock(
                 power: 1,
                 locator: None,
                 printed: None,
+                matching: None,
             });
         }
 
@@ -2782,6 +2810,7 @@ pub fn build_lock(
                         power: 1,
                         locator: override_reason.clone(),
                         printed: None,
+                        matching: None,
                     }]
                 })
                 .unwrap_or_default();

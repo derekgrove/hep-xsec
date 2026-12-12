@@ -92,6 +92,9 @@ pub enum XsecError {
     #[error("reweight blocked for {count} sample(s) requiring reskim: {samples:?}")]
     ReweightBlocked { count: usize, samples: Vec<String> },
 
+    #[error("invalid reweight plan: {0}")]
+    InvalidReweightPlan(String),
+
     #[error("export failed: {0}")]
     ExportError(String),
 

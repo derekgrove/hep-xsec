@@ -832,6 +832,290 @@ pub(crate) fn active_envelope_tag(
     first_active_tag
 }
 
+/// Role of a factor inside [`TheoryUnc::product_factors`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UncFactorRole {
+    Anchor,
+    Br,
+}
+
+/// Labelled factor input for [`TheoryUnc::product_factors`].
+#[non_exhaustive]
+pub struct UncFactor<'a> {
+    pub role: UncFactorRole,
+    pub entry_ref: Option<&'a str>,
+    pub unc: &'a TheoryUnc,
+}
+
+/// Sanitize an arbitrary correlation key or identifier into a Combine / `correctionlib`-safe ASCII token.
+pub fn sanitize_nuisance_token(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_underscore = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_underscore = false;
+        } else if !prev_underscore && !out.is_empty() {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = out.trim_matches('_');
+    if trimmed.is_empty() {
+        "nuis".to_string()
+    } else if !trimmed.as_bytes()[0].is_ascii_alphabetic() {
+        format!("n_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Canonical `(pack, slug)` stripped of `@edition` from `"pack@edition:slug"`, `"pack:slug@edition"`, or `"pack:slug"`.
+pub fn canonical_pack_slug(entry_ref: &str) -> Option<(&str, &str)> {
+    if let Some((pack, _ed, slug)) = crate::lock::parse_process_edition_ref(entry_ref) {
+        return Some((pack, slug));
+    }
+    let (pack, slug) = entry_ref.split_once(':')?;
+    if pack.is_empty() || slug.is_empty() {
+        None
+    } else {
+        Some((pack, slug))
+    }
+}
+
+/// Shared canonical correlation identity across `NormLedger`, Combine/`pyhf`, and `correctionlib`.
+///
+/// - Explicit non-empty `correlation` tag wins verbatim.
+/// - Untagged component on a process-anchored sample (`sample_process = Some(...)`) resolves to
+///   `<pack>:<slug>/<comp_name>` (no edition, no `sqrt_s`, no `params`).
+/// - Untagged component on a generator-only sample (`sample_process = None`) returns `None`.
+pub fn effective_correlation_key(
+    sample_process: Option<&str>,
+    comp_name: &str,
+    explicit_correlation: Option<&str>,
+) -> Option<String> {
+    if let Some(tag) = explicit_correlation
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        return Some(tag.to_string());
+    }
+    let proc_ref = sample_process?;
+    let (pack, slug) = canonical_pack_slug(proc_ref)?;
+    Some(format!("{pack}:{slug}/{comp_name}"))
+}
+
+/// Canonical Combine & `correctionlib` nuisance prefix derived from a correlation key (`xsec_<token>`).
+pub fn nuisance_name_from_correlation_key(key: &str) -> String {
+    format!("xsec_{}", sanitize_nuisance_token(key))
+}
+
+/// One resolved nuisance contribution from [`effective_nuisance_components`], shared identically
+/// across `NormLedger`, Combine/`pyhf`, and `correctionlib`.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectiveNuisance {
+    /// Component name within the sample (e.g. `"thu"`, `"br_w_to_lnu"`, `"total"`, `"residual"`).
+    pub component_name: String,
+    /// Shared canonical correlation key (`Some(...)` for tagged or pack-derived components; `None`
+    /// only for untagged generator-only samples without a pack `process`).
+    pub correlation_key: Option<String>,
+    /// Positive relative downward uncertainty magnitude (`0.05` = `-5%`).
+    pub down_rel: f64,
+    /// Positive relative upward uncertainty magnitude (`0.04` = `+4%`).
+    pub up_rel: f64,
+}
+
+/// Decompose a sample's [`TheoryUnc`] into independent nuisance contributions using the unified
+/// cross-sample correlation model shared by `NormLedger`, Combine/`pyhf`, and `correctionlib`.
+pub fn effective_nuisance_components(
+    sample_process: Option<&str>,
+    unc: &TheoryUnc,
+) -> Result<Vec<EffectiveNuisance>> {
+    let mut out = Vec::new();
+    match unc.total_rule {
+        TotalRule::Quadrature if !unc.components.is_empty() => {
+            for (name, comp) in &unc.components {
+                if comp.down == 0.0 && comp.up == 0.0 {
+                    continue;
+                }
+                out.push(EffectiveNuisance {
+                    component_name: name.clone(),
+                    correlation_key: effective_correlation_key(
+                        sample_process,
+                        name,
+                        comp.correlation.as_deref(),
+                    ),
+                    down_rel: comp.down,
+                    up_rel: comp.up,
+                });
+            }
+            Ok(out)
+        }
+        TotalRule::Given => {
+            let tot = unc.total()?;
+            if unc.components.is_empty() {
+                if tot.down > 0.0 || tot.up > 0.0 {
+                    out.push(EffectiveNuisance {
+                        component_name: "total".to_string(),
+                        correlation_key: effective_correlation_key(sample_process, "total", None),
+                        down_rel: tot.down,
+                        up_rel: tot.up,
+                    });
+                }
+                return Ok(out);
+            }
+            let mut sum_dn2 = 0.0;
+            let mut sum_up2 = 0.0;
+            let mut has_explicit_tag = false;
+            for c in unc.components.values() {
+                sum_dn2 += c.down * c.down;
+                sum_up2 += c.up * c.up;
+                if c.correlation
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|t| !t.is_empty())
+                {
+                    has_explicit_tag = true;
+                }
+            }
+            let q_dn = libm::sqrt(sum_dn2);
+            let q_up = libm::sqrt(sum_up2);
+            if (q_dn - tot.down).abs() <= 1e-9 && (q_up - tot.up).abs() <= 1e-9 {
+                for (name, comp) in &unc.components {
+                    if comp.down == 0.0 && comp.up == 0.0 {
+                        continue;
+                    }
+                    out.push(EffectiveNuisance {
+                        component_name: name.clone(),
+                        correlation_key: effective_correlation_key(
+                            sample_process,
+                            name,
+                            comp.correlation.as_deref(),
+                        ),
+                        down_rel: comp.down,
+                        up_rel: comp.up,
+                    });
+                }
+                return Ok(out);
+            }
+            if has_explicit_tag && tot.down + 1e-12 >= q_dn && tot.up + 1e-12 >= q_up {
+                // Legacy v0.1.0 compatibility (e.g. ttbar * w_to_lnu^2): preserve tagged components
+                // with identical nuisance names as v0.2.0 and add exact quadrature residual.
+                for (name, comp) in &unc.components {
+                    if comp.down == 0.0 && comp.up == 0.0 {
+                        continue;
+                    }
+                    out.push(EffectiveNuisance {
+                        component_name: name.clone(),
+                        correlation_key: effective_correlation_key(
+                            sample_process,
+                            name,
+                            comp.correlation.as_deref(),
+                        ),
+                        down_rel: comp.down,
+                        up_rel: comp.up,
+                    });
+                }
+                let res_dn = libm::sqrt((tot.down * tot.down - sum_dn2).max(0.0));
+                let res_up = libm::sqrt((tot.up * tot.up - sum_up2).max(0.0));
+                if res_dn > 1e-12 || res_up > 1e-12 {
+                    out.push(EffectiveNuisance {
+                        component_name: "residual".to_string(),
+                        correlation_key: effective_correlation_key(
+                            sample_process,
+                            "residual",
+                            None,
+                        ),
+                        down_rel: res_dn,
+                        up_rel: res_up,
+                    });
+                }
+                return Ok(out);
+            }
+            if tot.down > 0.0 || tot.up > 0.0 {
+                out.push(EffectiveNuisance {
+                    component_name: "total".to_string(),
+                    correlation_key: effective_correlation_key(sample_process, "total", None),
+                    down_rel: tot.down,
+                    up_rel: tot.up,
+                });
+            }
+            Ok(out)
+        }
+        TotalRule::Linear | TotalRule::Envelope | TotalRule::Quadrature => {
+            let tot = unc.total()?;
+            if tot.down > 0.0 || tot.up > 0.0 {
+                out.push(EffectiveNuisance {
+                    component_name: "total".to_string(),
+                    correlation_key: effective_correlation_key(sample_process, "total", None),
+                    down_rel: tot.down,
+                    up_rel: tot.up,
+                });
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Combine an optional labelled anchor uncertainty and labelled branching-ratio uncertainties
+/// for a locked sample, attaching implicit pack-derived correlation tags at finalisation.
+pub fn combine_labelled_sample_uncs(
+    anchor_ref: Option<&str>,
+    anchor_unc: Option<&TheoryUnc>,
+    br_factors: &[(&str, &TheoryUnc)],
+) -> Result<Option<TheoryUnc>> {
+    match (anchor_unc, br_factors.is_empty()) {
+        (None, true) => Ok(None),
+        (Some(au), true) => {
+            let mut out = au.clone();
+            if let Some((pack, slug)) = anchor_ref.and_then(canonical_pack_slug) {
+                for (comp_name, comp) in &mut out.components {
+                    let has_tag = comp
+                        .correlation
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|t| !t.is_empty());
+                    if !has_tag {
+                        comp.correlation = Some(format!("{pack}:{slug}/{comp_name}"));
+                    }
+                }
+            }
+            Ok(Some(out))
+        }
+        _ => {
+            let mut factors: Vec<UncFactor<'_>> =
+                Vec::with_capacity(br_factors.len() + usize::from(anchor_unc.is_some()));
+            if let Some(au) = anchor_unc {
+                factors.push(UncFactor {
+                    role: UncFactorRole::Anchor,
+                    entry_ref: anchor_ref,
+                    unc: au,
+                });
+            }
+            for &(br_ref, br_u) in br_factors {
+                factors.push(UncFactor {
+                    role: UncFactorRole::Br,
+                    entry_ref: Some(br_ref),
+                    unc: br_u,
+                });
+            }
+            Ok(Some(TheoryUnc::product_factors(&factors)?))
+        }
+    }
+}
+
+impl TheoryUnc {
+    /// Combine uncertainties of labelled independent multiplicative factors (anchor + branching ratios)
+    /// without merging distinct factors under colliding component keys, attaching implicit pack-derived
+    /// correlation tags when `entry_ref` is provided.
+    pub fn product_factors(factors: &[UncFactor<'_>]) -> Result<TheoryUnc> {
+        let plain: Vec<&TheoryUnc> = factors.iter().map(|f| f.unc).collect();
+        Self::product_independent(&plain)
+    }
+}
+
 /// One term in a correlated process sum (`TheoryUnc::sum_processes`).
 pub struct ProcessSumTerm<'a> {
     pub pack_id: &'a str,

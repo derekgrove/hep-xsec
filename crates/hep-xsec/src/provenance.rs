@@ -93,6 +93,17 @@ impl ProductFactor {
     }
 }
 
+/// Value-space domain in which grid interpolation is performed (`log` for positive cross sections,
+/// `linear` for signed interference tables).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueSpace {
+    #[default]
+    Log,
+    Linear,
+}
+
 /// Complete, auditable mathematical derivation tree for any lookup, branching ratio, or locked sample.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143,6 +154,8 @@ pub enum Derivation {
         upper: Box<Derivation>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pchip_slopes: Option<(f64, f64)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value_space: Option<ValueSpace>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unit: Option<XsecUnit>,
         value: f64,
@@ -419,6 +432,7 @@ impl Derivation {
                 lower,
                 upper,
                 pchip_slopes,
+                value_space,
                 ..
             } => {
                 if !t.is_finite() || *t < -1e-12 || *t > 1.0 + 1e-12 {
@@ -459,8 +473,10 @@ impl Derivation {
                 }
                 let v0 = lower.recompute_value()?;
                 let v1 = upper.recompute_value()?;
-                let computed = if v0 <= 0.0 || v1 <= 0.0 {
-                    // Signed linear-in-sigma interpolation.
+                let is_linear_space = matches!(value_space, Some(ValueSpace::Linear))
+                    || (value_space.is_none() && (v0 <= 0.0 || v1 <= 0.0));
+                let computed = if is_linear_space {
+                    // Linear-in-sigma interpolation (signed tables or non-positive brackets).
                     v0 + t * (v1 - v0)
                 } else {
                     let y0 = libm::log(v0);
@@ -872,6 +888,7 @@ impl Derivation {
                 lower,
                 upper,
                 pchip_slopes,
+                value_space,
                 unit,
                 value,
                 symbol,
@@ -890,7 +907,9 @@ impl Derivation {
                     AxisScale::Linear => "linear",
                 };
                 let lhs = format!("{sym}({axis}={query})");
-                let rhs = if lower.value() <= 0.0 || upper.value() <= 0.0 {
+                let is_linear_space = matches!(value_space, Some(ValueSpace::Linear))
+                    || (value_space.is_none() && (lower.value() <= 0.0 || upper.value() <= 0.0));
+                let rhs = if is_linear_space {
                     format!(
                         "(1 - {t:.6}) * {} + {t:.6} * {} [{m_str}, {sc_str}] = {}",
                         lower.value(),
@@ -1166,6 +1185,7 @@ impl Derivation {
                 lower,
                 upper,
                 pchip_slopes,
+                value_space,
                 unit,
                 value,
                 symbol,
@@ -1177,7 +1197,9 @@ impl Derivation {
                     )
                 });
                 let lhs = format!("{sym}(\\text{{{}}} = {query})", escape_latex(axis));
-                let rhs = if lower.value() <= 0.0 || upper.value() <= 0.0 {
+                let is_linear_space = matches!(value_space, Some(ValueSpace::Linear))
+                    || (value_space.is_none() && (lower.value() <= 0.0 || upper.value() <= 0.0));
+                let rhs = if is_linear_space {
                     format!(
                         "(1 - {t:.6})\\times {} + {t:.6}\\times {} = {}",
                         lower.value(),

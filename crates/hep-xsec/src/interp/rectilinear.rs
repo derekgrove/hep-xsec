@@ -6,7 +6,7 @@ use crate::interp::{
     lerp_unc, wrap_native_to_pb, AxisKey, GridEvalContext,
 };
 use crate::process::{AxisScale, AxisSpec, EvalResult, GridDatum, InterpMethod};
-use crate::provenance::Derivation;
+use crate::provenance::{Derivation, ValueSpace};
 use crate::units::{CrossSection, XsecUnit};
 
 /// Maximum dimensionality for N-D rectilinear multilinear interpolation (RFC Decision 4.8).
@@ -354,6 +354,11 @@ impl RectilinearGrid {
                         lower: Box::new(lower_d),
                         upper: Box::new(upper_d),
                         pchip_slopes: None,
+                        value_space: Some(if self.signed {
+                            ValueSpace::Linear
+                        } else {
+                            ValueSpace::Log
+                        }),
                         unit: ctx.native_unit,
                         value: to_native(mid_pb),
                         symbol: ctx.symbol.map(str::to_string),

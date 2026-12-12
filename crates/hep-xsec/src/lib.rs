@@ -115,9 +115,9 @@ pub use error::{Result, XsecError};
 pub use glob::{CapturePattern, GlobPattern};
 pub use interp::{DiscreteGrid, Grid1D, RectilinearGrid};
 pub use ledger::{
-    build_ledger, CorrelatedYieldShift, EraLumiSpec, LedgerBuildResult, LedgerManifest,
-    LedgerOptions, LedgerSample, LedgerSampleInput, LumiWeight, NormLedger, NormLedgerPayload,
-    YieldShift,
+    build_ledger, build_ledger_checked, CorrelatedYieldShift, EraLumiSpec, LedgerBuildResult,
+    LedgerManifest, LedgerOptions, LedgerSample, LedgerSampleInput, LumiWeight, NormLedger,
+    NormLedgerPayload, YieldShift,
 };
 pub use lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
 pub use lock::{
@@ -133,10 +133,12 @@ pub use process::{
 };
 pub use provenance::{
     Derivation, DerivedOp, EntryOrigin, ExplainReport, ProductFactor, SourceKind, UncDerivation,
+    ValueSpace,
 };
 pub use reweight::{
-    plan_ledger_reweight, plan_reweight, ReskimReason, ReweightEntry, ReweightKind, ReweightPlan,
-    ReweightStatus,
+    plan_ledger_reweight, plan_ledger_reweight_with_options, plan_reweight,
+    plan_reweight_with_options, ReskimReason, ReweightEntry, ReweightKind, ReweightOptions,
+    ReweightPayload, ReweightPlan, ReweightStatus,
 };
 pub use sample::{
     AnalysisDefaults, AnalysisManifest, BrLiteral, BrTerm, FamilySpec, GeneratorWitness, LintLevel,
@@ -144,8 +146,10 @@ pub use sample::{
     SampleSpec,
 };
 pub use unc::{
-    AsymRel, ProcessSumResult, ProcessSumTerm, ProvenanceSumTerm, PyhfNormSys, TheoryUnc,
-    TotalRule, UncComponent, UncKind,
+    canonical_pack_slug, combine_labelled_sample_uncs, effective_correlation_key,
+    effective_nuisance_components, nuisance_name_from_correlation_key, sanitize_nuisance_token,
+    AsymRel, EffectiveNuisance, ProcessSumResult, ProcessSumTerm, ProvenanceSumTerm, PyhfNormSys,
+    TheoryUnc, TotalRule, UncComponent, UncFactor, UncFactorRole, UncKind,
 };
 pub use units::{CrossSection, LumiUnit, Luminosity, SignPolicy, SignedNormPolicy, XsecUnit};
 

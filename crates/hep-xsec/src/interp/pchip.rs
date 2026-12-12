@@ -6,7 +6,7 @@ use crate::interp::{
     lerp_unc, wrap_native_to_pb, AxisKey, GridEvalContext,
 };
 use crate::process::{AxisScale, AxisSpec, EvalResult, GridDatum, InterpMethod};
-use crate::provenance::Derivation;
+use crate::provenance::{Derivation, ValueSpace};
 use crate::units::{CrossSection, XsecUnit};
 
 /// 1D cross-section grid supporting Fritsch–Carlson monotone PCHIP and linear interpolation in `ln(sigma)`.
@@ -222,6 +222,7 @@ impl Grid1D {
                 lower: Box::new(lower_leaf),
                 upper: Box::new(upper_leaf),
                 pchip_slopes: None,
+                value_space: Some(ValueSpace::Linear),
                 unit: ctx.native_unit,
                 value: to_native(xsec.pb()),
                 symbol: ctx.symbol.map(str::to_string),
@@ -260,6 +261,7 @@ impl Grid1D {
                 lower: Box::new(lower_leaf),
                 upper: Box::new(upper_leaf),
                 pchip_slopes: Some((slopes[lo], slopes[hi])),
+                value_space: Some(ValueSpace::Log),
                 unit: ctx.native_unit,
                 value: to_native(xsec.pb()),
                 symbol: ctx.symbol.map(str::to_string),
@@ -286,6 +288,7 @@ impl Grid1D {
                 lower: Box::new(lower_leaf),
                 upper: Box::new(upper_leaf),
                 pchip_slopes: None,
+                value_space: Some(ValueSpace::Log),
                 unit: ctx.native_unit,
                 value: to_native(xsec.pb()),
                 symbol: ctx.symbol.map(str::to_string),

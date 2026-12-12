@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::sample::LintLevel;
 
-/// Stable lint rule identifiers (`XS001`..`XS021`) matching RFC §5 and v0.2 ledger checks.
+/// Stable lint rule identifiers (`XS001`..`XS024`) matching RFC §5 and v0.2 ledger checks.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LintRule {
@@ -49,6 +49,12 @@ pub enum LintRule {
     NegativeWeightSumTrap,
     #[serde(rename = "XS021")]
     NonUniformWeightSumEqualsRaw,
+    #[serde(rename = "XS022")]
+    EraFallbackToGlobalLumi,
+    #[serde(rename = "XS023")]
+    UnusedEra,
+    #[serde(rename = "XS024")]
+    RawSumWeightsFnegOmitted,
 }
 
 impl LintRule {
@@ -74,6 +80,9 @@ impl LintRule {
         Self::ProvenanceLocatorMissing,
         Self::NegativeWeightSumTrap,
         Self::NonUniformWeightSumEqualsRaw,
+        Self::EraFallbackToGlobalLumi,
+        Self::UnusedEra,
+        Self::RawSumWeightsFnegOmitted,
     ];
 
     pub fn from_token(token: &str) -> Option<Self> {
@@ -103,6 +112,9 @@ impl LintRule {
             Self::ProvenanceLocatorMissing => "XS019",
             Self::NegativeWeightSumTrap => "XS020",
             Self::NonUniformWeightSumEqualsRaw => "XS021",
+            Self::EraFallbackToGlobalLumi => "XS022",
+            Self::UnusedEra => "XS023",
+            Self::RawSumWeightsFnegOmitted => "XS024",
         }
     }
 
@@ -129,6 +141,9 @@ impl LintRule {
             Self::ProvenanceLocatorMissing => "PROVENANCE_LOCATOR_MISSING",
             Self::NegativeWeightSumTrap => "NEGATIVE_WEIGHT_SUM_TRAP",
             Self::NonUniformWeightSumEqualsRaw => "NON_UNIFORM_WEIGHT_SUM_EQUALS_RAW",
+            Self::EraFallbackToGlobalLumi => "ERA_FALLBACK_TO_GLOBAL_LUMI",
+            Self::UnusedEra => "UNUSED_ERA",
+            Self::RawSumWeightsFnegOmitted => "RAW_SUM_WEIGHTS_FNEG_OMITTED",
         }
     }
 
@@ -141,7 +156,8 @@ impl LintRule {
             | Self::EnergyMismatch
             | Self::OverrideBaseDrift
             | Self::UnusedOverride
-            | Self::NegativeWeightSumTrap => LintLevel::Deny,
+            | Self::NegativeWeightSumTrap
+            | Self::EraFallbackToGlobalLumi => LintLevel::Deny,
             Self::ImpliedKImplausible
             | Self::RawLheNormalization
             | Self::ProvenanceIncomplete
@@ -151,10 +167,12 @@ impl LintRule {
             | Self::DatasetOverlapDoubleCount
             | Self::UnusedSuppression
             | Self::ProvenanceLocatorMissing
-            | Self::NonUniformWeightSumEqualsRaw => LintLevel::Warn,
-            Self::MissingChargeConjugate | Self::MixedInputScheme | Self::StalePackEdition => {
-                LintLevel::Info
-            }
+            | Self::NonUniformWeightSumEqualsRaw
+            | Self::UnusedEra => LintLevel::Warn,
+            Self::MissingChargeConjugate
+            | Self::MixedInputScheme
+            | Self::StalePackEdition
+            | Self::RawSumWeightsFnegOmitted => LintLevel::Info,
         }
     }
 

@@ -20,6 +20,31 @@ pub fn export_csv_resolved(lock: &LockFile, registry: &PackRegistry) -> Result<S
     Ok(format_csv(&payload))
 }
 
+/// Export a verified [`crate::ledger::NormLedger`] as comment-free RFC-4180 CSV
+/// (`sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield`).
+pub fn export_ledger_csv(ledger: &crate::ledger::NormLedger) -> Result<String> {
+    ledger.verify_hash()?;
+    let mut out = String::from(
+        "sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield\n",
+    );
+    for s in ledger.payload.samples.values() {
+        let era = s.era.as_deref().or(s.campaign.as_deref()).unwrap_or("");
+        let _ = writeln!(
+            &mut out,
+            "{},{},{},{},{},{},{},{}",
+            escape_csv_field(&s.name),
+            escape_csv_field(era),
+            format_csv_f64(s.xsec_pb),
+            format_csv_f64(s.lumi_inv_pb),
+            format_csv_f64(s.sum_gen_weights),
+            s.n_events_raw,
+            format_csv_f64(s.lumi_weight.weight()),
+            format_csv_f64(s.expected_yield),
+        );
+    }
+    Ok(out)
+}
+
 /// Format an `f64` for CSV so it ALWAYS contains `.` or `e`/`E` (e.g. `1.0`, `125.0`, NEVER `1`
 /// or `125`), preventing ROOT `RDataFrame::FromCSV` from inferring `Long64_t` and truncating rows.
 fn format_csv_f64(v: f64) -> String {
