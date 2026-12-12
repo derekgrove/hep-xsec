@@ -1,0 +1,56 @@
+[
+  {
+    "process_name": "SynthTTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8",
+    "DAS": "/SynthTTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22NanoAODv12-130X_mcRun3_2022_realistic_v5-v2/NANOAODSIM",
+    "MCM": "TOP-Run3Summer22wmLHEGS-00018",
+    "created": "2024-03-11T10:15:00Z",
+    "energy": "13.6",
+    "cross_section": "96.82",
+    "total_uncertainty": "-1",
+    "kFactor": "1.0",
+    "accuracy": "NLO"
+  },
+  {
+    "process_name": "SynthTTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8",
+    "DAS": "/SynthTTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EENanoAODv12-130X_mcRun3_2022_realistic_postEE_v6-v2/NANOAODSIM",
+    "MCM": "TOP-Run3Summer22EEwmLHEGS-00042",
+    "created": "2024-03-12T14:20:00Z",
+    "energy": "13.6",
+    "cross_section": "97.50",
+    "total_uncertainty": "0.0",
+    "kFactor": "1.0",
+    "accuracy": "NLO"
+  },
+  {
+    "process_name": "SynthWJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8",
+    "dataset_name": "/SynthWJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8/RunIISummer20UL16MiniAODv2-106X_mcRun2_asymptotic_v17-v1/MINIAODSIM",
+    "prepid": "SMP-RunIISummer20UL16wmLHEGS-00004",
+    "created": "2022-05-01T08:00:00Z",
+    "energy": "13",
+    "cross_section": "61526.7",
+    "total_uncertainty": "2%",
+    "kFactor": "1.21",
+    "accuracy": "NNLO"
+  },
+  {
+    "process_name": "SynthWJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8",
+    "dataset_name": "/SynthWJetsToLNu_TuneCP5_13TeV-madgraphMLM-pythia8/RunIISummer20UL16MiniAODAPVv2-106X_mcRun2_asymptotic_preVFP_v11-v1/MINIAODSIM",
+    "prepid": "SMP-RunIISummer20UL16wmLHEGSAPV-00005",
+    "created": "2022-05-02T09:00:00Z",
+    "energy": "13",
+    "cross_section": "61500.0",
+    "total_uncertainty": "-1.0",
+    "kFactor": "1.21",
+    "accuracy": "NNLO"
+  },
+  {
+    "process_name": "SynthDYJetsToLL_M-50_TuneCP5_13TeV-amcatnloFXFX-pythia8",
+    "prepid": "SMP-RunIISummer20UL18wmLHEGS-00012",
+    "created": "2022-06-15T12:30:00Z",
+    "energy": "13",
+    "cross_section": "6529.0",
+    "total_uncertainty": "1.5%",
+    "kFactor": "1.0",
+    "accuracy": "NNLO"
+  }
+]

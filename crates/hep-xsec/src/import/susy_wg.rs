@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::import::{
     format_order_inline_toml, format_toml_f64, parse_order_label, sanitize_slug, toml_quote,
+    validate_import_meta, write_imported_origin_toml, ImportMeta,
 };
 use crate::process::{validate_slug, AxisScale, MassMeV, Order, SqrtSGeV};
 use crate::unc::UncKind;
@@ -14,6 +16,7 @@ use crate::units::XsecUnit;
 const INLINE_POINT_LIMIT: usize = 16;
 
 /// Supported offline SUSY cross-section working group JSON formats.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SusyWgFormat {
@@ -23,16 +26,21 @@ pub enum SusyWgFormat {
 }
 
 /// Generated `xsec-pack/0` TOML plus any companion relative comment-free CSV tables.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct SusyPackOutput {
     pub pack_toml: String,
     pub tables: BTreeMap<String, String>,
     pub process_count: usize,
+    /// Number of invalid individual grid points (`NaN`, `null`, `<= 0`) skipped during import.
+    pub skipped_points: usize,
+    /// Human-readable warnings describing skipped grid points or import caveats.
+    pub warnings: Vec<String>,
 }
 
 /// Import an offline LHC SUSY-WG JSON file (`fuenfundachtzig/xsec` or `APN-Pucky/HEPi` format)
 /// into a valid `xsec-pack/0` TOML document and companion relative CSV tables (for grids with
-/// `> 16` points), with zero filesystem or network I/O.
+/// `> 16` points), using default in-memory provenance and `license = "LicenseRef-Unspecified"`.
 pub fn import_susy_wg_json(
     input: &str,
     pack_id: &str,
@@ -40,29 +48,44 @@ pub fn import_susy_wg_json(
     sqrt_s_tev: f64,
     format: SusyWgFormat,
 ) -> Result<SusyPackOutput> {
+    let meta = ImportMeta::from_content("<in-memory>", input);
+    import_susy_wg_json_with_meta(input, pack_id, edition, sqrt_s_tev, format, &meta)
+}
+
+/// Import an offline LHC SUSY-WG JSON file with explicit provenance and license metadata.
+pub fn import_susy_wg_json_with_meta(
+    input: &str,
+    pack_id: &str,
+    edition: &str,
+    sqrt_s_tev: f64,
+    format: SusyWgFormat,
+    meta: &ImportMeta,
+) -> Result<SusyPackOutput> {
     validate_slug(pack_id)?;
     SqrtSGeV::from_tev(sqrt_s_tev)?;
+    validate_import_meta(meta, "susy-wg")?;
     if edition.trim().is_empty() {
         return Err(XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: "edition cannot be empty".to_string(),
         });
     }
 
-    let root: serde_json::Value = serde_json::from_str(input)?;
+    let sanitized = sanitize_bare_nonfinite_json(input);
+    let root: serde_json::Value = serde_json::from_str(&sanitized)?;
     let root_objs: Vec<&serde_json::Map<String, serde_json::Value>> = match &root {
         serde_json::Value::Object(map) => vec![map],
         serde_json::Value::Array(arr) => {
             if arr.is_empty() {
                 return Err(XsecError::InvalidImport {
-                    format: "susy_wg",
+                    format: "susy-wg",
                     reason: "input JSON array is empty".to_string(),
                 });
             }
             let mut out = Vec::with_capacity(arr.len());
             for item in arr {
                 let obj = item.as_object().ok_or_else(|| XsecError::InvalidImport {
-                    format: "susy_wg",
+                    format: "susy-wg",
                     reason: "expected JSON objects in top-level array".to_string(),
                 })?;
                 out.push(obj);
@@ -71,13 +94,15 @@ pub fn import_susy_wg_json(
         }
         _ => {
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
+                format: "susy-wg",
                 reason: "expected top-level JSON object or array of objects".to_string(),
             });
         }
     };
 
     let mut processes: Vec<ParsedSusyProcess> = Vec::new();
+    let mut skipped_points = 0usize;
+    let mut warnings: Vec<String> = Vec::new();
     for (idx, obj) in root_objs.iter().enumerate() {
         check_embedded_energy(obj, sqrt_s_tev)?;
         let detected = match format {
@@ -86,10 +111,15 @@ pub fn import_susy_wg_json(
         };
         match detected {
             SusyWgFormat::Fuenfundachtzig => {
-                processes.push(parse_fuenfundachtzig(obj, idx)?);
+                processes.push(parse_fuenfundachtzig(
+                    obj,
+                    idx,
+                    &mut skipped_points,
+                    &mut warnings,
+                )?);
             }
             SusyWgFormat::Hepi => {
-                processes.extend(parse_hepi(obj, idx)?);
+                processes.extend(parse_hepi(obj, idx, &mut skipped_points, &mut warnings)?);
             }
             SusyWgFormat::Auto => unreachable!(),
         }
@@ -97,12 +127,86 @@ pub fn import_susy_wg_json(
 
     if processes.is_empty() {
         return Err(XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: "no SUSY cross-section processes extracted from JSON".to_string(),
         });
     }
 
-    emit_susy_pack(pack_id, edition, sqrt_s_tev, &processes)
+    emit_susy_pack(
+        pack_id,
+        edition,
+        sqrt_s_tev,
+        &processes,
+        meta,
+        skipped_points,
+        warnings,
+    )
+}
+
+/// Convert bare Python-JSON non-finite literals (`NaN`, `Infinity`, `-Infinity`, etc.) outside
+/// quoted string literals into quoted strings so `serde_json` parses real upstream
+/// `fuenfundachtzig/xsec` files cleanly and individual invalid points can be skipped with warnings.
+fn sanitize_bare_nonfinite_json(input: &str) -> Cow<'_, str> {
+    if !input.contains("NaN") && !input.contains("Infinity") {
+        return Cow::Borrowed(input);
+    }
+    const TOKENS: &[&str] = &["-Infinity", "+Infinity", "Infinity", "-NaN", "+NaN", "NaN"];
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len() + 32);
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut chunk_start = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        let prev_is_ident = i > 0 && is_json_ident_byte(bytes[i - 1]);
+        if !prev_is_ident {
+            let mut matched_tok: Option<&str> = None;
+            for &tok in TOKENS {
+                let end = i + tok.len();
+                if end <= bytes.len() && &bytes[i..end] == tok.as_bytes() {
+                    let next_is_ident = end < bytes.len() && is_json_ident_byte(bytes[end]);
+                    if !next_is_ident {
+                        matched_tok = Some(tok);
+                        break;
+                    }
+                }
+            }
+            if let Some(tok) = matched_tok {
+                out.push_str(&input[chunk_start..i]);
+                out.push('"');
+                out.push_str(tok);
+                out.push('"');
+                i += tok.len();
+                chunk_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&input[chunk_start..]);
+    Cow::Owned(out)
+}
+
+fn is_json_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.')
 }
 
 #[derive(Debug, Clone)]
@@ -149,12 +253,12 @@ fn detect_format(obj: &serde_json::Map<String, serde_json::Value>) -> Result<Sus
         .get("data")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: "missing 'data' object in SUSY-WG JSON".to_string(),
         })?;
     if data.is_empty() {
         return Err(XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: "'data' object is empty".to_string(),
         });
     }
@@ -514,42 +618,81 @@ fn parse_mass_key_list(raw_key: &str) -> Result<Vec<MassMeV>> {
     }
 }
 
-fn parse_json_f64(val: &serde_json::Value, field: &str) -> Result<f64> {
-    let v = match val {
-        serde_json::Value::Number(n) => n.as_f64().ok_or_else(|| XsecError::InvalidImport {
-            format: "susy_wg",
-            reason: format!("non-representable number in '{field}'"),
-        })?,
-        serde_json::Value::String(s) => {
-            s.trim()
-                .parse::<f64>()
-                .map_err(|_| XsecError::InvalidImport {
-                    format: "susy_wg",
-                    reason: format!("cannot parse '{s}' as float in '{field}'"),
-                })?
-        }
-        other => {
-            return Err(XsecError::InvalidImport {
-                format: "susy_wg",
-                reason: format!("expected numeric value for '{field}', got {other}"),
-            });
-        }
-    };
-    if !v.is_finite() {
-        return Err(XsecError::InvalidImport {
-            format: "susy_wg",
-            reason: format!("non-finite float in '{field}'"),
-        });
-    }
-    Ok(v)
+enum ParsedFloat {
+    Finite(f64),
+    InvalidPoint(String),
 }
 
-fn parse_unit_str(s: Option<&str>) -> XsecUnit {
-    match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("fb") => XsecUnit::Fb,
-        Some("nb") => XsecUnit::Nb,
-        Some("mb") => XsecUnit::Mb,
-        _ => XsecUnit::Pb,
+fn parse_point_f64(val: &serde_json::Value, field: &str) -> Result<ParsedFloat> {
+    match val {
+        serde_json::Value::Null => Ok(ParsedFloat::InvalidPoint(format!("{field}=null"))),
+        serde_json::Value::Number(n) => match n.as_f64() {
+            Some(v) if v.is_finite() => Ok(ParsedFloat::Finite(v)),
+            _ => Ok(ParsedFloat::InvalidPoint(format!("{field}={n}"))),
+        },
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            let lc = trimmed.to_ascii_lowercase();
+            if matches!(
+                lc.as_str(),
+                "" | "nan"
+                    | "+nan"
+                    | "-nan"
+                    | "inf"
+                    | "+inf"
+                    | "-inf"
+                    | "infinity"
+                    | "+infinity"
+                    | "-infinity"
+                    | "null"
+                    | "none"
+                    | "n/a"
+                    | "na"
+                    | "-"
+            ) {
+                return Ok(ParsedFloat::InvalidPoint(format!("{field}='{trimmed}'")));
+            }
+            let v = trimmed
+                .parse::<f64>()
+                .map_err(|_| XsecError::InvalidImport {
+                    format: "susy-wg",
+                    reason: format!("cannot parse '{s}' as float in '{field}'"),
+                })?;
+            if !v.is_finite() {
+                Ok(ParsedFloat::InvalidPoint(format!("{field}='{trimmed}'")))
+            } else {
+                Ok(ParsedFloat::Finite(v))
+            }
+        }
+        other => Err(XsecError::InvalidImport {
+            format: "susy-wg",
+            reason: format!("expected numeric value for '{field}', got {other}"),
+        }),
+    }
+}
+
+fn parse_top_level_unit(obj: &serde_json::Map<String, serde_json::Value>) -> Result<XsecUnit> {
+    let Some(val) = obj.get("unit").or_else(|| obj.get("xsec_unit")) else {
+        return Ok(XsecUnit::Pb);
+    };
+    match val {
+        serde_json::Value::Null => Ok(XsecUnit::Pb),
+        serde_json::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "pb" => Ok(XsecUnit::Pb),
+            "fb" => Ok(XsecUnit::Fb),
+            "nb" => Ok(XsecUnit::Nb),
+            "mb" => Ok(XsecUnit::Mb),
+            other => Err(XsecError::InvalidImport {
+                format: "susy-wg",
+                reason: format!(
+                    "unrecognized cross-section unit '{other}' (expected pb, fb, nb, or mb)"
+                ),
+            }),
+        },
+        other => Err(XsecError::InvalidImport {
+            format: "susy-wg",
+            reason: format!("expected cross-section unit string (pb, fb, nb, or mb), got {other}"),
+        }),
     }
 }
 
@@ -604,86 +747,108 @@ struct ExtractedDatum {
     unc_values: Vec<f64>,
 }
 
+enum DatumOutcome {
+    Valid(ExtractedDatum),
+    Skipped(String),
+}
+
+enum PairOutcome {
+    Present(f64, f64),
+    InvalidPoint(String),
+    Absent,
+}
+
 fn extract_datum_from_value(
     val: &serde_json::Value,
     default_unit: XsecUnit,
     default_unc_kind: Option<UncKind>,
-) -> Result<ExtractedDatum> {
+) -> Result<DatumOutcome> {
     let default_field_unit = FieldUncUnit::from_hint(default_unc_kind);
     match val {
+        serde_json::Value::Null => Ok(DatumOutcome::Skipped("null grid point".to_string())),
         serde_json::Value::Number(_) | serde_json::Value::String(_) => {
-            let xsec = parse_json_f64(val, "xsec")?;
+            let xsec = match parse_point_f64(val, "xsec")? {
+                ParsedFloat::Finite(v) => v,
+                ParsedFloat::InvalidPoint(reason) => return Ok(DatumOutcome::Skipped(reason)),
+            };
             if xsec <= 0.0 {
-                return Err(XsecError::InvalidImport {
-                    format: "susy_wg",
-                    reason: format!("SUSY cross section must be > 0 (got {xsec})"),
-                });
+                return Ok(DatumOutcome::Skipped(format!(
+                    "non-positive cross section xsec={xsec}"
+                )));
             }
-            Ok(ExtractedDatum {
+            Ok(DatumOutcome::Valid(ExtractedDatum {
                 xsec,
                 unit: default_unit,
                 schema: UncSchema::None,
                 kind: UncKind::Rel,
                 unc_values: Vec::new(),
-            })
+            }))
         }
         serde_json::Value::Array(arr) => {
             if arr.is_empty() || arr.len() > 3 {
                 return Err(XsecError::InvalidImport {
-                    format: "susy_wg",
+                    format: "susy-wg",
                     reason: format!(
                         "expected [xsec], [xsec, unc], or [xsec, down, up], got len {}",
                         arr.len()
                     ),
                 });
             }
-            let xsec = parse_json_f64(&arr[0], "xsec")?;
+            let xsec = match parse_point_f64(&arr[0], "xsec")? {
+                ParsedFloat::Finite(v) => v,
+                ParsedFloat::InvalidPoint(reason) => return Ok(DatumOutcome::Skipped(reason)),
+            };
             if xsec <= 0.0 {
-                return Err(XsecError::InvalidImport {
-                    format: "susy_wg",
-                    reason: format!("SUSY cross section must be > 0 (got {xsec})"),
-                });
+                return Ok(DatumOutcome::Skipped(format!(
+                    "non-positive cross section xsec={xsec}"
+                )));
             }
             match arr.len() {
-                1 => Ok(ExtractedDatum {
+                1 => Ok(DatumOutcome::Valid(ExtractedDatum {
                     xsec,
                     unit: default_unit,
                     schema: UncSchema::None,
                     kind: UncKind::Rel,
                     unc_values: Vec::new(),
-                }),
+                })),
                 2 => {
-                    let u = default_field_unit.to_rel(
-                        parse_json_f64(&arr[1], "unc")?.abs(),
-                        xsec,
-                        default_unit,
-                    );
-                    Ok(ExtractedDatum {
+                    let raw_u = match parse_point_f64(&arr[1], "unc")? {
+                        ParsedFloat::Finite(v) => v.abs(),
+                        ParsedFloat::InvalidPoint(reason) => {
+                            return Ok(DatumOutcome::Skipped(reason))
+                        }
+                    };
+                    let u = default_field_unit.to_rel(raw_u, xsec, default_unit);
+                    Ok(DatumOutcome::Valid(ExtractedDatum {
                         xsec,
                         unit: default_unit,
                         schema: UncSchema::Total,
                         kind: UncKind::Rel,
                         unc_values: vec![u, u],
-                    })
+                    }))
                 }
                 3 => {
-                    let dn = default_field_unit.to_rel(
-                        parse_json_f64(&arr[1], "unc_down")?.abs(),
-                        xsec,
-                        default_unit,
-                    );
-                    let up = default_field_unit.to_rel(
-                        parse_json_f64(&arr[2], "unc_up")?.abs(),
-                        xsec,
-                        default_unit,
-                    );
-                    Ok(ExtractedDatum {
+                    let raw_dn = match parse_point_f64(&arr[1], "unc_down")? {
+                        ParsedFloat::Finite(v) => v.abs(),
+                        ParsedFloat::InvalidPoint(reason) => {
+                            return Ok(DatumOutcome::Skipped(reason))
+                        }
+                    };
+                    let raw_up = match parse_point_f64(&arr[2], "unc_up")? {
+                        ParsedFloat::Finite(v) => v.abs(),
+                        ParsedFloat::InvalidPoint(reason) => {
+                            return Ok(DatumOutcome::Skipped(reason))
+                        }
+                    };
+                    let dn = default_field_unit.to_rel(raw_dn, xsec, default_unit);
+                    let up = default_field_unit.to_rel(raw_up, xsec, default_unit);
+                    Ok(DatumOutcome::Valid(ExtractedDatum {
                         xsec,
                         unit: default_unit,
                         schema: UncSchema::Total,
                         kind: UncKind::Rel,
                         unc_values: vec![dn, up],
-                    })
+                    }))
                 }
                 _ => unreachable!(),
             }
@@ -692,7 +857,7 @@ fn extract_datum_from_value(
             extract_datum_from_object(map, default_unit, default_unc_kind)
         }
         other => Err(XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: format!("unexpected datum JSON type: {other}"),
         }),
     }
@@ -702,36 +867,40 @@ fn extract_datum_from_object(
     map: &serde_json::Map<String, serde_json::Value>,
     default_unit: XsecUnit,
     default_unc_kind: Option<UncKind>,
-) -> Result<ExtractedDatum> {
-    let (xsec, unit) = if let Some(v) = map.get("xsec_pb") {
-        (parse_json_f64(v, "xsec_pb")?, XsecUnit::Pb)
+) -> Result<DatumOutcome> {
+    let (xsec_val, xsec_field, unit) = if let Some(v) = map.get("xsec_pb") {
+        (v, "xsec_pb", XsecUnit::Pb)
     } else if let Some(v) = map.get("xsec_fb") {
-        (parse_json_f64(v, "xsec_fb")?, XsecUnit::Fb)
+        (v, "xsec_fb", XsecUnit::Fb)
     } else if let Some(v) = map
         .get("xsec")
         .or_else(|| map.get("value"))
         .or_else(|| map.get("central"))
         .or_else(|| map.get("mean"))
     {
-        (parse_json_f64(v, "xsec")?, default_unit)
+        (v, "xsec", default_unit)
     } else {
         return Err(XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: "datum object missing xsec_pb / xsec_fb / xsec / value".to_string(),
         });
     };
 
+    let xsec = match parse_point_f64(xsec_val, xsec_field)? {
+        ParsedFloat::Finite(v) => v,
+        ParsedFloat::InvalidPoint(reason) => return Ok(DatumOutcome::Skipped(reason)),
+    };
+
     if xsec <= 0.0 {
-        return Err(XsecError::InvalidImport {
-            format: "susy_wg",
-            reason: format!("SUSY cross section must be > 0 (got {xsec})"),
-        });
+        return Ok(DatumOutcome::Skipped(format!(
+            "non-positive cross section {xsec_field}={xsec}"
+        )));
     }
 
     let default_field_unit = FieldUncUnit::from_hint(default_unc_kind);
 
     // Schema 3: Split scale + PDF (or scale + pdf_alphas), normalizing every component explicitly to UncKind::Rel!
-    let scale_pair = extract_rel_pair(
+    let scale_pair = match extract_rel_pair(
         map,
         xsec,
         unit,
@@ -790,10 +959,14 @@ fn extract_datum_from_object(
             ("unc_scale", default_field_unit),
             ("scale", default_field_unit),
         ],
-    )?;
+    )? {
+        PairOutcome::Present(dn, up) => Some((dn, up)),
+        PairOutcome::InvalidPoint(reason) => return Ok(DatumOutcome::Skipped(reason)),
+        PairOutcome::Absent => None,
+    };
 
     if let Some((sd, su)) = scale_pair {
-        if let Some((pd, pu)) = extract_rel_pair(
+        match extract_rel_pair(
             map,
             xsec,
             unit,
@@ -848,15 +1021,19 @@ fn extract_datum_from_object(
                 ("unc_pdfas", default_field_unit),
             ],
         )? {
-            return Ok(ExtractedDatum {
-                xsec,
-                unit,
-                schema: UncSchema::SplitScalePdfAlphas,
-                kind: UncKind::Rel,
-                unc_values: vec![sd, su, pd, pu],
-            });
+            PairOutcome::Present(pd, pu) => {
+                return Ok(DatumOutcome::Valid(ExtractedDatum {
+                    xsec,
+                    unit,
+                    schema: UncSchema::SplitScalePdfAlphas,
+                    kind: UncKind::Rel,
+                    unc_values: vec![sd, su, pd, pu],
+                }));
+            }
+            PairOutcome::InvalidPoint(reason) => return Ok(DatumOutcome::Skipped(reason)),
+            PairOutcome::Absent => {}
         }
-        if let Some((pd, pu)) = extract_rel_pair(
+        match extract_rel_pair(
             map,
             xsec,
             unit,
@@ -916,18 +1093,22 @@ fn extract_datum_from_object(
                 ("pdf", default_field_unit),
             ],
         )? {
-            return Ok(ExtractedDatum {
-                xsec,
-                unit,
-                schema: UncSchema::SplitScalePdf,
-                kind: UncKind::Rel,
-                unc_values: vec![sd, su, pd, pu],
-            });
+            PairOutcome::Present(pd, pu) => {
+                return Ok(DatumOutcome::Valid(ExtractedDatum {
+                    xsec,
+                    unit,
+                    schema: UncSchema::SplitScalePdf,
+                    kind: UncKind::Rel,
+                    unc_values: vec![sd, su, pd, pu],
+                }));
+            }
+            PairOutcome::InvalidPoint(reason) => return Ok(DatumOutcome::Skipped(reason)),
+            PairOutcome::Absent => {}
         }
     }
 
     // Schema 2 & 1: Asymmetric or symmetric total uncertainty.
-    if let Some((td, tu)) = extract_rel_pair(
+    match extract_rel_pair(
         map,
         xsec,
         unit,
@@ -979,33 +1160,37 @@ fn extract_datum_from_object(
             ("std", default_field_unit),
         ],
     )? {
-        return Ok(ExtractedDatum {
-            xsec,
-            unit,
-            schema: UncSchema::Total,
-            kind: UncKind::Rel,
-            unc_values: vec![td, tu],
-        });
+        PairOutcome::Present(td, tu) => {
+            return Ok(DatumOutcome::Valid(ExtractedDatum {
+                xsec,
+                unit,
+                schema: UncSchema::Total,
+                kind: UncKind::Rel,
+                unc_values: vec![td, tu],
+            }));
+        }
+        PairOutcome::InvalidPoint(reason) => return Ok(DatumOutcome::Skipped(reason)),
+        PairOutcome::Absent => {}
     }
 
     // Scale-only leaf (scale uncertainty without PDF or total uncertainty).
     if let Some((sd, su)) = scale_pair {
-        return Ok(ExtractedDatum {
+        return Ok(DatumOutcome::Valid(ExtractedDatum {
             xsec,
             unit,
             schema: UncSchema::ScaleOnly,
             kind: UncKind::Rel,
             unc_values: vec![sd, su],
-        });
+        }));
     }
 
-    Ok(ExtractedDatum {
+    Ok(DatumOutcome::Valid(ExtractedDatum {
         xsec,
         unit,
         schema: UncSchema::None,
         kind: UncKind::Rel,
         unc_values: Vec::new(),
-    })
+    }))
 }
 
 fn extract_rel_pair(
@@ -1014,26 +1199,48 @@ fn extract_rel_pair(
     xsec_unit: XsecUnit,
     asym_keys: &[(&str, &str, FieldUncUnit)],
     sym_keys: &[(&str, FieldUncUnit)],
-) -> Result<Option<(f64, f64)>> {
+) -> Result<PairOutcome> {
     for &(dn_k, up_k, field_unit) in asym_keys {
         if let (Some(dn_v), Some(up_v)) = (map.get(dn_k), map.get(up_k)) {
-            let dn = field_unit.to_rel(parse_json_f64(dn_v, dn_k)?.abs(), xsec, xsec_unit);
-            let up = field_unit.to_rel(parse_json_f64(up_v, up_k)?.abs(), xsec, xsec_unit);
-            return Ok(Some((dn, up)));
+            let raw_dn = match parse_point_f64(dn_v, dn_k)? {
+                ParsedFloat::Finite(v) => v.abs(),
+                ParsedFloat::InvalidPoint(reason) => return Ok(PairOutcome::InvalidPoint(reason)),
+            };
+            let raw_up = match parse_point_f64(up_v, up_k)? {
+                ParsedFloat::Finite(v) => v.abs(),
+                ParsedFloat::InvalidPoint(reason) => return Ok(PairOutcome::InvalidPoint(reason)),
+            };
+            let dn = field_unit.to_rel(raw_dn, xsec, xsec_unit);
+            let up = field_unit.to_rel(raw_up, xsec, xsec_unit);
+            return Ok(PairOutcome::Present(dn, up));
         }
     }
     for &(sym_k, field_unit) in sym_keys {
         if let Some(v) = map.get(sym_k) {
-            let u = field_unit.to_rel(parse_json_f64(v, sym_k)?.abs(), xsec, xsec_unit);
-            return Ok(Some((u, u)));
+            let raw_u = match parse_point_f64(v, sym_k)? {
+                ParsedFloat::Finite(val) => val.abs(),
+                ParsedFloat::InvalidPoint(reason) => return Ok(PairOutcome::InvalidPoint(reason)),
+            };
+            let u = field_unit.to_rel(raw_u, xsec, xsec_unit);
+            return Ok(PairOutcome::Present(u, u));
         }
     }
-    Ok(None)
+    Ok(PairOutcome::Absent)
+}
+
+fn format_coords_label(coords: &[MassMeV]) -> String {
+    coords
+        .iter()
+        .map(|m| format!("{} GeV", m.gev()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn parse_fuenfundachtzig(
     obj: &serde_json::Map<String, serde_json::Value>,
     idx: usize,
+    skipped_points: &mut usize,
+    warnings: &mut Vec<String>,
 ) -> Result<ParsedSusyProcess> {
     let (slug, raw_ids) = extract_process_ids(obj, idx);
     let order_label = obj
@@ -1041,24 +1248,37 @@ fn parse_fuenfundachtzig(
         .and_then(serde_json::Value::as_str)
         .unwrap_or("NLO+NLL");
     let order = parse_order_label(order_label);
-    let default_unit = parse_unit_str(obj.get("unit").and_then(serde_json::Value::as_str));
+    let default_unit = parse_top_level_unit(obj)?;
     let default_unc_kind = parse_unc_kind_hint(obj);
 
     let data = obj
         .get("data")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: "missing 'data' object in fuenfundachtzig/xsec JSON".to_string(),
         })?;
 
     let mut raw_points: Vec<(Vec<MassMeV>, ExtractedDatum)> = Vec::new();
-    collect_nested_points(data, &[], default_unit, default_unc_kind, &mut raw_points)?;
+    let before_skipped = *skipped_points;
+    collect_nested_points(
+        data,
+        &[],
+        &slug,
+        default_unit,
+        default_unc_kind,
+        &mut raw_points,
+        skipped_points,
+        warnings,
+    )?;
 
     if raw_points.is_empty() {
+        let skipped_here = *skipped_points - before_skipped;
         return Err(XsecError::InvalidImport {
-            format: "susy_wg",
-            reason: "no grid points found in 'data'".to_string(),
+            format: "susy-wg",
+            reason: format!(
+                "no valid positive grid points remained in 'data' for '{slug}' (skipped {skipped_here} invalid point(s))"
+            ),
         });
     }
 
@@ -1073,24 +1293,43 @@ fn parse_fuenfundachtzig(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_nested_points(
     map: &serde_json::Map<String, serde_json::Value>,
     prefix: &[MassMeV],
+    proc_slug: &str,
     default_unit: XsecUnit,
     default_unc_kind: Option<UncKind>,
     out: &mut Vec<(Vec<MassMeV>, ExtractedDatum)>,
+    skipped_points: &mut usize,
+    warnings: &mut Vec<String>,
 ) -> Result<()> {
     for (k, v) in map {
         let mut coords = prefix.to_vec();
         coords.extend(parse_mass_key_list(k)?);
         match v {
             serde_json::Value::Object(sub) if !is_datum_leaf(sub) => {
-                collect_nested_points(sub, &coords, default_unit, default_unc_kind, out)?;
+                collect_nested_points(
+                    sub,
+                    &coords,
+                    proc_slug,
+                    default_unit,
+                    default_unc_kind,
+                    out,
+                    skipped_points,
+                    warnings,
+                )?;
             }
-            leaf => {
-                let datum = extract_datum_from_value(leaf, default_unit, default_unc_kind)?;
-                out.push((coords, datum));
-            }
+            leaf => match extract_datum_from_value(leaf, default_unit, default_unc_kind)? {
+                DatumOutcome::Valid(datum) => out.push((coords, datum)),
+                DatumOutcome::Skipped(reason) => {
+                    *skipped_points += 1;
+                    warnings.push(format!(
+                        "process '{proc_slug}': skipped invalid grid point ({}): {reason}",
+                        format_coords_label(&coords)
+                    ));
+                }
+            },
         }
     }
     Ok(())
@@ -1099,26 +1338,41 @@ fn collect_nested_points(
 fn parse_hepi(
     obj: &serde_json::Map<String, serde_json::Value>,
     idx: usize,
+    skipped_points: &mut usize,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<ParsedSusyProcess>> {
     let (base_slug, raw_ids) = extract_process_ids(obj, idx);
-    let default_unit = parse_unit_str(obj.get("unit").and_then(serde_json::Value::as_str));
+    let default_unit = parse_top_level_unit(obj)?;
     let default_unc_kind = parse_unc_kind_hint(obj);
 
     let data = obj
         .get("data")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: "missing 'data' object in HEPi JSON".to_string(),
         })?;
 
     if has_order_keyed_leaves(data) {
         let mut by_order: BTreeMap<String, Vec<(Vec<MassMeV>, ExtractedDatum)>> = BTreeMap::new();
-        collect_hepi_order_points(data, &[], default_unit, default_unc_kind, &mut by_order)?;
+        let before_skipped = *skipped_points;
+        collect_hepi_order_points(
+            data,
+            &[],
+            &base_slug,
+            default_unit,
+            default_unc_kind,
+            &mut by_order,
+            skipped_points,
+            warnings,
+        )?;
         if by_order.is_empty() {
+            let skipped_here = *skipped_points - before_skipped;
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
-                reason: "no order-keyed cross-section points found in HEPi JSON".to_string(),
+                format: "susy-wg",
+                reason: format!(
+                    "no valid positive order-keyed cross-section points found in HEPi JSON for '{base_slug}' (skipped {skipped_here} invalid point(s))"
+                ),
             });
         }
         let multi = by_order.len() > 1;
@@ -1148,11 +1402,24 @@ fn parse_hepi(
             .unwrap_or("NLO+NLL");
         let order = parse_order_label(order_label);
         let mut raw_points: Vec<(Vec<MassMeV>, ExtractedDatum)> = Vec::new();
-        collect_nested_points(data, &[], default_unit, default_unc_kind, &mut raw_points)?;
+        let before_skipped = *skipped_points;
+        collect_nested_points(
+            data,
+            &[],
+            &base_slug,
+            default_unit,
+            default_unc_kind,
+            &mut raw_points,
+            skipped_points,
+            warnings,
+        )?;
         if raw_points.is_empty() {
+            let skipped_here = *skipped_points - before_skipped;
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
-                reason: "no grid points found in HEPi 'data'".to_string(),
+                format: "susy-wg",
+                reason: format!(
+                    "no valid positive grid points remained in HEPi 'data' for '{base_slug}' (skipped {skipped_here} invalid point(s))"
+                ),
             });
         }
         let ndim = raw_points[0].0.len();
@@ -1167,27 +1434,41 @@ fn parse_hepi(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_hepi_order_points(
     map: &serde_json::Map<String, serde_json::Value>,
     prefix: &[MassMeV],
+    proc_slug: &str,
     default_unit: XsecUnit,
     default_unc_kind: Option<UncKind>,
     by_order: &mut BTreeMap<String, Vec<(Vec<MassMeV>, ExtractedDatum)>>,
+    skipped_points: &mut usize,
+    warnings: &mut Vec<String>,
 ) -> Result<()> {
     // Check if THIS object's keys are perturbative order labels (e.g. "LO", "NLO+NLL").
     if !map.is_empty() && map.keys().all(|k| is_order_key(k)) {
         if prefix.is_empty() {
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
+                format: "susy-wg",
                 reason: "found order-keyed entry without enclosing mass coordinate".to_string(),
             });
         }
         for (ord_key, leaf) in map {
-            let datum = extract_datum_from_value(leaf, default_unit, default_unc_kind)?;
-            by_order
-                .entry(ord_key.clone())
-                .or_default()
-                .push((prefix.to_vec(), datum));
+            match extract_datum_from_value(leaf, default_unit, default_unc_kind)? {
+                DatumOutcome::Valid(datum) => {
+                    by_order
+                        .entry(ord_key.clone())
+                        .or_default()
+                        .push((prefix.to_vec(), datum));
+                }
+                DatumOutcome::Skipped(reason) => {
+                    *skipped_points += 1;
+                    warnings.push(format!(
+                        "process '{proc_slug}' ({ord_key}): skipped invalid grid point ({}): {reason}",
+                        format_coords_label(prefix)
+                    ));
+                }
+            }
         }
         return Ok(());
     }
@@ -1195,11 +1476,28 @@ fn collect_hepi_order_points(
     for (k, v) in map {
         let mut coords = prefix.to_vec();
         coords.extend(parse_mass_key_list(k)?);
+        if v.is_null() {
+            *skipped_points += 1;
+            warnings.push(format!(
+                "process '{proc_slug}': skipped null entry at ({})",
+                format_coords_label(&coords)
+            ));
+            continue;
+        }
         let sub = v.as_object().ok_or_else(|| XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: format!("expected nested object under mass key '{k}' in HEPi JSON"),
         })?;
-        collect_hepi_order_points(sub, &coords, default_unit, default_unc_kind, by_order)?;
+        collect_hepi_order_points(
+            sub,
+            &coords,
+            proc_slug,
+            default_unit,
+            default_unc_kind,
+            by_order,
+            skipped_points,
+            warnings,
+        )?;
     }
     Ok(())
 }
@@ -1215,14 +1513,14 @@ fn build_parsed_process(
     let ndim = raw_points[0].0.len();
     if ndim == 0 || ndim > 6 {
         return Err(XsecError::InvalidImport {
-            format: "susy_wg",
+            format: "susy-wg",
             reason: format!("unsupported grid dimensionality {ndim} (expected 1..=6)"),
         });
     }
     for (coords, _) in &raw_points {
         if coords.len() != ndim {
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
+                format: "susy-wg",
                 reason: format!(
                     "inconsistent coordinate dimensionality in grid: expected {ndim}, got {}",
                     coords.len()
@@ -1248,7 +1546,7 @@ fn build_parsed_process(
     for pair in raw_points.windows(2) {
         if pair[0].0 == pair[1].0 {
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
+                format: "susy-wg",
                 reason: format!("duplicate grid coordinate {:?}", pair[0].0),
             });
         }
@@ -1262,7 +1560,7 @@ fn build_parsed_process(
     for (coords_mev, d) in raw_points {
         if d.unit != unit {
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
+                format: "susy-wg",
                 reason: format!(
                     "mixed cross-section units within one grid ({} vs {})",
                     unit, d.unit
@@ -1271,7 +1569,7 @@ fn build_parsed_process(
         }
         if d.schema != unc_schema || d.kind != unc_kind {
             return Err(XsecError::InvalidImport {
-                format: "susy_wg",
+                format: "susy-wg",
                 reason: "inconsistent uncertainty schema across points in one grid".to_string(),
             });
         }
@@ -1300,6 +1598,9 @@ fn emit_susy_pack(
     edition: &str,
     sqrt_s_tev: f64,
     processes: &[ParsedSusyProcess],
+    meta: &ImportMeta,
+    skipped_points: usize,
+    warnings: Vec<String>,
 ) -> Result<SusyPackOutput> {
     let mut out = String::new();
     let mut tables = BTreeMap::new();
@@ -1307,10 +1608,12 @@ fn emit_susy_pack(
     let _ = writeln!(&mut out, "schema = \"xsec-pack/0\"");
     let _ = writeln!(&mut out, "id = {}", toml_quote(pack_id));
     let _ = writeln!(&mut out, "edition = {}", toml_quote(edition));
-    let _ = writeln!(&mut out, "license = \"CC-BY-4.0\"");
+    let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
     out.push('\n');
     let _ = writeln!(&mut out, "[[source]]");
     let _ = writeln!(&mut out, "key = \"LHCSUSYWG\"");
+    let _ = writeln!(&mut out, "kind = \"database\"");
+    let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
     let _ = writeln!(
         &mut out,
         "see_also = \"https://twiki.cern.ch/twiki/bin/view/LHCPhysics/SUSYCrossSections\""
@@ -1497,12 +1800,24 @@ fn emit_susy_pack(
             }
             let _ = writeln!(&mut out, "]");
         }
+
+        let primary_id = proc
+            .raw_ids
+            .first()
+            .map(String::as_str)
+            .unwrap_or(&proc.slug);
+        let location = format!("format={}, process={primary_id}", proc.source_format);
+        let transform = (proc.unc_schema != UncSchema::None)
+            .then_some("uncertainties normalized to positive relative fractions");
+        write_imported_origin_toml(&mut out, meta, &location, "susy-wg", transform);
     }
 
     Ok(SusyPackOutput {
         pack_toml: out,
         tables,
         process_count: processes.len(),
+        skipped_points,
+        warnings,
     })
 }
 
@@ -1512,6 +1827,7 @@ mod tests {
     use crate::lock::PackRegistry;
     use crate::pack::Pack;
     use crate::process::{InterpMethod, ProcessGrid};
+    use crate::provenance::{EntryOrigin, SourceKind};
 
     const FUENF_1D_SPLIT: &str = include_str!("../../tests/fixtures/susy_wg_fuenf_1d_split.json");
     const FUENF_2D_NOPARAMS: &str =
@@ -1541,8 +1857,17 @@ mod tests {
 
         let pack = Pack::from_toml_str(&out.pack_toml, |k| out.tables.get(k).map(String::as_str))
             .expect("round-trips through Pack::from_toml_str");
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
+        assert!(!out.pack_toml.contains("CC-BY-4.0"));
+        assert_eq!(pack.sources["LHCSUSYWG"].kind, Some(SourceKind::Database));
+        assert_eq!(out.skipped_points, 0);
+        assert!(out.warnings.is_empty());
         assert_eq!(pack.processes.len(), 1);
         let proc = &pack.processes[0];
+        assert!(matches!(
+            proc.origin,
+            Some(EntryOrigin::Imported { ref importer, .. }) if importer == "susy-wg"
+        ));
         assert!(matches!(
             proc.grid,
             ProcessGrid::Grid1D(ref g) if g.interp == InterpMethod::Pchip
@@ -1870,5 +2195,138 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn susy_wg_rejects_unknown_top_level_units() {
+        for bad_unit in ["ab", "barn", "foo", "ub", ""] {
+            let json = format!(
+                r#"{{
+                    "process": "synth_bad_unit",
+                    "unit": "{bad_unit}",
+                    "data": {{ "500": {{ "xsec": 1.0, "unc_rel": 0.05 }} }}
+                }}"#
+            );
+            assert!(
+                matches!(
+                    import_susy_wg_json(&json, "susy-unit", "2026.01", 13.0, SusyWgFormat::Auto),
+                    Err(XsecError::InvalidImport {
+                        format: "susy-wg",
+                        ..
+                    })
+                ),
+                "unit '{bad_unit}' must be rejected loudly instead of defaulting to pb"
+            );
+        }
+    }
+
+    #[test]
+    fn susy_wg_skips_bare_nan_null_and_nonpositive_points_with_warnings() {
+        let partial_json = r#"{
+            "process_id": "synth_stop_partial_nan",
+            "order": "NNLO+NNLL",
+            "parameters": ["m_stop"],
+            "data": {
+                "500p0": { "xsec_pb": NaN, "unc_pb": NaN },
+                "600p0": { "xsec_pb": "NaN", "unc_pb": 0.01 },
+                "700p0": { "xsec_pb": null, "unc_pb": null },
+                "800p0": { "xsec_pb": 0.0, "unc_pb": 0.0 },
+                "900p0": { "xsec_pb": -0.002, "unc_pb": 0.0005 },
+                "1000p0": { "xsec_pb": 0.00683, "unc_pb": NaN },
+                "1100p0": { "xsec_pb": 0.00335, "unc_pb": 0.00048 },
+                "1200p0": { "xsec_pb": 0.00171, "unc_pb": 0.00026 },
+                "1300p0": null
+            }
+        }"#;
+
+        let meta = ImportMeta::from_content("stop_13TeV.json", partial_json);
+        let out = import_susy_wg_json_with_meta(
+            partial_json,
+            "susy-partial",
+            "2026.01",
+            13.0,
+            SusyWgFormat::Auto,
+            &meta,
+        )
+        .expect("partial NaN/zero/null SUSY-WG JSON imports surviving points cleanly");
+
+        assert_eq!(out.process_count, 1);
+        assert_eq!(out.skipped_points, 7);
+        assert_eq!(out.warnings.len(), 7);
+
+        let pack = Pack::from_toml_str(&out.pack_toml, |k| out.tables.get(k).map(String::as_str))
+            .expect("emitted partial-skip pack round-trips cleanly");
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
+        assert_eq!(
+            pack.processes[0].origin,
+            Some(EntryOrigin::Imported {
+                file: "stop_13TeV.json".to_string(),
+                sha256: meta.input_sha256,
+                location: "format=fuenfundachtzig, process=synth_stop_partial_nan".to_string(),
+                importer: "susy-wg".to_string(),
+                transform: Some(
+                    "uncertainties normalized to positive relative fractions".to_string()
+                ),
+            })
+        );
+        let eval = pack.processes[0]
+            .evaluate(&BTreeMap::from([("m_stop".to_string(), 1100.0)]))
+            .unwrap();
+        assert!(eval.exact_node);
+        assert_eq!(eval.xsec.pb().to_bits(), 0.00335_f64.to_bits());
+
+        // If ZERO valid points remain, importer MUST still error loudly!
+        let all_invalid = r#"{
+            "process_id": "synth_all_nan",
+            "data": {
+                "500p0": { "xsec_pb": NaN, "unc_pb": NaN },
+                "600p0": { "xsec_pb": 0.0, "unc_pb": 0.0 }
+            }
+        }"#;
+        assert!(matches!(
+            import_susy_wg_json(
+                all_invalid,
+                "susy-empty",
+                "2026.01",
+                13.0,
+                SusyWgFormat::Auto
+            ),
+            Err(XsecError::InvalidImport {
+                format: "susy-wg",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn susy_wg_partial_nan_fixture_roundtrips_pchip() {
+        const PARTIAL_NAN_FIXTURE: &str =
+            include_str!("../../tests/fixtures/susy_wg_fuenf_partial_nan.json");
+        let meta = ImportMeta::from_content("susy_wg_fuenf_partial_nan.json", PARTIAL_NAN_FIXTURE);
+        let out = import_susy_wg_json_with_meta(
+            PARTIAL_NAN_FIXTURE,
+            "susy-partial-fix",
+            "2026.01",
+            13.0,
+            SusyWgFormat::Auto,
+            &meta,
+        )
+        .expect("partial NaN fixture imports cleanly");
+        assert_eq!(out.process_count, 1);
+        assert_eq!(out.skipped_points, 4);
+        assert_eq!(out.warnings.len(), 4);
+
+        let pack = Pack::from_toml_str(&out.pack_toml, |k| out.tables.get(k).map(String::as_str))
+            .expect("partial NaN pack round-trips cleanly");
+        assert_eq!(pack.license, "LicenseRef-Unspecified");
+        assert!(matches!(
+            pack.processes[0].grid,
+            ProcessGrid::Grid1D(ref g) if g.interp == InterpMethod::Pchip
+        ));
+        let eval = pack.processes[0]
+            .evaluate(&BTreeMap::from([("m_stop".to_string(), 900.0)]))
+            .unwrap();
+        assert!(eval.exact_node);
+        assert_eq!(eval.xsec.pb().to_bits(), 0.0145_f64.to_bits());
     }
 }

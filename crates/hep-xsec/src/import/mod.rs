@@ -1,5 +1,7 @@
+use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
+use crate::error::{Result, XsecError};
 use crate::process::{EwOrder, Order, QcdOrder, ResumOrder};
 
 pub mod genxsec;
@@ -10,12 +12,117 @@ pub mod xsdb;
 
 pub use genxsec::GenXSecReport;
 pub use pmg::{PmgDatabase, PmgKey, PmgRow};
-pub use susy_wg::{import_susy_wg_json, SusyPackOutput, SusyWgFormat};
+pub use susy_wg::{
+    import_susy_wg_json, import_susy_wg_json_with_meta, SusyPackOutput, SusyWgFormat,
+};
 pub use table::{
     audit_table_against_lock, check_table_str, TableAuditReport, TableAuditRow, TableAuditStatus,
     TableCheckReport, TableFinding, TableFormat, TableRow,
 };
 pub use xsdb::{campaign_matches, parse_xsdb_json, XsdbIssue, XsdbRecord, XsdbSanitizeReport};
+
+/// Default SPDX license identifier emitted by importers when the caller does not specify one.
+///
+/// Importers NEVER default to `"CC-BY-4.0"` because external experiment databases and generator
+/// logs do not carry an implicit CC-BY-4.0 grant.
+pub const DEFAULT_IMPORT_LICENSE: &str = "LicenseRef-Unspecified";
+
+/// Provenance and licensing metadata attached to packs emitted by offline importers.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportMeta {
+    pub license: String,
+    pub input_file: String,
+    pub input_sha256: String,
+}
+
+impl ImportMeta {
+    /// Construct import metadata from a logical filename/label and raw input text,
+    /// computing the deterministic lowercase hex SHA-256 digest and defaulting `license`
+    /// to `"LicenseRef-Unspecified"`.
+    pub fn from_content(input_file: impl Into<String>, raw: &str) -> Self {
+        let input_file = input_file.into();
+        let file = if input_file.trim().is_empty() {
+            "<in-memory>".to_string()
+        } else {
+            input_file
+        };
+        Self {
+            license: DEFAULT_IMPORT_LICENSE.to_string(),
+            input_file: file,
+            input_sha256: sha256_hex(raw.as_bytes()),
+        }
+    }
+
+    /// Override the SPDX license expression emitted on the generated pack and source entry.
+    pub fn with_license(mut self, license: impl Into<String>) -> Self {
+        self.license = license.into();
+        self
+    }
+
+    /// Construct fallback in-memory metadata from an already-computed SHA-256 digest.
+    pub(crate) fn in_memory_from_sha256(sha256: Option<&str>) -> Self {
+        Self {
+            license: DEFAULT_IMPORT_LICENSE.to_string(),
+            input_file: "<in-memory>".to_string(),
+            input_sha256: sha256
+                .map(str::to_string)
+                .unwrap_or_else(|| sha256_hex(b"")),
+        }
+    }
+}
+
+/// Compute lowercase 64-character hex SHA-256 digest of `bytes`.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Validate `ImportMeta` fields before emitting an `xsec-pack/0` document.
+pub(crate) fn validate_import_meta(meta: &ImportMeta, format: &'static str) -> Result<()> {
+    if meta.license.trim().is_empty() {
+        return Err(XsecError::InvalidImport {
+            format,
+            reason: "import metadata license cannot be empty".to_string(),
+        });
+    }
+    if meta.input_file.trim().is_empty() {
+        return Err(XsecError::InvalidImport {
+            format,
+            reason: "import metadata input_file cannot be empty".to_string(),
+        });
+    }
+    if meta.input_sha256.trim().is_empty() {
+        return Err(XsecError::InvalidImport {
+            format,
+            reason: "import metadata input_sha256 cannot be empty".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Append a `[process.origin]` subtable (`EntryOrigin::Imported`) to an `xsec-pack/0` TOML buffer.
+pub(crate) fn write_imported_origin_toml(
+    out: &mut String,
+    meta: &ImportMeta,
+    location: &str,
+    importer: &str,
+    transform: Option<&str>,
+) {
+    let _ = writeln!(out, "[process.origin]");
+    let _ = writeln!(out, "kind = \"imported\"");
+    let _ = writeln!(out, "file = {}", toml_quote(&meta.input_file));
+    let _ = writeln!(out, "sha256 = {}", toml_quote(&meta.input_sha256));
+    let _ = writeln!(out, "location = {}", toml_quote(location));
+    let _ = writeln!(out, "importer = {}", toml_quote(importer));
+    if let Some(tr) = transform {
+        let _ = writeln!(out, "transform = {}", toml_quote(tr));
+    }
+}
 
 /// Format a string as a TOML basic string literal with complete escaping.
 pub(crate) fn toml_quote(s: &str) -> String {
@@ -179,4 +286,25 @@ pub(crate) fn format_order_inline_toml(order: &Order) -> String {
     }
     parts.push(format!("label = {}", toml_quote(&order.label)));
     format!("{{ {} }}", parts.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_meta_computes_sha256_and_defaults_to_unspecified_license() {
+        let meta = ImportMeta::from_content("PMGxsecDB_mc23.txt", "hello");
+        assert_eq!(meta.license, "LicenseRef-Unspecified");
+        assert_ne!(meta.license, "CC-BY-4.0");
+        assert_eq!(meta.input_file, "PMGxsecDB_mc23.txt");
+        // Known SHA-256 of "hello".
+        assert_eq!(
+            meta.input_sha256,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+
+        let custom = meta.with_license("CC0-1.0");
+        assert_eq!(custom.license, "CC0-1.0");
+    }
 }

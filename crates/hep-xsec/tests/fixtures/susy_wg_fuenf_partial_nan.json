@@ -1,0 +1,16 @@
+{
+  "process_id": "synth_stop_partial_nan",
+  "order": "NNLO+NNLL",
+  "energy_GeV": 13000,
+  "parameters": [["m_stop"]],
+  "data": {
+    "500p0": { "xsec_pb": NaN, "unc_up_pb": NaN, "unc_down_pb": NaN },
+    "600p0": { "xsec_pb": "NaN", "unc_up_pb": 0.017, "unc_down_pb": -0.019 },
+    "700p0": { "xsec_pb": 0.0, "unc_up_pb": 0.0, "unc_down_pb": 0.0 },
+    "800p0": { "xsec_pb": 0.0326, "unc_up_pb": 0.0041, "unc_down_pb": -0.0045 },
+    "900p0": { "xsec_pb": 0.0145, "unc_up_pb": 0.0019, "unc_down_pb": -0.0021 },
+    "1000p0": { "xsec_pb": 0.00683, "unc_up_pb": 0.00095, "unc_down_pb": -0.00105 },
+    "1100p0": { "xsec_pb": null, "unc_up_pb": null, "unc_down_pb": null },
+    "1200p0": { "xsec_pb": 0.00171, "unc_up_pb": 0.00025, "unc_down_pb": -0.00028 }
+  }
+}

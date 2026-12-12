@@ -1,0 +1,11 @@
+------------------------------------
+GenXSecAnalyzer (synthetic public HepMC filter excerpt)
+------------------------------------
+Before matching: total cross section = 7.420e+03 +- 1.850e+01 pb
+After matching: total cross section = 2.105e+03 +- 9.400e+00 pb
+Matching efficiency = 2.837e-01 +- 1.400e-03    [TO BE USED IN MCM]
+Filter efficiency (taking into account weights)= (1.000e+05) / (1.000e+05) = 1.000e+00 +- 0.000e+00
+Filter efficiency (event-level)= (10000) / (10000) = 1.000e+00 +- 0.000e+00    [TO BE USED IN MCM]
+Filter efficiency (HepMC) = (2.500e+03) / (1.000e+04) = 2.500e-01 +- 4.330e-03
+After filter: final cross section = 5.263e+02 +- 9.350e+00 pb
+After filter: final fraction of events with negative weights = 1.820e-01

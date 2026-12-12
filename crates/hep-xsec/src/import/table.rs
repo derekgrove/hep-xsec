@@ -14,6 +14,7 @@ const MAX_PLAUSIBLE_XSEC_PB: f64 = 1.0e11;
 const MIN_PLAUSIBLE_XSEC_PB: f64 = 1.0e-12;
 
 /// Input serialization format for zero-migration existing cross-section tables.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TableFormat {
@@ -47,6 +48,7 @@ pub struct TableFinding {
 }
 
 /// Aggregated result of checking an existing flat CSV/JSON cross-section table without a manifest.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TableCheckReport {
     pub rows: Vec<TableRow>,
@@ -105,6 +107,7 @@ impl TableCheckReport {
 }
 
 /// Per-sample comparison status produced by [`audit_table_against_lock`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableAuditStatus {
@@ -130,6 +133,7 @@ pub struct TableAuditRow {
 }
 
 /// Aggregated result of auditing an existing flat table against a verified [`LockFile`].
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TableAuditReport {
     pub lock_sha256: String,
@@ -237,7 +241,17 @@ pub fn check_table_str(input: &str, format: TableFormat) -> Result<TableCheckRep
             seen_names.insert(row.name.clone(), row.line);
         }
 
-        if let Some((inline_unit, col_unit)) = item.unit_conflict {
+        if let Some((got_cols, expected_cols)) = item.column_count_mismatch {
+            findings.push(TableFinding {
+                severity: LintLevel::Deny,
+                code: "TBL_COLUMN_COUNT_MISMATCH".to_string(),
+                row: Some(row.name.clone()),
+                message: format!(
+                    "CSV row at line {} has {} column(s), expected {} (possible unquoted comma thousands/decimal separator; raw '{}')",
+                    row.line, got_cols, expected_cols, row.raw_value
+                ),
+            });
+        } else if let Some((inline_unit, col_unit)) = item.unit_conflict {
             findings.push(TableFinding {
                 severity: LintLevel::Deny,
                 code: "XS011".to_string(),
@@ -490,6 +504,7 @@ pub fn audit_table_against_lock(
 struct ParsedTableRow {
     row: TableRow,
     unit_conflict: Option<(XsecUnit, XsecUnit)>,
+    column_count_mismatch: Option<(usize, usize)>,
 }
 
 fn parse_table_rows(input: &str, format: TableFormat) -> Result<Vec<TableRow>> {
@@ -608,16 +623,52 @@ fn parse_csv_table(input: &str) -> Result<Vec<ParsedTableRow>> {
         .find_map(|(i, h)| classify_up_unc_col(h).map(|k| (i, k)));
 
     let mut rows = Vec::new();
+    let expected_cols = headers.len();
     for (zero_idx, raw_line) in lines_iter {
         let line_no = zero_idx + 1;
-        let cells = split_delimited_line(raw_line, delim);
-        let name = cells
+        let mut cells = split_delimited_line(raw_line, delim);
+        // Allow at most ONE trailing empty cell from a trailing delimiter (e.g. `foo,12.3,`).
+        if cells.len() == expected_cols + 1 && cells.last().is_some_and(|c| c.trim().is_empty()) {
+            cells.pop();
+        }
+        let column_count_mismatch =
+            (cells.len() != expected_cols).then_some((cells.len(), expected_cols));
+
+        let mut name = cells
             .get(name_col)
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         if name.is_empty() {
+            if column_count_mismatch.is_some() {
+                name = format!("<line:{line_no}>");
+            } else {
+                continue;
+            }
+        }
+
+        if column_count_mismatch.is_some() {
+            let delim_str = delim.to_string();
+            let raw_value = if xsec_col < cells.len() {
+                cells[xsec_col..].join(&delim_str).trim().to_string()
+            } else {
+                raw_line.trim().to_string()
+            };
+            rows.push(ParsedTableRow {
+                row: TableRow {
+                    name,
+                    xsec_pb: None,
+                    raw_value,
+                    unit: default_unit,
+                    unc_down_rel: None,
+                    unc_up_rel: None,
+                    line: line_no,
+                },
+                unit_conflict: None,
+                column_count_mismatch,
+            });
             continue;
         }
+
         let raw_value = cells
             .get(xsec_col)
             .map(|s| s.trim().to_string())
@@ -661,6 +712,7 @@ fn parse_csv_table(input: &str) -> Result<Vec<ParsedTableRow>> {
                 line: line_no,
             },
             unit_conflict,
+            column_count_mismatch: None,
         });
     }
 
@@ -749,6 +801,7 @@ fn parse_json_table(input: &str) -> Result<Vec<ParsedTableRow>> {
                                 line: entry_no,
                             },
                             unit_conflict,
+                            column_count_mismatch: None,
                         });
                     }
                 }
@@ -862,6 +915,7 @@ fn parse_json_object_row(
             line: entry_no,
         },
         unit_conflict,
+        column_count_mismatch: None,
     })
 }
 
@@ -1608,5 +1662,64 @@ ConsistentSample,1500 fb,fb
         assert!((rep.rows[0].xsec_pb.unwrap() - 97.5).abs() < 1e-12);
         assert_eq!(rep.rows[1].name, "DY_50");
         assert!((rep.rows[1].xsec_pb.unwrap() - 6225.4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn csv_row_with_extra_cells_is_denied_not_shifted() {
+        let csv = "sample,xsec\nDYJetsToLL_M-50,6,077.22\nTTTo2L2Nu,88,29\n";
+        let rep = check_table_str(csv, TableFormat::Csv).expect("CSV check returns report");
+        assert!(rep.has_errors(), "extra CSV columns must be denied");
+        assert_eq!(rep.rows.len(), 2);
+
+        for expected_name in ["DYJetsToLL_M-50", "TTTo2L2Nu"] {
+            let row = rep
+                .rows
+                .iter()
+                .find(|r| r.name == expected_name)
+                .expect("row recorded");
+            assert!(
+                row.xsec_pb.is_none(),
+                "{expected_name} must NOT be silently shifted/parsed as {:?}",
+                row.xsec_pb
+            );
+            let finding = rep
+                .findings
+                .iter()
+                .find(|f| f.row.as_deref() == Some(expected_name))
+                .expect("finding emitted for shifted row");
+            assert_eq!(finding.severity, LintLevel::Deny);
+            assert_eq!(finding.code, "TBL_COLUMN_COUNT_MISMATCH");
+        }
+
+        // At most ONE trailing empty cell from a trailing comma is allowed cleanly,
+        // while TWO trailing empty cells or too few cells are still denied.
+        let trailing_csv = "\
+sample,xsec
+ValidTrailing,12.3,
+DoubleTrailing,12.3,,
+TooFewCells
+";
+        let trail_rep = check_table_str(trailing_csv, TableFormat::Csv).unwrap();
+        assert!(trail_rep.has_errors());
+        let valid = trail_rep
+            .rows
+            .iter()
+            .find(|r| r.name == "ValidTrailing")
+            .unwrap();
+        assert!((valid.xsec_pb.unwrap() - 12.3).abs() < 1e-12);
+        assert!(!trail_rep
+            .findings
+            .iter()
+            .any(|f| f.row.as_deref() == Some("ValidTrailing")));
+
+        for bad_name in ["DoubleTrailing", "TooFewCells"] {
+            let row = trail_rep.rows.iter().find(|r| r.name == bad_name).unwrap();
+            assert!(row.xsec_pb.is_none());
+            assert!(trail_rep.findings.iter().any(|f| {
+                f.row.as_deref() == Some(bad_name)
+                    && f.severity == LintLevel::Deny
+                    && f.code == "TBL_COLUMN_COUNT_MISMATCH"
+            }));
+        }
     }
 }
