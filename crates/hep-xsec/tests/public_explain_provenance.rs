@@ -19,11 +19,19 @@
 //! 6. **Five canonical text snapshots:** scalar `ttbar`, `BR^2` `TTTo2L2Nu`, off-node `VBF` at
 //!    `m_h = 125.2 GeV`, derived `pdg-br:w_to_lnu`, and `[[override]]`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
 
+use hep_xsec::export::{
+    cited_keys, escape_latex, export_bibtex, export_table, export_table_resolved, LatexOptions,
+    LatexRounding,
+};
 use hep_xsec::{
-    build_lock, AnalysisManifest, EntryOrigin, ExplainReport, LockFile, LockOptions, Pack,
-    PackRegistry, ProcessGrid, SqrtSGeV,
+    build_lock, AnalysisManifest, Derivation, EntryOrigin, ExplainReport, InterpMethod, LockFile,
+    LockOptions, LockedPackRef, Pack, PackRegistry, ProcessGrid, ProvenanceSumTerm, SqrtSGeV,
+    TheoryUnc,
 };
 
 fn assert_recomputes_accurately(label: &str, report: &ExplainReport, rel_tol: f64) {
@@ -748,4 +756,751 @@ source = "AN-2026-001"
     assert!(snap_ov.contains("override(TT_Override)"));
     assert!(snap_ov.contains("override (AN-2026-001): ARC fixed benchmark"));
     assert!(snap_ov.contains("check: recomputed = 100 pb (EXACT, rel_diff=0.00e0)\n"));
+}
+
+// ============================================================================
+// Phase 2 Additions (v0.2.0): Derivation::Sum, PCHIP Hermite, PDG-354,
+// siunitx, Unicode escaping, and live pdflatex + bibtex compilation!
+// ============================================================================
+
+#[test]
+fn sum_processes_with_provenance_wh_derivation_sum_and_correlated_scale() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let e13 = SqrtSGeV::from_tev(13.0).unwrap();
+    let mh_params = BTreeMap::from([("m_h".to_string(), 125.09)]);
+
+    let wph = reg.lookup("lhc-higgs-wg@yr4:wph", e13, &mh_params).unwrap();
+    let wmh = reg.lookup("lhc-higgs-wg@yr4:wmh", e13, &mh_params).unwrap();
+    let (pack, proc_wph) = reg.resolve_process("lhc-higgs-wg@yr4:wph", e13).unwrap();
+    let (_, proc_wmh) = reg.resolve_process("lhc-higgs-wg@yr4:wmh", e13).unwrap();
+
+    let sum_res = TheoryUnc::sum_processes_with_provenance(
+        &[
+            ProvenanceSumTerm {
+                pack_id: &pack.id,
+                xsec: wph.eval.xsec,
+                unc: &wph.eval.unc,
+                derivation: &wph.eval.provenance,
+            },
+            ProvenanceSumTerm {
+                pack_id: &pack.id,
+                xsec: wmh.eval.xsec,
+                unc: &wmh.eval.unc,
+                derivation: &wmh.eval.provenance,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    // Must emit a verified `Derivation::Sum` with 2 terms and exact central sum.
+    match &sum_res.derivation {
+        Derivation::Sum { terms, value, .. } => {
+            assert_eq!(terms.len(), 2);
+            let expected = wph.eval.xsec.pb() + wmh.eval.xsec.pb();
+            assert!((value - expected).abs() / expected < 1e-12);
+        }
+        other => panic!("expected Derivation::Sum, got {other:?}"),
+    }
+    let recomputed = sum_res.derivation.recompute_value().unwrap();
+    let expected_sum = wph.eval.xsec.pb() + wmh.eval.xsec.pb();
+    assert!((recomputed - expected_sum).abs() / expected_sum < 1e-12);
+
+    // Correlated scale (`higgs_wh_scale`) and `pdf_alphas` (`pdf4lhc15`) MUST propagate LINEARLY!
+    let s_wph = &wph.eval.unc.components["scale"];
+    let s_wmh = &wmh.eval.unc.components["scale"];
+    let exp_scale_up =
+        (wph.eval.xsec.pb() * s_wph.up + wmh.eval.xsec.pb() * s_wmh.up) / expected_sum;
+    let exp_scale_dn =
+        (wph.eval.xsec.pb() * s_wph.down + wmh.eval.xsec.pb() * s_wmh.down) / expected_sum;
+    let comb_scale = &sum_res.unc.components["scale"];
+    assert_eq!(comb_scale.correlation.as_deref(), Some("higgs_wh_scale"));
+    assert!(
+        (comb_scale.up - exp_scale_up).abs() < 1e-12,
+        "correlated scale up {} != linear {}",
+        comb_scale.up,
+        exp_scale_up
+    );
+    assert!(
+        (comb_scale.down - exp_scale_dn).abs() < 1e-12,
+        "correlated scale down {} != linear {}",
+        comb_scale.down,
+        exp_scale_dn
+    );
+
+    let mut sources = BTreeMap::new();
+    for key in [&proc_wph.source, &proc_wmh.source] {
+        if let Some(src) = pack.sources.get(key) {
+            sources.insert(src.key.clone(), src.clone());
+        }
+    }
+    let packs = BTreeMap::from([(
+        format!("{}@{}", pack.id, pack.edition),
+        LockedPackRef::new(pack.license.clone(), pack.content_sha256.clone()),
+    )]);
+
+    let report = ExplainReport::from_process_sum(
+        "W+H + W-H (13 TeV, m_H = 125.09 GeV)",
+        Some(13.0),
+        sum_res,
+        sources,
+        None,
+        packs,
+    )
+    .unwrap();
+    assert_recomputes_accurately("W+H + W-H sum", &report, 1e-12);
+
+    let txt = report.render_text();
+    assert!(txt.contains("lhc-higgs-wg@yr4:wph"));
+    assert!(txt.contains("lhc-higgs-wg@yr4:wmh"));
+    assert!(txt.contains(" + "));
+    assert!(txt.contains("higgs_wh_scale"));
+    assert!(txt.contains("LHCHXSWG:2016yr4"));
+
+    let tex = report.render_latex();
+    assert_latex_has_no_bare_specials("W+H + W-H sum LaTeX", &tex);
+    assert!(tex.contains(" + "));
+}
+
+#[test]
+fn pchip_cubic_hermite_display_and_recompute_higgs_and_susy() {
+    let mut reg = hep_xsec::bundled_registry().unwrap();
+    let e13 = SqrtSGeV::from_tev(13.0).unwrap();
+    let e13p6 = SqrtSGeV::from_tev(13.6).unwrap();
+
+    // 1. Verify bundled `lhc-higgs-wg@yr4:ggf` at off-node m_h = 125.25 GeV, then build an
+    //    identical-table PCHIP pack from its exact knots to verify cubic Hermite display on ggF!
+    let bundled_ggf_off = reg
+        .explain_process(
+            "lhc-higgs-wg@yr4:ggf",
+            e13,
+            &BTreeMap::from([("m_h".to_string(), 125.25)]),
+        )
+        .unwrap();
+    assert_recomputes_accurately("bundled yr4 ggf 125.25", &bundled_ggf_off, 1e-12);
+    assert_latex_has_no_bare_specials("bundled yr4 ggf 125.25", &bundled_ggf_off.render_latex());
+
+    let (_, yr4_ggf_proc) = reg.resolve_process("lhc-higgs-wg@yr4:ggf", e13).unwrap();
+    let ProcessGrid::Grid1D(yr4_grid) = &yr4_ggf_proc.grid else {
+        panic!("expected 1D grid for lhc-higgs-wg@yr4:ggf");
+    };
+    let mut ggf_csv = String::from("m_h,xsec,thu_down,thu_up,pdf_alphas_down,pdf_alphas_up\n");
+    for (&x, d) in yr4_grid.nodes_x().iter().zip(yr4_grid.data().iter()) {
+        let thu = &d.unc.components["thu"];
+        let pdfas = &d.unc.components["pdf_alphas"];
+        ggf_csv.push_str(&format!(
+            "{x},{},{},{},{},{}\n",
+            d.xsec.pb(),
+            thu.down * 100.0,
+            thu.up * 100.0,
+            pdfas.down * 100.0,
+            pdfas.up * 100.0
+        ));
+    }
+
+    let pchip_higgs_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "higgs-yr4-pchip"
+edition = "2026.01"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "LHCHXSWG:2016yr4"
+kind = "report"
+doi = "10.23731/CYRM-2017-002"
+arxiv = "1610.07922"
+
+[[process]]
+id = "ggf"
+sqrt_s_tev = 13.0
+cc = "self"
+order = { qcd = "n3lo", ew = "nlo", label = "N3LO QCD + NLO EW (PCHIP)" }
+source = "LHCHXSWG:2016yr4"
+symbol = '\sigma(gg \to H)'
+unit = "pb"
+axes = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp = "pchip"
+table = "ggf_13tev.csv"
+unc = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_ggf_thu", pdf_alphas = "pdf4lhc15" } }
+[process.origin]
+kind = "transcribed"
+locator = "CERN-2017-002-M (arXiv:1610.07922) ggF 13 TeV table"
+printed = "grid"
+"#,
+        |name| (name == "ggf_13tev.csv").then_some(ggf_csv.as_str()),
+    )
+    .unwrap();
+    reg.mount(pchip_higgs_pack).unwrap();
+
+    let rep_ggf_pchip = reg
+        .explain_process(
+            "higgs-yr4-pchip:ggf",
+            e13,
+            &BTreeMap::from([("m_h".to_string(), 125.25)]),
+        )
+        .unwrap();
+    assert_recomputes_accurately("PCHIP yr4 ggf 125.25", &rep_ggf_pchip, 1e-12);
+    match &rep_ggf_pchip.derivation {
+        Derivation::Interpolated {
+            method,
+            pchip_slopes: Some((d0, d1)),
+            t,
+            ..
+        } => {
+            assert_eq!(*method, InterpMethod::Pchip);
+            assert!((t - 0.5).abs() < 1e-12);
+            assert!(d0.is_finite() && *d0 < 0.0);
+            assert!(d1.is_finite() && *d1 < 0.0);
+        }
+        other => panic!("expected PCHIP Derivation::Interpolated with slopes, got {other:?}"),
+    }
+
+    let txt_ggf = rep_ggf_pchip.render_text();
+    assert!(txt_ggf.contains("x0=125.2, x1=125.3, t=0.500000, h=0.100000, d0="));
+    assert!(txt_ggf.contains("d1="));
+    assert!(txt_ggf.contains("h00(t)*ln(48.44) + h10(t)*h*d0 + h01(t)*ln(48.37) + h11(t)*h*d1"));
+
+    let tex_ggf = rep_ggf_pchip.render_latex();
+    assert_latex_has_no_bare_specials("PCHIP yr4 ggf 125.25 LaTeX", &tex_ggf);
+    assert!(tex_ggf.contains("x_0=125.2,\\;x_1=125.3,\\;t=0.500000,\\;h=0.100000,\\;d_0="));
+    assert!(tex_ggf.contains(
+        "h_{00}(t)\\ln 48.44 + h_{10}(t)\\,h\\,d_0 + h_{01}(t)\\ln 48.37 + h_{11}(t)\\,h\\,d_1"
+    ));
+
+    // 2. Synthetic SUSY PCHIP curve (log-scaled mass axis, native fb unit -> UnitConversion to pb!).
+    let susy_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "susy-pchip"
+edition = "2026.01"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "SUSYWG:2026"
+kind = "paper"
+arxiv = "2601.24680"
+
+[[process]]
+id = "gluino_pair"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", resum = "nnll", label = "NNLOapprox+NNLL" }
+source = "SUSYWG:2026"
+symbol = '\sigma(pp \to \tilde{g}\tilde{g})'
+unit = "fb"
+axes = [{ name = "m_gluino", unit = "GeV", scale = "log" }]
+interp = "pchip"
+unc = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "susy_gg_scale", pdf_alphas = "pdf4lhc21" } }
+columns = ["m_gluino", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+points = [
+  [1000.0, 380.0, 12.0, 10.0, 6.0, 6.0],
+  [1400.0,  31.5, 13.0, 11.0, 7.5, 7.5],
+  [1800.0,   3.4, 14.5, 12.0, 9.5, 9.5],
+  [2200.0,   0.42, 16.0, 13.5, 12.0, 12.0],
+  [2600.0,   0.055, 18.0, 15.0, 15.0, 15.0],
+]
+[process.origin]
+kind = "transcribed"
+locator = "SUSY WG NNLOapprox+NNLL gluino-pair table"
+printed = "grid"
+printed_unit = "fb"
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(susy_pack).unwrap();
+
+    let rep_susy = reg
+        .explain_process(
+            "susy-pchip:gluino_pair",
+            e13p6,
+            &BTreeMap::from([("m_gluino".to_string(), 1600.0)]),
+        )
+        .unwrap();
+    assert_recomputes_accurately("SUSY PCHIP gluino_pair 1600", &rep_susy, 1e-12);
+
+    let expected_h = 1800.0_f64.ln() - 1400.0_f64.ln();
+    let expected_t = (1600.0_f64.ln() - 1400.0_f64.ln()) / expected_h;
+
+    let txt_susy = rep_susy.render_text();
+    assert!(
+        txt_susy.contains(&format!(
+            "x0=1400, x1=1800, t={expected_t:.6}, h={expected_h:.6}, d0="
+        )),
+        "SUSY PCHIP text missing expected log-axis knots/t/h/d0:\n{txt_susy}"
+    );
+    assert!(txt_susy.contains("d1="));
+    assert!(txt_susy.contains("h00(t)*ln(31.5) + h10(t)*h*d0 + h01(t)*ln(3.4) + h11(t)*h*d1"));
+
+    let tex_susy = rep_susy.render_latex();
+    assert_latex_has_no_bare_specials("SUSY PCHIP gluino_pair 1600 LaTeX", &tex_susy);
+    assert!(
+        tex_susy.contains(&format!(
+            "x_0=1400,\\;x_1=1800,\\;t={expected_t:.6},\\;h={expected_h:.6},\\;d_0="
+        )),
+        "SUSY PCHIP LaTeX missing expected log-axis knots/t/h/d0:\n{tex_susy}"
+    );
+    assert!(tex_susy.contains(
+        "h_{00}(t)\\ln 31.5 + h_{10}(t)\\,h\\,d_0 + h_{01}(t)\\ln 3.4 + h_{11}(t)\\,h\\,d_1"
+    ));
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn extract_all_cite_keys(tex: &str) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let mut rest = tex;
+    while let Some(pos) = rest.find("\\cite{") {
+        let after = &rest[pos + "\\cite{".len()..];
+        let end = after
+            .find('}')
+            .expect("unclosed \\cite{...} macro in exported LaTeX");
+        for k in after[..end].split(',') {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                keys.insert(trimmed.to_string());
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    keys
+}
+
+#[test]
+fn pdg_rule_354_siunitx_unicode_and_live_pdflatex_bibtex_provenance_appendix() {
+    let mut reg = hep_xsec::bundled_registry().unwrap();
+
+    // 1. Verify PDG Rule-354 across ALL 3 regimes (100..=354, 355..=949, 950..=999) with asymmetric
+    //    bounds AND `--siunitx` symmetric + asymmetric rendering via `export_table`!
+    let pdg_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "pdg354-test"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "PDGRuleTest:2026"
+arxiv = "2601.35400"
+
+[[process]]
+id = "reg1_sym"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "PDGRuleTest:2026"
+unit = "pb"
+value = 1.2345
+[process.unc]
+kind = "abs"
+total_rule = "quadrature"
+scale = { down = 0.0354, up = 0.0354 }
+
+[[process]]
+id = "reg1_asym"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "PDGRuleTest:2026"
+unit = "pb"
+value = 52.17
+[process.unc]
+kind = "abs"
+total_rule = "quadrature"
+scale = { down = 3.86, up = 2.92 }
+
+[[process]]
+id = "reg2_sym"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "PDGRuleTest:2026"
+unit = "pb"
+value = 1.2345
+[process.unc]
+kind = "abs"
+total_rule = "quadrature"
+scale = { down = 0.0355, up = 0.0355 }
+
+[[process]]
+id = "reg2_asym"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "PDGRuleTest:2026"
+unit = "pb"
+value = 1.2345
+[process.unc]
+kind = "abs"
+total_rule = "quadrature"
+scale = { down = 0.0949, up = 0.0420 }
+
+[[process]]
+id = "reg3_sym"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "PDGRuleTest:2026"
+unit = "pb"
+value = 12.34
+[process.unc]
+kind = "abs"
+total_rule = "quadrature"
+scale = { down = 0.96, up = 0.96 }
+
+[[process]]
+id = "reg3_asym"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "PDGRuleTest:2026"
+unit = "pb"
+value = 12.34
+[process.unc]
+kind = "abs"
+total_rule = "quadrature"
+scale = { down = 1.43, up = 0.97 }
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(pdg_pack).unwrap();
+
+    let m_pdg = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "R1_Sym"
+process = "pdg354-test:reg1_sym"
+[[sample]]
+name = "R1_Asym"
+process = "pdg354-test:reg1_asym"
+[[sample]]
+name = "R2_Sym"
+process = "pdg354-test:reg2_sym"
+[[sample]]
+name = "R2_Asym"
+process = "pdg354-test:reg2_asym"
+[[sample]]
+name = "R3_Sym"
+process = "pdg354-test:reg3_sym"
+[[sample]]
+name = "R3_Asym"
+process = "pdg354-test:reg3_asym"
+"#,
+    )
+    .unwrap();
+    let lock_pdg = build_lock(&m_pdg, &reg, LockOptions::new()).unwrap().lock;
+
+    let tex_pdg_plain = export_table(
+        &lock_pdg,
+        &LatexOptions::new()
+            .with_rounding(LatexRounding::Pdg354)
+            .with_siunitx(false),
+    )
+    .unwrap();
+    // Regime 1 (100..=354 -> 2 sig figs): 0.0354 -> 0.035; 2.92 / 3.86 -> +2.9 / -3.9
+    assert!(
+        tex_pdg_plain.contains("$1.235 \\pm 0.035$"),
+        "{tex_pdg_plain}"
+    );
+    assert!(
+        tex_pdg_plain.contains("$52.2^{+2.9}_{-3.9}$"),
+        "{tex_pdg_plain}"
+    );
+    // Regime 2 (355..=949 -> 1 sig fig): 0.0355 -> 0.04; +0.042/-0.0949 -> +0.04/-0.09
+    assert!(
+        tex_pdg_plain.contains("$1.23 \\pm 0.04$"),
+        "{tex_pdg_plain}"
+    );
+    assert!(
+        tex_pdg_plain.contains("$1.23^{+0.04}_{-0.09}$"),
+        "{tex_pdg_plain}"
+    );
+    // Regime 3 (950..=999 -> round up to 1000 keeping 2 sig figs): 0.96 -> 1.0; +0.97/-1.43 -> +1.0/-1.4
+    assert!(tex_pdg_plain.contains("$12.3 \\pm 1.0$"), "{tex_pdg_plain}");
+    assert!(
+        tex_pdg_plain.contains("$12.3^{+1.0}_{-1.4}$"),
+        "{tex_pdg_plain}"
+    );
+
+    let tex_pdg_si = export_table(
+        &lock_pdg,
+        &LatexOptions::new()
+            .with_rounding(LatexRounding::Pdg354)
+            .with_siunitx(true),
+    )
+    .unwrap();
+    assert!(
+        tex_pdg_si.contains("$\\num{1.235} \\pm \\num{0.035}$"),
+        "{tex_pdg_si}"
+    );
+    assert!(
+        tex_pdg_si.contains("$\\num{52.2}^{+\\num{2.9}}_{-\\num{3.9}}$"),
+        "{tex_pdg_si}"
+    );
+    assert!(
+        tex_pdg_si.contains("$\\num{12.3} \\pm \\num{1.0}$"),
+        "{tex_pdg_si}"
+    );
+
+    // 2. Unicode physics symbol escaping must yield pure ASCII `\ensuremath{...}` / dashes.
+    let unicode_escaped = escape_latex("σ(pp → X) at √s = 13.6 TeV: μ_R ± α_s × 10⁻² — verified");
+    assert!(
+        unicode_escaped.is_ascii(),
+        "escaped string must be pure ASCII: {unicode_escaped}"
+    );
+    assert!(unicode_escaped.contains("\\ensuremath{\\sigma}"));
+    assert!(unicode_escaped.contains("\\ensuremath{\\to}"));
+    assert!(unicode_escaped.contains("\\ensuremath{\\pm}"));
+    assert!(unicode_escaped.contains("\\ensuremath{\\alpha}"));
+    assert!(unicode_escaped.contains("---"));
+
+    // 3. Complete multi-sample lockfile: exact scalar, BR^2 product, override, suppressed lint,
+    //    off-node PCHIP curve, and Unicode caption + reasons -> table + provenance appendix + BibTeX!
+    let pchip_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "susy-doc"
+edition = "2026.01"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "SUSYDoc:2026"
+kind = "paper"
+arxiv = "2601.54321"
+bibtex = '''@article{SUSYDoc:2026,
+  author  = {Physicist, A. and Theorist, B.},
+  title   = {Benchmark Gluino-Pair Cross Sections at 13.6 TeV},
+  journal = {JHEP},
+  year    = {2026},
+  eprint  = {2601.54321}
+}'''
+
+[[process]]
+id = "gluino_pair"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", resum = "nnll", label = "NNLOapprox+NNLL" }
+source = "SUSYDoc:2026"
+symbol = '\sigma(pp \to \tilde{g}\tilde{g})'
+unit = "fb"
+axes = [{ name = "m_gluino", unit = "GeV", scale = "log" }]
+interp = "pchip"
+unc = { kind = "rel_percent", total_rule = "quadrature" }
+columns = ["m_gluino", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+points = [
+  [1000.0, 380.0, 12.0, 10.0, 6.0, 6.0],
+  [1400.0,  31.5, 13.0, 11.0, 7.5, 7.5],
+  [1800.0,   3.4, 14.5, 12.0, 9.5, 9.5],
+  [2200.0,   0.42, 16.0, 13.5, 12.0, 12.0],
+]
+[process.origin]
+kind = "transcribed"
+locator = "SUSYDoc Table 1 (13.6 TeV, fb)"
+printed = "grid"
+printed_unit = "fb"
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(pchip_pack).unwrap();
+
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TT_Scalar_13p6"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 920.0, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "TTTo2L2Nu_BR2"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "TT_Override_Bench"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 920.0, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "VBF_Suppressed_XS010"
+process = "lhc-higgs-wg@interim-2024:vbf"
+params = { m_h = 125.09 }
+allow_lints = [{ rule = "XS010", reason = "Theory-only benchmark: σ(VBF) ± 2% at μ_R = m_H — no MC witness yet" }]
+
+[[sample]]
+name = "Gluino_PCHIP_1600"
+process = "susy-doc:gluino_pair"
+params = { m_gluino = 1600.0 }
+generator = { xsec_pb = 0.010, source = "GenXSecAnalyzer", matching = "none" }
+
+[[override]]
+sample = "TT_Override_Bench"
+set = { xsec_pb = 100.0 }
+reason = "ARC #1 benchmark: σ = 100 pb (±5%), α_s & μ_R fixed — verified"
+source = "CMS AN 2026-001"
+"#,
+    )
+    .unwrap();
+    let res = build_lock(&manifest, &reg, LockOptions::new()).unwrap();
+    assert_eq!(res.lint_report.denied_count(), 0);
+    let lock = res.lock;
+    assert_eq!(lock.payload.suppressed_lints.len(), 1);
+    assert_eq!(lock.payload.suppressed_lints[0].code, "XS010");
+
+    let table_opts = LatexOptions::new()
+        .with_provenance_appendix(true)
+        .with_siunitx(true)
+        .with_rounding(LatexRounding::Pdg354)
+        .with_caption("Run 3 cross sections: σ(pp → X) at √s = 13.6 TeV — α_s & μ_R audit");
+    let tex_body = export_table_resolved(&lock, Some(&reg), &table_opts).unwrap();
+    let longtable_body = export_table_resolved(
+        &lock,
+        Some(&reg),
+        &LatexOptions::new()
+            .with_longtable(true)
+            .with_siunitx(true)
+            .with_rounding(LatexRounding::Pdg354)
+            .with_caption("Longtable summary for σ(pp → X) at 13.6 TeV"),
+    )
+    .unwrap();
+    let bib_content = export_bibtex(&lock);
+
+    // 1-to-1 `\cite{...}` coverage against `cited_keys(&lock)`!
+    let expected_keys = cited_keys(&lock);
+    assert!(!expected_keys.is_empty());
+    let emitted_keys = extract_all_cite_keys(&tex_body);
+    assert_eq!(
+        emitted_keys, expected_keys,
+        "1-to-1 \\cite{{...}} coverage mismatch between table+appendix and cited_keys(lock)"
+    );
+    for key in &expected_keys {
+        assert!(
+            bib_content.contains(&format!("{{{key},")),
+            "BibTeX missing entry for cited key '{key}':\n{bib_content}"
+        );
+    }
+
+    // Verify PCHIP cubic Hermite block landed cleanly inside the provenance appendix.
+    assert!(tex_body.contains("\\subsection*{Cross-Section Provenance Appendix}"));
+    assert!(tex_body.contains("h_{00}(t)\\ln 31.5"));
+
+    // 4. Live `pdflatex -> bibtex -> pdflatex -> pdflatex` compilation when tools are on PATH!
+    let has_pdflatex = Command::new("pdflatex")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let has_bibtex = Command::new("bibtex")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+
+    if has_pdflatex && has_bibtex {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "hep_xsec_latex_audit_{}_{}",
+            std::process::id(),
+            &lock.lock_sha256[..12]
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let _guard = TempDirGuard(tmp_dir.clone());
+
+        fs::write(tmp_dir.join("refs.bib"), &bib_content).unwrap();
+
+        let full_doc = format!(
+            concat!(
+                "\\documentclass{{article}}\n",
+                "\\usepackage[margin=1.5cm]{{geometry}}\n",
+                "\\usepackage{{amsmath}}\n",
+                "\\usepackage{{booktabs}}\n",
+                "\\usepackage{{siunitx}}\n",
+                "\\usepackage{{longtable}}\n",
+                "\\usepackage{{url}}\n",
+                "\\begin{{document}}\n",
+                "\\section*{{hep-xsec v0.2.0 Automated LaTeX Audit}}\n",
+                "{}\n",
+                "\\clearpage\n",
+                "{}\n",
+                "\\bibliographystyle{{unsrt}}\n",
+                "\\bibliography{{refs}}\n",
+                "\\end{{document}}\n"
+            ),
+            tex_body, longtable_body
+        );
+        fs::write(tmp_dir.join("audit.tex"), &full_doc).unwrap();
+
+        let run_step = |program: &str, args: &[&str], step: &str| {
+            let out = Command::new(program)
+                .args(args)
+                .current_dir(&tmp_dir)
+                .output()
+                .unwrap_or_else(|e| panic!("failed to spawn {program} ({step}): {e}"));
+            assert!(
+                out.status.success(),
+                "{program} failed at {step} (status={}):\nSTDOUT:\n{}\nSTDERR:\n{}\nTEX:\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                full_doc
+            );
+        };
+
+        run_step(
+            "pdflatex",
+            &["-interaction=nonstopmode", "-halt-on-error", "audit.tex"],
+            "pass 1",
+        );
+        run_step("bibtex", &["audit"], "bibtex");
+        run_step(
+            "pdflatex",
+            &["-interaction=nonstopmode", "-halt-on-error", "audit.tex"],
+            "pass 2",
+        );
+        run_step(
+            "pdflatex",
+            &["-interaction=nonstopmode", "-halt-on-error", "audit.tex"],
+            "pass 3",
+        );
+
+        let log = fs::read_to_string(tmp_dir.join("audit.log")).unwrap();
+        let blg = fs::read_to_string(tmp_dir.join("audit.blg")).unwrap();
+        assert!(
+            !blg.contains("Warning--I didn't find a database entry"),
+            "BibTeX reported missing database entry:\n{blg}"
+        );
+        assert!(
+            !log.contains("There were undefined citations"),
+            "pdflatex reported undefined citations:\n{log}"
+        );
+        assert!(
+            !log.contains("There were undefined references"),
+            "pdflatex reported undefined references:\n{log}"
+        );
+        assert!(
+            !log.contains("Citation `") || !log.contains("undefined on input line"),
+            "pdflatex reported undefined citation warning:\n{log}"
+        );
+
+        let pdf_meta = fs::metadata(tmp_dir.join("audit.pdf")).expect("audit.pdf must exist");
+        assert!(
+            pdf_meta.len() > 1000,
+            "compiled audit.pdf looks unexpectedly tiny ({} bytes)",
+            pdf_meta.len()
+        );
+    }
 }
