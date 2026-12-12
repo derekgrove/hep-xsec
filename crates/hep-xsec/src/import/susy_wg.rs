@@ -146,7 +146,7 @@ pub fn import_susy_wg_json_with_meta(
 /// Convert bare Python-JSON non-finite literals (`NaN`, `Infinity`, `-Infinity`, etc.) outside
 /// quoted string literals into quoted strings so `serde_json` parses real upstream
 /// `fuenfundachtzig/xsec` files cleanly and individual invalid points can be skipped with warnings.
-fn sanitize_bare_nonfinite_json(input: &str) -> Cow<'_, str> {
+pub(crate) fn sanitize_bare_nonfinite_json(input: &str) -> Cow<'_, str> {
     if !input.contains("NaN") && !input.contains("Infinity") {
         return Cow::Borrowed(input);
     }

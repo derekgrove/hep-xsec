@@ -17,8 +17,8 @@ use crate::export::{
     export_table, export_table_resolved, LatexGroupBy, LatexOptions, LatexTableFormat, LatexUnits,
 };
 use crate::import::{
-    audit_table_against_lock, check_table_str, import_susy_wg_json, parse_xsdb_json, GenXSecReport,
-    PmgDatabase, SusyWgFormat, TableFormat,
+    audit_table_against_lock, check_table_str, import_susy_wg_json_with_meta, parse_xsdb_json,
+    GenXSecReport, ImportMeta, PmgDatabase, SusyWgFormat, TableFormat,
 };
 use crate::provenance::SourceKind;
 use crate::{
@@ -1504,28 +1504,13 @@ fn validate_import_license(lic: &str) -> CliResult<&str> {
     Ok(trimmed)
 }
 
-/// Apply the CLI `--license` value to generated pack TOML until `*_with_meta` is merged in Stage B.
-fn apply_import_license_fallback(pack_toml: String, license: &str) -> String {
-    // TODO(stage-b-merge): pass ImportMeta to *_with_meta once merged and remove this fallback.
-    let quoted = format!("\nlicense = {}\n", toml_quote_basic(license));
-    pack_toml.replacen("\nlicense = \"CC-BY-4.0\"\n", &quoted, 1)
-}
-
-fn toml_quote_basic(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+fn build_import_meta(input_path: &Path, raw: &str, license: &str) -> ImportMeta {
+    let fname = input_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| input_path.display().to_string());
+    ImportMeta::from_content(fname, raw).with_license(license)
 }
 
 fn cmd_import_pmg(args: &[String], io: &mut CliIo<'_>) -> CliResult {
@@ -1585,11 +1570,8 @@ fn cmd_import_pmg(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let raw = fs::read_to_string(&input_path)
         .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
     let db = PmgDatabase::parse_str(&raw)?;
-    // TODO(stage-b-merge): pass ImportMeta (with `license`, input path, sha256) to `to_pack_toml_with_meta`.
-    let toml_out = apply_import_license_fallback(
-        db.to_pack_toml(&pack_id, &edition, sqrt_s_tev, &source_key)?,
-        &license,
-    );
+    let meta = build_import_meta(&input_path, &raw, &license);
+    let toml_out = db.to_pack_toml_with_meta(&pack_id, &edition, sqrt_s_tev, &source_key, &meta)?;
     // Verify emitted pack round-trips cleanly through strict xsec-pack/0 parser.
     Pack::from_toml_str(&toml_out, |_| None)?;
 
@@ -1667,11 +1649,15 @@ fn cmd_import_genxsec(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let raw = fs::read_to_string(&input_path)
         .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
     let report = GenXSecReport::parse_str(&raw)?;
-    // TODO(stage-b-merge): pass ImportMeta (with `license`, input path, sha256) to `to_pack_toml_with_meta`.
-    let toml_out = apply_import_license_fallback(
-        report.to_pack_toml(&pack_id, &edition, &process_slug, sqrt_s_tev, matching)?,
-        &license,
-    );
+    let meta = build_import_meta(&input_path, &raw, &license);
+    let toml_out = report.to_pack_toml_with_meta(
+        &pack_id,
+        &edition,
+        &process_slug,
+        sqrt_s_tev,
+        matching,
+        &meta,
+    )?;
     Pack::from_toml_str(&toml_out, |_| None)?;
     if let Some(out) = output_path {
         write_output_file(&out, &toml_out)?;
@@ -1763,11 +1749,8 @@ fn cmd_import_xsdb(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         )?,
     };
 
-    // TODO(stage-b-merge): pass ImportMeta (with `license`, input path, sha256) to `to_pack_toml_with_meta`.
-    let toml_out = apply_import_license_fallback(
-        report.to_pack_toml(&pack_id, &edition, resolved_sqrt_s)?,
-        &license,
-    );
+    let meta = build_import_meta(&input_path, &raw, &license);
+    let toml_out = report.to_pack_toml_with_meta(&pack_id, &edition, resolved_sqrt_s, &meta)?;
     Pack::from_toml_str(&toml_out, |_| None)?;
     if let Some(out) = output_path {
         write_output_file(&out, &toml_out)?;
@@ -1881,9 +1864,15 @@ fn cmd_import_susy_wg(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             .into())
         }
     };
-    // TODO(stage-b-merge): pass ImportMeta (with `license`, input path, sha256) to `import_susy_wg_json_with_meta`.
-    let mut imported = import_susy_wg_json(&raw, &pack_id, &edition, resolved_sqrt_s, fmt)?;
-    imported.pack_toml = apply_import_license_fallback(imported.pack_toml, &license);
+    let meta = build_import_meta(&input_path, &raw, &license);
+    let imported =
+        import_susy_wg_json_with_meta(&raw, &pack_id, &edition, resolved_sqrt_s, fmt, &meta)?;
+    if imported.skipped_points > 0 {
+        io.err_fmtln(format_args!(
+            "warning: skipped {} invalid (NaN/non-positive) SUSY-WG grid point(s)",
+            imported.skipped_points
+        ));
+    }
     Pack::from_toml_str(&imported.pack_toml, |k| {
         imported.tables.get(k).map(String::as_str)
     })?;
@@ -1914,7 +1903,8 @@ fn cmd_import_susy_wg(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 }
 
 fn infer_susy_wg_energy_tev(raw: &str) -> CliResult<Option<f64>> {
-    let root: serde_json::Value = serde_json::from_str(raw)?;
+    let sanitized = crate::import::susy_wg::sanitize_bare_nonfinite_json(raw);
+    let root: serde_json::Value = serde_json::from_str(&sanitized)?;
     let objs: Vec<&serde_json::Map<String, serde_json::Value>> = match &root {
         serde_json::Value::Object(m) => vec![m],
         serde_json::Value::Array(arr) => {
