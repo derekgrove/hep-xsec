@@ -421,12 +421,41 @@ impl Derivation {
                 pchip_slopes,
                 ..
             } => {
-                if !t.is_finite() || !query.is_finite() {
+                if !t.is_finite() || *t < -1e-12 || *t > 1.0 + 1e-12 {
                     return Err(XsecError::InvalidValue {
                         field: "interpolation_t",
                         value: *t,
-                        reason: "interpolation parameter must be finite",
+                        reason: "interpolation parameter t must be finite and within [0, 1]",
                     });
+                }
+                if !query.is_finite() {
+                    return Err(XsecError::InvalidValue {
+                        field: "interpolation_query",
+                        value: *query,
+                        reason: "interpolation query must be finite",
+                    });
+                }
+                if let (Some(x0), Some(x1)) = (lower.coord(axis), upper.coord(axis)) {
+                    let u0 = axis_transform(*scale, x0)?;
+                    let u1 = axis_transform(*scale, x1)?;
+                    let u_q = axis_transform(*scale, *query)?;
+                    let h = u1 - u0;
+                    if !h.is_finite() || h <= 0.0 {
+                        return Err(XsecError::InvalidValue {
+                            field: "interpolation_h",
+                            value: h,
+                            reason: "bracketing interval width must be strictly positive",
+                        });
+                    }
+                    let expected_t = (u_q - u0) / h;
+                    if (*t - expected_t).abs() > 1e-9 {
+                        return Err(XsecError::InvalidValue {
+                            field: "interpolation_t",
+                            value: *t,
+                            reason:
+                                "interpolation parameter t disagrees with bracketing coordinates",
+                        });
+                    }
                 }
                 let v0 = lower.recompute_value()?;
                 let v1 = upper.recompute_value()?;
@@ -968,14 +997,7 @@ impl Derivation {
                 value,
             } => {
                 let (inner_lhs, inner_rhs) = inner.format_plain_expr();
-                if matches!(
-                    inner.as_ref(),
-                    Self::Interpolated {
-                        method: InterpMethod::Pchip,
-                        pchip_slopes: Some(_),
-                        ..
-                    }
-                ) {
+                if matches!(inner.as_ref(), Self::Interpolated { .. }) {
                     (
                         format!("{inner_lhs} * ({factor} {to}/{from})"),
                         format!("{inner_rhs}; * {factor} {to}/{from} = {value} {to}"),
@@ -1049,7 +1071,7 @@ impl Derivation {
             } => {
                 let sym = symbol.clone().unwrap_or_else(|| {
                     format!(
-                        "\\mathrm{{{}}}",
+                        "\\text{{{}}}",
                         escape_latex(&format_entry_label(pack_id, edition, entry_id))
                     )
                 });
@@ -1058,7 +1080,7 @@ impl Derivation {
                 } else {
                     let cs: Vec<String> = coords
                         .iter()
-                        .map(|(k, v)| format!("\\mathrm{{{}}} = {v}", escape_latex(k)))
+                        .map(|(k, v)| format!("\\text{{{}}} = {v}", escape_latex(k)))
                         .collect();
                     format!("{sym}({})", cs.join(",\\,"))
                 };
@@ -1078,7 +1100,7 @@ impl Derivation {
             } => {
                 let sym = symbol.clone().unwrap_or_else(|| {
                     format!(
-                        "\\mathrm{{{}}}",
+                        "\\text{{{}}}",
                         escape_latex(&format_entry_label(pack_id, edition, entry_id))
                     )
                 });
@@ -1150,11 +1172,11 @@ impl Derivation {
             } => {
                 let sym = symbol.clone().unwrap_or_else(|| {
                     format!(
-                        "\\mathrm{{{}}}",
+                        "\\text{{{}}}",
                         escape_latex(&format_entry_label(pack_id, edition, entry_id))
                     )
                 });
-                let lhs = format!("{sym}(\\mathrm{{{}}} = {query})", escape_latex(axis));
+                let lhs = format!("{sym}(\\text{{{}}} = {query})", escape_latex(axis));
                 let rhs = if lower.value() <= 0.0 || upper.value() <= 0.0 {
                     format!(
                         "(1 - {t:.6})\\times {} + {t:.6}\\times {} = {}",
@@ -1209,6 +1231,24 @@ impl Derivation {
                 unit,
                 value,
             } => {
+                let mut symbol_labels: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+                for f in factors {
+                    let sym = match &f.node {
+                        Self::Transcribed {
+                            symbol: Some(s), ..
+                        }
+                        | Self::Derived {
+                            symbol: Some(s), ..
+                        }
+                        | Self::Interpolated {
+                            symbol: Some(s), ..
+                        } => Some(s.as_str()),
+                        _ => None,
+                    };
+                    if let Some(s) = sym {
+                        symbol_labels.entry(s).or_default().insert(f.label.as_str());
+                    }
+                }
                 let sym_parts: Vec<String> = factors
                     .iter()
                     .map(|f| {
@@ -1221,8 +1261,13 @@ impl Derivation {
                             }
                             | Self::Interpolated {
                                 symbol: Some(s), ..
-                            } => s.clone(),
-                            _ => format!("\\mathrm{{{}}}", escape_latex(&f.label)),
+                            } if symbol_labels
+                                .get(s.as_str())
+                                .is_some_and(|labels| labels.len() == 1) =>
+                            {
+                                s.clone()
+                            }
+                            _ => format!("\\text{{{}}}", escape_latex(&f.label)),
                         };
                         if f.power == 1 {
                             base
@@ -1237,6 +1282,8 @@ impl Derivation {
                         let v = f.node.value();
                         if f.power == 1 {
                             format!("{v}")
+                        } else if v < 0.0 {
+                            format!("({v})^{{{}}}", f.power)
                         } else {
                             format!("{v}^{{{}}}", f.power)
                         }
@@ -1273,14 +1320,7 @@ impl Derivation {
                 value,
             } => {
                 let (inner_lhs, inner_rhs) = inner.format_latex_expr();
-                if matches!(
-                    inner.as_ref(),
-                    Self::Interpolated {
-                        method: InterpMethod::Pchip,
-                        pchip_slopes: Some(_),
-                        ..
-                    }
-                ) {
+                if matches!(inner.as_ref(), Self::Interpolated { .. }) {
                     (
                         format!("{inner_lhs} \\times {factor}\\,\\mathrm{{{to}/{from}}}"),
                         format!(
@@ -1307,7 +1347,7 @@ impl Derivation {
                 ..
             } => (
                 format!(
-                    "\\sigma_{{\\mathrm{{gen}}}}(\\mathrm{{{}}})",
+                    "\\sigma_{{\\mathrm{{gen}}}}(\\text{{{}}})",
                     escape_latex(sample)
                 ),
                 format_val_latex(*value, Some(*unit)),
@@ -1321,7 +1361,7 @@ impl Derivation {
                 ..
             } => (
                 format!(
-                    "\\mathrm{{{}}}",
+                    "\\text{{{}}}",
                     escape_latex(&format_entry_label(pack_id, edition, entry_id))
                 ),
                 format_val_latex(*value, *unit),
@@ -1333,7 +1373,7 @@ impl Derivation {
                 ..
             } => (
                 format!(
-                    "\\sigma_{{\\mathrm{{eff}}}}(\\mathrm{{{}}})",
+                    "\\sigma_{{\\mathrm{{eff}}}}(\\text{{{}}})",
                     escape_latex(sample)
                 ),
                 format!(
@@ -1348,10 +1388,10 @@ impl Derivation {
                 ..
             } => {
                 let rhs = match unit_label {
-                    Some(u) => format!("{value}\\,\\mathrm{{{}}}", escape_latex(u)),
+                    Some(u) => format!("{value}\\,\\text{{{}}}", escape_latex(u)),
                     None => format!("{value}"),
                 };
-                (format!("\\mathrm{{{}}}", escape_latex(label)), rhs)
+                (format!("\\text{{{}}}", escape_latex(label)), rhs)
             }
         }
     }
@@ -1945,6 +1985,7 @@ fn collect_non_pack_source_keys(deriv: &Derivation, out: &mut BTreeSet<String>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "bundled-packs")]
     use crate::export::bib::{bibtex_cite_key, cited_keys};
     use crate::interp::Grid1D;
     use crate::process::{AxisSpec, GridDatum};

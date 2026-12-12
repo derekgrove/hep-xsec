@@ -140,6 +140,13 @@ pub struct UncComponent {
 impl UncComponent {
     pub fn new(down: f64, up: f64, correlation: Option<String>) -> Result<Self> {
         let rel = AsymRel::new(down, up)?;
+        if let Some(tag) = &correlation {
+            if tag.trim().is_empty() {
+                return Err(XsecError::InvalidUncertainty(
+                    "uncertainty correlation tag must be non-empty when specified".to_string(),
+                ));
+            }
+        }
         Ok(Self {
             down: rel.down,
             up: rel.up,
@@ -196,6 +203,13 @@ impl TheoryUnc {
                     "component '{name}' has invalid bounds (down={}, up={})",
                     c.down, c.up
                 )));
+            }
+            if let Some(tag) = &c.correlation {
+                if tag.trim().is_empty() {
+                    return Err(XsecError::InvalidUncertainty(format!(
+                        "component '{name}' has an empty or whitespace-only correlation tag"
+                    )));
+                }
             }
         }
         if let Some(gt) = self.given_total {
@@ -337,16 +351,17 @@ impl TheoryUnc {
         });
         let coalesce_pdf_alphas = any_has_pdf_alphas && any_has_split_pdf;
 
-        struct NormalizedTerm<'a> {
-            pack_id: &'a str,
-            abs_xsec_pb: f64,
+        struct NormalizedTerm {
+            xsec_pb: f64,
             total_rule: TotalRule,
             term_total: AsymRel,
             quadrature_exact: bool,
             components: BTreeMap<String, UncComponent>,
-            coalesced_from_pdf: bool,
-            coalesced_from_alphas: bool,
         }
+
+        let unique_packs: BTreeSet<&str> = terms.iter().map(|t| t.pack_id).collect();
+        let cross_pack = unique_packs.len() > 1;
+        let first_pack = terms[0].pack_id;
 
         let mut norm_terms = Vec::with_capacity(terms.len());
         for term in terms {
@@ -365,22 +380,56 @@ impl TheoryUnc {
                 quadrature_exact = true;
             }
 
-            // (b) Coalesce `pdf`/`alphas` into `pdf_alphas` when mixed across terms.
-            let mut coalesced_from_pdf = false;
-            let mut coalesced_from_alphas = false;
+            // (b) Cross-pack correlation safety check BEFORE coalescing `pdf`/`alphas` into
+            // `pdf_alphas` so an untagged `alphas` can never piggyback on `pdf`'s tag.
+            if cross_pack {
+                for (comp_name, comp) in &comps {
+                    let declared = comp.correlation.is_some()
+                        || declared_cross_pack_tags.contains(comp_name)
+                        || (coalesce_pdf_alphas
+                            && matches!(comp_name.as_str(), "pdf" | "alphas")
+                            && declared_cross_pack_tags.contains("pdf_alphas"));
+                    if !declared {
+                        let other = unique_packs
+                            .iter()
+                            .copied()
+                            .find(|&p| p != term.pack_id)
+                            .unwrap_or(first_pack);
+                        return Err(XsecError::UncorrelatedCrossPackSum {
+                            left_pack: term.pack_id.to_string(),
+                            right_pack: other.to_string(),
+                            component: comp_name.clone(),
+                        });
+                    }
+                }
+            }
+
+            // (c) Coalesce `pdf`/`alphas` into `pdf_alphas` when mixed across terms.
+            // Only preserve a correlation tag when both agree (or only one of the two exists) —
+            // never promote an untagged or differently-tagged `alphas` to `pdf`'s tag.
             if coalesce_pdf_alphas && !comps.contains_key("pdf_alphas") {
                 let pdf_opt = comps.remove("pdf");
                 let alphas_opt = comps.remove("alphas");
                 if pdf_opt.is_some() || alphas_opt.is_some() {
-                    coalesced_from_pdf = pdf_opt.is_some();
-                    coalesced_from_alphas = alphas_opt.is_some();
-                    let (pd, pu, pcorr) = match pdf_opt {
-                        Some(c) => (c.down, c.up, c.correlation),
-                        None => (0.0, 0.0, None),
+                    let corr = match (&pdf_opt, &alphas_opt) {
+                        (Some(p), Some(a)) => {
+                            if p.correlation == a.correlation {
+                                p.correlation.clone()
+                            } else {
+                                None
+                            }
+                        }
+                        (Some(p), None) => p.correlation.clone(),
+                        (None, Some(a)) => a.correlation.clone(),
+                        (None, None) => None,
                     };
-                    let (ad, au, acorr) = match alphas_opt {
-                        Some(c) => (c.down, c.up, c.correlation),
-                        None => (0.0, 0.0, None),
+                    let (pd, pu) = match pdf_opt {
+                        Some(c) => (c.down, c.up),
+                        None => (0.0, 0.0),
+                    };
+                    let (ad, au) = match alphas_opt {
+                        Some(c) => (c.down, c.up),
+                        None => (0.0, 0.0),
                     };
                     let (dn, up) = match term.unc.total_rule {
                         TotalRule::Linear => (pd + ad, pu + au),
@@ -389,94 +438,63 @@ impl TheoryUnc {
                             (libm::sqrt(pd * pd + ad * ad), libm::sqrt(pu * pu + au * au))
                         }
                     };
-                    let corr = pcorr.or(acorr);
                     comps.insert("pdf_alphas".to_string(), UncComponent::new(dn, up, corr)?);
                 }
             }
 
             norm_terms.push(NormalizedTerm {
-                pack_id: term.pack_id,
-                abs_xsec_pb: term.xsec.pb().abs(),
+                xsec_pb: term.xsec.pb(),
                 total_rule: term.unc.total_rule,
                 term_total,
                 quadrature_exact,
                 components: comps,
-                coalesced_from_pdf,
-                coalesced_from_alphas,
             });
         }
 
-        // Cross-pack correlation safety check: if distinct packs appear, every component present
-        // across normalized terms (including `"total"` from empty-component Given terms) must have
-        // an explicit correlation tag or be listed in `declared_cross_pack_tags`.
-        let unique_packs: BTreeSet<&str> = terms.iter().map(|t| t.pack_id).collect();
-        let cross_pack = unique_packs.len() > 1;
-        if cross_pack {
-            let first_pack = terms[0].pack_id;
-            for nt in &norm_terms {
-                for (comp_name, comp) in &nt.components {
-                    let mut declared =
-                        comp.correlation.is_some() || declared_cross_pack_tags.contains(comp_name);
-                    if !declared && comp_name == "pdf_alphas" {
-                        if nt.coalesced_from_pdf && nt.coalesced_from_alphas {
-                            declared = declared_cross_pack_tags.contains("pdf")
-                                && declared_cross_pack_tags.contains("alphas");
-                        } else if nt.coalesced_from_pdf {
-                            declared = declared_cross_pack_tags.contains("pdf");
-                        } else if nt.coalesced_from_alphas {
-                            declared = declared_cross_pack_tags.contains("alphas");
-                        }
-                    }
-                    if !declared {
-                        let other = unique_packs
-                            .iter()
-                            .copied()
-                            .find(|&p| p != nt.pack_id)
-                            .unwrap_or(first_pack);
-                        return Err(XsecError::UncorrelatedCrossPackSum {
-                            left_pack: nt.pack_id.to_string(),
-                            right_pack: other.to_string(),
-                            component: comp_name.clone(),
-                        });
+        // Aggregate per component name using SIGNED `xsec_pb` so correlated opposite-sign
+        // interference terms cancel linearly within each correlation tag:
+        //   Some(tag) -> sum signed `xsec_pb * rel` linearly
+        //   None      -> each term is an independent quadrature group
+        // Then combine distinct correlation groups in quadrature.
+        let mut all_names: BTreeSet<String> = BTreeSet::new();
+        let mut tag_comp_names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut tag_term_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for nt in &norm_terms {
+            let mut seen_in_term: BTreeSet<&str> = BTreeSet::new();
+            for (name, comp) in &nt.components {
+                all_names.insert(name.clone());
+                if let Some(tag) = &comp.correlation {
+                    tag_comp_names
+                        .entry(tag.clone())
+                        .or_default()
+                        .insert(name.clone());
+                    if seen_in_term.insert(tag.as_str()) {
+                        *tag_term_counts.entry(tag.clone()).or_insert(0) += 1;
                     }
                 }
             }
         }
-
-        // Aggregate per component name:
-        // Within each component name, group contributions by correlation tag:
-        //   Some(tag) -> sum linearly in absolute pb
-        //   None      -> each term is an independent quadrature group
-        // Then combine distinct correlation groups in quadrature.
-        let mut all_names: BTreeSet<String> = BTreeSet::new();
-        for nt in &norm_terms {
-            for name in nt.components.keys() {
-                all_names.insert(name.clone());
-            }
-        }
+        let has_cross_name_tag = tag_comp_names.values().any(|names| names.len() > 1);
+        let multi_term_tags: BTreeSet<String> = tag_term_counts
+            .into_iter()
+            .filter_map(|(tag, cnt)| (cnt > 1).then_some(tag))
+            .collect();
 
         let mut combined_components = BTreeMap::new();
-        let mut corr_excess_dn2 = 0.0;
-        let mut corr_excess_up2 = 0.0;
-
         for name in &all_names {
-            let mut tagged_abs: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-            let mut tagged_sq_abs: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-            let mut untagged_abs: Vec<(f64, f64)> = Vec::new();
+            let mut tagged_signed: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+            let mut untagged_signed: Vec<(f64, f64)> = Vec::new();
             let mut single_tag: Option<Option<&str>> = None;
 
             for nt in &norm_terms {
                 if let Some(comp) = nt.components.get(name) {
-                    let abs_dn = nt.abs_xsec_pb * comp.down;
-                    let abs_up = nt.abs_xsec_pb * comp.up;
+                    let signed_dn = nt.xsec_pb * comp.down;
+                    let signed_up = nt.xsec_pb * comp.up;
                     match &comp.correlation {
                         Some(tag) => {
-                            let entry = tagged_abs.entry(tag.clone()).or_insert((0.0, 0.0));
-                            entry.0 += abs_dn;
-                            entry.1 += abs_up;
-                            let sq_entry = tagged_sq_abs.entry(tag.clone()).or_insert((0.0, 0.0));
-                            sq_entry.0 += abs_dn * abs_dn;
-                            sq_entry.1 += abs_up * abs_up;
+                            let entry = tagged_signed.entry(tag.clone()).or_insert((0.0, 0.0));
+                            entry.0 += signed_dn;
+                            entry.1 += signed_up;
                             single_tag = match single_tag {
                                 None => Some(Some(tag.as_str())),
                                 Some(Some(prev)) if prev == tag => Some(Some(prev)),
@@ -484,7 +502,7 @@ impl TheoryUnc {
                             };
                         }
                         None => {
-                            untagged_abs.push((abs_dn, abs_up));
+                            untagged_signed.push((signed_dn, signed_up));
                             single_tag = Some(None);
                         }
                     }
@@ -493,14 +511,11 @@ impl TheoryUnc {
 
             let mut dn2 = 0.0;
             let mut up2 = 0.0;
-            for (tag, (d, u)) in &tagged_abs {
+            for (d, u) in tagged_signed.values() {
                 dn2 += d * d;
                 up2 += u * u;
-                let (sq_d, sq_u) = tagged_sq_abs[tag];
-                corr_excess_dn2 += (d * d - sq_d).max(0.0);
-                corr_excess_up2 += (u * u - sq_u).max(0.0);
             }
-            for (d, u) in &untagged_abs {
+            for (d, u) in &untagged_signed {
                 dn2 += d * d;
                 up2 += u * u;
             }
@@ -515,31 +530,187 @@ impl TheoryUnc {
             );
         }
 
-        // (c) Preserve exact combination rule semantics:
-        // - All Linear -> Linear
-        // - All Quadrature (including folded empty-component Given) -> Quadrature
-        // - Mixed rules / Envelope / component-bearing Given -> Given with exact total preserving
-        //   each term's true total() plus all cross-term positive correlation covariances.
-        let all_linear = norm_terms.iter().all(|t| t.total_rule == TotalRule::Linear);
-        let all_quad_exact = norm_terms.iter().all(|t| t.quadrature_exact);
+        // Global per-tag signed shifts across all terms & components (for Envelope, Linear with
+        // cross-name tags, and ensuring any combined total dominates every single nuisance tag).
+        let mut all_tag_signed: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+        for nt in &norm_terms {
+            for comp in nt.components.values() {
+                if let Some(tag) = &comp.correlation {
+                    let e = all_tag_signed.entry(tag.clone()).or_insert((0.0, 0.0));
+                    e.0 += nt.xsec_pb * comp.down;
+                    e.1 += nt.xsec_pb * comp.up;
+                }
+            }
+        }
+        let max_tag_dn = all_tag_signed
+            .values()
+            .map(|(d, _)| d.abs())
+            .fold(0.0_f64, f64::max);
+        let max_tag_up = all_tag_signed
+            .values()
+            .map(|(_, u)| u.abs())
+            .fold(0.0_f64, f64::max);
 
-        let unc = if all_linear {
+        // (d) Preserve exact combination rule semantics:
+        // - All Linear -> Linear (or exact Given if a correlation tag spans distinct component names)
+        // - All Envelope -> Envelope (or exact Given if cross-name tags / distinct untagged names)
+        // - All Quadrature (including folded empty-component Given, without cross-name tags) -> Quadrature
+        // - Mixed rules / component-bearing Given -> Given with signed cross-term covariances
+        //   (never clamping individual signed covariances and never injecting inactive Envelope terms).
+        let active_rules: Vec<TotalRule> = norm_terms
+            .iter()
+            .filter(|t| {
+                t.term_total.down > 0.0 || t.term_total.up > 0.0 || !t.components.is_empty()
+            })
+            .map(|t| t.total_rule)
+            .collect();
+        let all_linear = if active_rules.is_empty() {
+            norm_terms.iter().all(|t| t.total_rule == TotalRule::Linear)
+        } else {
+            active_rules.iter().all(|&r| r == TotalRule::Linear)
+        };
+        let all_envelope =
+            !active_rules.is_empty() && active_rules.iter().all(|&r| r == TotalRule::Envelope);
+        let all_quad_exact = norm_terms.iter().all(|t| t.quadrature_exact) && !has_cross_name_tag;
+
+        let unc = if all_linear && !has_cross_name_tag {
             TheoryUnc::new(TotalRule::Linear, None, combined_components)?
+        } else if all_linear {
+            let mut lin_dn: f64 = all_tag_signed.values().map(|(d, _)| d.abs()).sum();
+            let mut lin_up: f64 = all_tag_signed.values().map(|(_, u)| u.abs()).sum();
+            let mut untagged_dn2 = 0.0_f64;
+            let mut untagged_up2 = 0.0_f64;
+            for nt in &norm_terms {
+                let mut u_dn = 0.0_f64;
+                let mut u_up = 0.0_f64;
+                for comp in nt.components.values() {
+                    if comp.correlation.is_none() {
+                        u_dn += nt.xsec_pb * comp.down;
+                        u_up += nt.xsec_pb * comp.up;
+                    }
+                }
+                untagged_dn2 += u_dn * u_dn;
+                untagged_up2 += u_up * u_up;
+            }
+            lin_dn += libm::sqrt(untagged_dn2);
+            lin_up += libm::sqrt(untagged_up2);
+            let given = AsymRel::new(lin_dn / total_pb, lin_up / total_pb)?;
+            TheoryUnc::new(TotalRule::Given, Some(given), combined_components)?
+        } else if all_envelope {
+            // Exact envelope over correlated nuisance groups + quadrature of per-term untagged envelopes.
+            let mut untagged_dn2 = 0.0_f64;
+            let mut untagged_up2 = 0.0_f64;
+            for nt in &norm_terms {
+                let mut u_dn = 0.0_f64;
+                let mut u_up = 0.0_f64;
+                for comp in nt.components.values() {
+                    if comp.correlation.is_none() {
+                        u_dn = u_dn.max((nt.xsec_pb * comp.down).abs());
+                        u_up = u_up.max((nt.xsec_pb * comp.up).abs());
+                    }
+                }
+                untagged_dn2 += u_dn * u_dn;
+                untagged_up2 += u_up * u_up;
+            }
+            let env_dn_rel = max_tag_dn.max(libm::sqrt(untagged_dn2)) / total_pb;
+            let env_up_rel = max_tag_up.max(libm::sqrt(untagged_up2)) / total_pb;
+            let candidate = TheoryUnc::new(TotalRule::Envelope, None, combined_components.clone())?;
+            let cand_tot = candidate.total()?;
+            if (cand_tot.down - env_dn_rel).abs() <= 1e-12
+                && (cand_tot.up - env_up_rel).abs() <= 1e-12
+            {
+                candidate
+            } else {
+                let given = AsymRel::new(env_dn_rel, env_up_rel)?;
+                TheoryUnc::new(TotalRule::Given, Some(given), combined_components)?
+            }
         } else if all_quad_exact {
             TheoryUnc::new(TotalRule::Quadrature, None, combined_components)?
         } else {
-            let mut tot_dn2 = corr_excess_dn2;
-            let mut tot_up2 = corr_excess_up2;
+            // Mixed rules, component-bearing Given, or cross-name correlation tags:
+            // compute signed cross-term covariances without clamping individual cross-terms,
+            // and never allow inactive Envelope components to inject covariance.
+            let mut cov_tag_dn: BTreeMap<String, f64> = BTreeMap::new();
+            let mut cov_tag_dn_sq: BTreeMap<String, f64> = BTreeMap::new();
+            let mut cov_tag_up: BTreeMap<String, f64> = BTreeMap::new();
+            let mut cov_tag_up_sq: BTreeMap<String, f64> = BTreeMap::new();
+            let mut tot_dn2 = 0.0_f64;
+            let mut tot_up2 = 0.0_f64;
+
             for nt in &norm_terms {
-                let ad = nt.abs_xsec_pb * nt.term_total.down;
-                let au = nt.abs_xsec_pb * nt.term_total.up;
+                let ad = nt.xsec_pb * nt.term_total.down;
+                let au = nt.xsec_pb * nt.term_total.up;
                 tot_dn2 += ad * ad;
                 tot_up2 += au * au;
+
+                match nt.total_rule {
+                    TotalRule::Envelope => {
+                        if let Some(tag) = active_envelope_tag(
+                            &nt.components,
+                            nt.term_total.down,
+                            false,
+                            &multi_term_tags,
+                        ) {
+                            *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += ad;
+                            *cov_tag_dn_sq.entry(tag).or_insert(0.0) += ad * ad;
+                        }
+                        if let Some(tag) = active_envelope_tag(
+                            &nt.components,
+                            nt.term_total.up,
+                            true,
+                            &multi_term_tags,
+                        ) {
+                            *cov_tag_up.entry(tag.clone()).or_insert(0.0) += au;
+                            *cov_tag_up_sq.entry(tag).or_insert(0.0) += au * au;
+                        }
+                    }
+                    TotalRule::Linear => {
+                        let mut term_tag_dn: BTreeMap<String, f64> = BTreeMap::new();
+                        let mut term_tag_up: BTreeMap<String, f64> = BTreeMap::new();
+                        for comp in nt.components.values() {
+                            if let Some(tag) = &comp.correlation {
+                                *term_tag_dn.entry(tag.clone()).or_insert(0.0) +=
+                                    nt.xsec_pb * comp.down;
+                                *term_tag_up.entry(tag.clone()).or_insert(0.0) +=
+                                    nt.xsec_pb * comp.up;
+                            }
+                        }
+                        for (tag, d) in term_tag_dn {
+                            *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += d;
+                            *cov_tag_dn_sq.entry(tag).or_insert(0.0) += d * d;
+                        }
+                        for (tag, u) in term_tag_up {
+                            *cov_tag_up.entry(tag.clone()).or_insert(0.0) += u;
+                            *cov_tag_up_sq.entry(tag).or_insert(0.0) += u * u;
+                        }
+                    }
+                    TotalRule::Quadrature | TotalRule::Given => {
+                        for comp in nt.components.values() {
+                            if let Some(tag) = &comp.correlation {
+                                let d = nt.xsec_pb * comp.down;
+                                let u = nt.xsec_pb * comp.up;
+                                *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += d;
+                                *cov_tag_dn_sq.entry(tag.clone()).or_insert(0.0) += d * d;
+                                *cov_tag_up.entry(tag.clone()).or_insert(0.0) += u;
+                                *cov_tag_up_sq.entry(tag.clone()).or_insert(0.0) += u * u;
+                            }
+                        }
+                    }
+                }
             }
-            let given = AsymRel::new(
-                libm::sqrt(tot_dn2) / total_pb,
-                libm::sqrt(tot_up2) / total_pb,
-            )?;
+
+            for (tag, d_sum) in &cov_tag_dn {
+                let sq_d = cov_tag_dn_sq[tag];
+                tot_dn2 += d_sum * d_sum - sq_d;
+            }
+            for (tag, u_sum) in &cov_tag_up {
+                let sq_u = cov_tag_up_sq[tag];
+                tot_up2 += u_sum * u_sum - sq_u;
+            }
+
+            let final_dn = libm::sqrt(tot_dn2.max(0.0)).max(max_tag_dn);
+            let final_up = libm::sqrt(tot_up2.max(0.0)).max(max_tag_up);
+            let given = AsymRel::new(final_dn / total_pb, final_up / total_pb)?;
             TheoryUnc::new(TotalRule::Given, Some(given), combined_components)?
         };
         Ok((total_xsec, unc))
@@ -568,6 +739,24 @@ impl TheoryUnc {
                 unc.total_rule == TotalRule::Quadrature && !unc.components.is_empty();
             if !is_pure_quad && !is_zero_empty {
                 all_pure_quadrature = false;
+            }
+
+            if unc.components.is_empty() {
+                if tot.down > 0.0 || tot.up > 0.0 {
+                    let folded = UncComponent::new(tot.down, tot.up, None)?;
+                    components
+                        .entry("total".to_string())
+                        .and_modify(|existing| {
+                            existing.down = libm::sqrt(
+                                existing.down * existing.down + folded.down * folded.down,
+                            );
+                            existing.up =
+                                libm::sqrt(existing.up * existing.up + folded.up * folded.up);
+                            existing.correlation = None;
+                        })
+                        .or_insert(folded);
+                }
+                continue;
             }
 
             for (k, v) in &unc.components {
@@ -609,6 +798,40 @@ impl TheoryUnc {
     }
 }
 
+/// Return the correlation tag of the active (envelope-defining) component for a `TotalRule::Envelope`
+/// record in either the `down` (`is_up == false`) or `up` (`is_up == true`) direction.
+///
+/// Inactive components strictly smaller than `target` return `None` so they never inject spurious
+/// cross-term covariance in mixed-rule aggregations. If multiple tagged components tie for the exact
+/// maximum, prefers the first tag (in deterministic `BTreeMap` order) that participates in a multi-term
+/// correlation group, otherwise the first active tag.
+pub(crate) fn active_envelope_tag(
+    components: &BTreeMap<String, UncComponent>,
+    target: f64,
+    is_up: bool,
+    multi_term_tags: &BTreeSet<String>,
+) -> Option<String> {
+    if target <= 0.0 {
+        return None;
+    }
+    let tol = 1e-15 * target.max(1.0);
+    let mut first_active_tag: Option<String> = None;
+    for comp in components.values() {
+        let val = if is_up { comp.up } else { comp.down };
+        if (val - target).abs() <= tol {
+            if let Some(tag) = &comp.correlation {
+                if multi_term_tags.contains(tag) {
+                    return Some(tag.clone());
+                }
+                if first_active_tag.is_none() {
+                    first_active_tag = Some(tag.clone());
+                }
+            }
+        }
+    }
+    first_active_tag
+}
+
 /// One term in a correlated process sum (`TheoryUnc::sum_processes`).
 pub struct ProcessSumTerm<'a> {
     pub pack_id: &'a str,
@@ -647,7 +870,9 @@ impl TheoryUnc {
             ));
         }
 
-        // Verify each individual term's derivation is internally consistent and matches `t.xsec`.
+        // Verify each individual term's derivation is internally consistent, carries an explicit
+        // cross-section unit, and matches `t.xsec` (auto-wrapping non-pb units in `UnitConversion`).
+        let mut deriv_terms = Vec::with_capacity(terms.len());
         for (idx, t) in terms.iter().enumerate() {
             let d_val = t.derivation.recompute_value()?;
             let tol = if t.derivation.contains_interpolation() {
@@ -655,12 +880,37 @@ impl TheoryUnc {
             } else {
                 1e-12
             };
-            let denom = t.xsec.pb().abs().max(d_val.abs()).max(1e-30);
-            if (d_val - t.xsec.pb()).abs() / denom > tol {
+            let Some(u) = t.derivation.unit() else {
                 return Err(XsecError::InvalidUncertainty(format!(
-                    "sum term[{idx}] derivation value {d_val} disagrees with xsec {} pb",
+                    "sum term[{idx}] derivation has no cross-section unit (dimensionless); cannot sum in pb"
+                )));
+            };
+            let factor = u.to_pb_factor();
+            let d_val_pb = d_val * factor;
+            if !d_val_pb.is_finite() {
+                return Err(XsecError::InvalidValue {
+                    field: "sum_term_derivation",
+                    value: d_val_pb,
+                    reason: "converted derivation value in pb is not finite",
+                });
+            }
+            let denom = t.xsec.pb().abs().max(d_val_pb.abs()).max(1e-30);
+            if (d_val_pb - t.xsec.pb()).abs() / denom > tol {
+                return Err(XsecError::InvalidUncertainty(format!(
+                    "sum term[{idx}] derivation value {d_val} {u} ({d_val_pb} pb) disagrees with xsec {} pb",
                     t.xsec.pb()
                 )));
+            }
+            if u == crate::units::XsecUnit::Pb {
+                deriv_terms.push(t.derivation.clone());
+            } else {
+                deriv_terms.push(crate::provenance::Derivation::UnitConversion {
+                    from: u,
+                    to: crate::units::XsecUnit::Pb,
+                    factor,
+                    inner: Box::new(t.derivation.clone()),
+                    value: t.xsec.pb(),
+                });
             }
         }
 
@@ -673,7 +923,6 @@ impl TheoryUnc {
             })
             .collect();
         let (xsec, unc) = Self::sum_processes(&plain, declared_cross_pack_tags)?;
-        let deriv_terms = terms.iter().map(|t| t.derivation.clone()).collect();
         let derivation = crate::provenance::Derivation::Sum {
             terms: deriv_terms,
             unit: Some(crate::units::XsecUnit::Pb),
@@ -768,6 +1017,8 @@ fn build_process_sum_unc_notes(
     let mut term_comps: Vec<BTreeMap<String, Option<String>>> = Vec::with_capacity(terms.len());
     let mut all_names: BTreeSet<String> = BTreeSet::new();
     let mut all_linear = true;
+    let mut all_envelope = true;
+    let mut any_active = false;
     let mut all_quad_exact = true;
 
     for (idx, t) in terms.iter().enumerate() {
@@ -786,21 +1037,36 @@ fn build_process_sum_unc_notes(
             }
             quad_exact = true;
         }
-        if t.unc.total_rule != TotalRule::Linear {
-            all_linear = false;
+        let is_active = term_tot.down > 0.0 || term_tot.up > 0.0 || !cmap.is_empty();
+        if is_active {
+            any_active = true;
+            if t.unc.total_rule != TotalRule::Linear {
+                all_linear = false;
+            }
+            if t.unc.total_rule != TotalRule::Envelope {
+                all_envelope = false;
+            }
         }
         if !quad_exact {
             all_quad_exact = false;
         }
         if coalesce_pdf_alphas && !cmap.contains_key("pdf_alphas") {
-            let pcorr = cmap.remove("pdf").flatten();
-            let acorr = cmap.remove("alphas").flatten();
-            if pcorr.is_some()
-                || acorr.is_some()
-                || t.unc.components.contains_key("pdf")
-                || t.unc.components.contains_key("alphas")
-            {
-                cmap.insert("pdf_alphas".to_string(), pcorr.or(acorr));
+            let pdf_opt = cmap.remove("pdf");
+            let alphas_opt = cmap.remove("alphas");
+            if pdf_opt.is_some() || alphas_opt.is_some() {
+                let corr = match (pdf_opt, alphas_opt) {
+                    (Some(pcorr), Some(acorr)) => {
+                        if pcorr == acorr {
+                            pcorr
+                        } else {
+                            None
+                        }
+                    }
+                    (Some(pcorr), None) => pcorr,
+                    (None, Some(acorr)) => acorr,
+                    (None, None) => None,
+                };
+                cmap.insert("pdf_alphas".to_string(), corr);
             }
         }
         for name in cmap.keys() {
@@ -808,6 +1074,7 @@ fn build_process_sum_unc_notes(
         }
         term_comps.push(cmap);
     }
+    let all_envelope = any_active && all_envelope;
 
     for comp_name in &all_names {
         let mut tagged: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -834,7 +1101,12 @@ fn build_process_sum_unc_notes(
             }
         }
         if !untagged.is_empty() && (untagged.len() > 1 || !tagged.is_empty()) {
-            let cross_note = if cross_pack && declared_cross_pack_tags.contains(comp_name) {
+            let declared_cross = declared_cross_pack_tags.contains(comp_name)
+                || (comp_name == "pdf_alphas"
+                    && coalesce_pdf_alphas
+                    && (declared_cross_pack_tags.contains("pdf")
+                        || declared_cross_pack_tags.contains("alphas")));
+            let cross_note = if cross_pack && declared_cross {
                 " (declared cross-pack uncorrelated)"
             } else {
                 ""
@@ -853,7 +1125,7 @@ fn build_process_sum_unc_notes(
         }
     }
 
-    if !all_linear && !all_quad_exact && combined.total_rule == TotalRule::Given {
+    if !all_linear && !all_envelope && !all_quad_exact && combined.total_rule == TotalRule::Given {
         notes.push(
             "mixed total_rule across summed terms: exact combined total preserved in TotalRule::Given"
                 .to_string(),

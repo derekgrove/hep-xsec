@@ -106,6 +106,11 @@ pub struct ReweightEntry {
 impl ReweightEntry {
     /// Validate internal status, `must_reskim`, `scale_factor`, and derivation invariants.
     pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(XsecError::InvalidLock(
+                "reweight entry 'name' must be non-empty".to_string(),
+            ));
+        }
         let expect_blocked = self.status == ReweightStatus::MustReskim;
         if self.must_reskim != expect_blocked {
             return Err(XsecError::InvalidLock(format!(
@@ -163,6 +168,7 @@ impl ReweightEntry {
 /// Complete, auditable reweight plan between two pinned snapshots (`xsec-reweight/0`).
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReweightPlan {
     pub schema: String,
     pub kind: ReweightKind,
@@ -185,13 +191,16 @@ impl ReweightPlan {
                 )));
             }
         }
-        let plan: Self = serde_json::from_value(val)?;
+        let plan: Self = serde_json::from_value(val).map_err(|e| {
+            XsecError::InvalidLock(format!("strict reweight plan JSON validation failed: {e}"))
+        })?;
         if plan.schema != REWEIGHT_SCHEMA {
             return Err(XsecError::InvalidLock(format!(
                 "unsupported reweight plan schema '{}', expected '{REWEIGHT_SCHEMA}'",
                 plan.schema
             )));
         }
+        let mut expected_blocked = Vec::new();
         for (key, entry) in &plan.entries {
             if entry.name != *key || entry.name.trim().is_empty() {
                 return Err(XsecError::InvalidLock(format!(
@@ -199,23 +208,18 @@ impl ReweightPlan {
                     entry.name
                 )));
             }
-            if entry.must_reskim && entry.scale_factor.is_some() {
-                return Err(XsecError::InvalidLock(format!(
-                    "blocked reweight entry '{}' must not carry a scale_factor",
-                    entry.name
-                )));
-            }
-            if let Some(sf) = entry.scale_factor {
-                if !sf.is_finite() || sf <= 0.0 {
-                    return Err(XsecError::InvalidLock(format!(
-                        "reweight entry '{}' has invalid scale_factor={sf}",
-                        entry.name
-                    )));
-                }
+            entry.validate()?;
+            if entry.must_reskim {
+                expected_blocked.push(key.clone());
             }
         }
-        let recomputed_blocked = plan.entries.values().any(|e| e.must_reskim);
-        if plan.any_must_reskim != recomputed_blocked {
+        if plan.blocked_samples != expected_blocked {
+            return Err(XsecError::InvalidLock(format!(
+                "reweight plan blocked_samples ({:?}) disagrees with blocked entries ({:?})",
+                plan.blocked_samples, expected_blocked
+            )));
+        }
+        if plan.any_must_reskim == expected_blocked.is_empty() {
             return Err(XsecError::InvalidLock(
                 "reweight plan any_must_reskim disagrees with entry flags".to_string(),
             ));
@@ -340,24 +344,29 @@ impl ReweightPlan {
         let mut locked_packs: BTreeMap<String, LockedPackRef> = BTreeMap::new();
         let mut sqrt_s_tev: Option<f64> = None;
 
-        // If both locks are supplied for a `LockXsec` plan, verify their digests and rebuild the
+        // For a `LockXsec` plan, ALWAYS verify each supplied lockfile's hash and SHA-256 pin
+        // individually (even if only one lockfile is passed). If both are supplied, rebuild the
         // complete primary-paper derivation tree for `sigma_new / sigma_old`.
         if self.kind == ReweightKind::LockXsec {
-            if let (Some(ol), Some(nl)) = (old_lock, new_lock) {
+            if let Some(ol) = old_lock {
                 verify_lock_hash(ol)?;
-                verify_lock_hash(nl)?;
                 if ol.lock_sha256 != self.old_sha256 {
                     return Err(XsecError::InvalidLock(format!(
                         "old_lock sha256 '{}' does not match reweight plan old_sha256 '{}'",
                         ol.lock_sha256, self.old_sha256
                     )));
                 }
+            }
+            if let Some(nl) = new_lock {
+                verify_lock_hash(nl)?;
                 if nl.lock_sha256 != self.new_sha256 {
                     return Err(XsecError::InvalidLock(format!(
                         "new_lock sha256 '{}' does not match reweight plan new_sha256 '{}'",
                         nl.lock_sha256, self.new_sha256
                     )));
                 }
+            }
+            if let (Some(ol), Some(nl)) = (old_lock, new_lock) {
                 let os = ol.payload.samples.get(sample_name).ok_or_else(|| {
                     XsecError::InvalidLock(format!("sample '{sample_name}' not found in old_lock"))
                 })?;
@@ -548,6 +557,15 @@ pub fn plan_reweight(
                         new_signed: ns.signed,
                     });
                 }
+                if process_changed(os.process.as_deref(), ns.process.as_deref()) {
+                    reasons.push(ReskimReason::SupportChanged {
+                        reason: format!(
+                            "process anchor changed ({} -> {})",
+                            os.process.as_deref().unwrap_or("none"),
+                            ns.process.as_deref().unwrap_or("none")
+                        ),
+                    });
+                }
                 if os.exact_node != ns.exact_node {
                     reasons.push(ReskimReason::SupportChanged {
                         reason: format!(
@@ -555,10 +573,11 @@ pub fn plan_reweight(
                             os.exact_node, ns.exact_node
                         ),
                     });
-                } else if (!os.exact_node || !ns.exact_node) && os.params != ns.params {
+                }
+                if os.params != ns.params {
                     reasons.push(ReskimReason::SupportChanged {
                         reason: format!(
-                            "off-node grid parameters changed ({:?} -> {:?})",
+                            "grid parameters changed ({:?} -> {:?})",
                             os.params, ns.params
                         ),
                     });
@@ -720,6 +739,12 @@ pub fn plan_ledger_reweight(
                         new_sqrt_s_gev: ns.sqrt_s_gev,
                     });
                 }
+                if os.dataset != ns.dataset {
+                    reasons.push(ReskimReason::DatasetChanged {
+                        old: os.dataset.clone(),
+                        new: ns.dataset.clone(),
+                    });
+                }
                 if os.era != ns.era {
                     reasons.push(ReskimReason::EraChanged {
                         old: os.era.clone(),
@@ -730,6 +755,23 @@ pub fn plan_ledger_reweight(
                     reasons.push(ReskimReason::CampaignChanged {
                         old: os.campaign.clone(),
                         new: ns.campaign.clone(),
+                    });
+                }
+                if process_changed(os.process.as_deref(), ns.process.as_deref()) {
+                    reasons.push(ReskimReason::SupportChanged {
+                        reason: format!(
+                            "process anchor changed ({} -> {})",
+                            os.process.as_deref().unwrap_or("none"),
+                            ns.process.as_deref().unwrap_or("none")
+                        ),
+                    });
+                }
+                if os.params != ns.params {
+                    reasons.push(ReskimReason::SupportChanged {
+                        reason: format!(
+                            "grid parameters changed ({:?} -> {:?})",
+                            os.params, ns.params
+                        ),
                     });
                 }
                 if os.signed != ns.signed {
@@ -754,17 +796,23 @@ pub fn plan_ledger_reweight(
 
                 let ov = os.lumi_weight.weight();
                 let nv = ns.lumi_weight.weight();
-                let bad_sign = if !ov.is_finite() || !nv.is_finite() {
-                    true
-                } else if !os.signed && !ns.signed {
-                    ov <= 0.0 || nv <= 0.0
-                } else {
-                    ov == 0.0 || nv == 0.0 || (ov > 0.0) != (nv > 0.0)
-                };
-                if bad_sign {
+                let both_unsigned = !os.signed && !ns.signed;
+                if is_bad_reweight_sign(ov, nv, both_unsigned) {
                     reasons.push(ReskimReason::SignFlipOrNonPositive {
                         old_value: ov,
                         new_value: nv,
+                    });
+                }
+                if is_bad_reweight_sign(os.xsec_pb, ns.xsec_pb, both_unsigned) {
+                    reasons.push(ReskimReason::SignFlipOrNonPositive {
+                        old_value: os.xsec_pb,
+                        new_value: ns.xsec_pb,
+                    });
+                }
+                if is_bad_reweight_sign(os.sum_gen_weights, ns.sum_gen_weights, both_unsigned) {
+                    reasons.push(ReskimReason::SignFlipOrNonPositive {
+                        old_value: os.sum_gen_weights,
+                        new_value: ns.sum_gen_weights,
                     });
                 }
 
@@ -837,6 +885,42 @@ pub fn plan_ledger_reweight(
         any_must_reskim,
         blocked_samples,
     })
+}
+
+fn canonical_process_identity(proc_ref: &str) -> Option<(&str, &str)> {
+    if let Some((pack, _edition, slug)) = crate::lock::parse_process_edition_ref(proc_ref) {
+        return Some((pack, slug));
+    }
+    let (pack, slug) = proc_ref.split_once(':')?;
+    if pack.is_empty() || slug.is_empty() {
+        None
+    } else {
+        Some((pack, slug))
+    }
+}
+
+fn process_changed(old_proc: Option<&str>, new_proc: Option<&str>) -> bool {
+    match (old_proc, new_proc) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some(op), Some(np)) => match (
+            canonical_process_identity(op),
+            canonical_process_identity(np),
+        ) {
+            (Some(oc), Some(nc)) => oc != nc,
+            _ => op != np,
+        },
+    }
+}
+
+fn is_bad_reweight_sign(old_val: f64, new_val: f64, both_unsigned: bool) -> bool {
+    if !old_val.is_finite() || !new_val.is_finite() {
+        true
+    } else if both_unsigned {
+        old_val <= 0.0 || new_val <= 0.0
+    } else {
+        old_val == 0.0 || new_val == 0.0 || (old_val > 0.0) != (new_val > 0.0)
+    }
 }
 
 fn resolve_lock_sample_pb(
