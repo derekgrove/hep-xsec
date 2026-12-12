@@ -46,20 +46,36 @@ impl AsymRel {
 
     /// Convert to Combine asymmetric `lnN` pair `(kappa_down, kappa_up) = (1 - down, 1 + up)`.
     /// Never symmetrizes asymmetric uncertainties (e.g. HH `+7.3% / -21.0%` stays `(0.790, 1.073)`).
-    pub fn to_combine_lnn(self) -> (f64, f64) {
-        (1.0 - self.down, 1.0 + self.up)
+    /// Rejects non-physical downward uncertainties (`down >= 1.0`, which would emit `kappa_down <= 0`).
+    pub fn to_combine_lnn(self) -> Result<(f64, f64)> {
+        let valid = Self::new(self.down, self.up)?;
+        if valid.down >= 1.0 {
+            return Err(XsecError::InvalidUncertainty(format!(
+                "cannot convert down relative uncertainty {} (>= 1.0) to Combine lnN: kappa_down = {} <= 0",
+                valid.down,
+                1.0 - valid.down
+            )));
+        }
+        let kappa_down = 1.0 - valid.down;
+        let kappa_up = 1.0 + valid.up;
+        if !kappa_down.is_finite() || kappa_down <= 0.0 || !kappa_up.is_finite() {
+            return Err(XsecError::InvalidUncertainty(format!(
+                "non-physical Combine lnN pair ({kappa_down}, {kappa_up})"
+            )));
+        }
+        Ok((kappa_down, kappa_up))
     }
 
     /// Convert to a `pyhf` `normsys` dictionary payload (`{"hi": 1 + up, "lo": 1 - down}`).
-    pub fn to_pyhf_normsys(self) -> PyhfNormSys {
-        PyhfNormSys {
-            hi: 1.0 + self.up,
-            lo: 1.0 - self.down,
-        }
+    /// Rejects non-physical downward uncertainties (`down >= 1.0`, which would emit `lo <= 0`).
+    pub fn to_pyhf_normsys(self) -> Result<PyhfNormSys> {
+        let (lo, hi) = self.to_combine_lnn()?;
+        Ok(PyhfNormSys { hi, lo })
     }
 }
 
 /// How uncertainty numbers are expressed in a pack table or scalar record.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UncKind {
@@ -97,6 +113,7 @@ impl UncKind {
 }
 
 /// Working-group prescription for combining uncertainty components into a total.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TotalRule {
@@ -243,11 +260,11 @@ impl TheoryUnc {
     }
 
     pub fn to_combine_lnn(&self) -> Result<(f64, f64)> {
-        Ok(self.total()?.to_combine_lnn())
+        self.total()?.to_combine_lnn()
     }
 
     pub fn to_pyhf_normsys(&self) -> Result<PyhfNormSys> {
-        Ok(self.total()?.to_pyhf_normsys())
+        self.total()?.to_pyhf_normsys()
     }
 
     /// Scale all relative uncertainties linearly by a non-negative finite factor.

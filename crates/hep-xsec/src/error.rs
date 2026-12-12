@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 /// Unified error type for `hep-xsec`.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum XsecError {
     #[error("invalid numeric value for {field}: {value} ({reason})")]
@@ -16,7 +17,7 @@ pub enum XsecError {
     #[error("signed interference sample requires an explicit normalization policy (sum of weights may be near zero or negative)")]
     SignedNormalizationRequired,
 
-    #[error("center-of-mass energy sqrt_s_tev={value} is out of valid range [1.0, 200.0] TeV (did you pass GeV instead of TeV?)")]
+    #[error("center-of-mass energy sqrt_s_tev={value} is out of valid range [0.05, 200.0] TeV (did you pass GeV instead of TeV?)")]
     InvalidSqrtS { value: f64 },
 
     #[error("invalid identifier '{id}': {reason}")]

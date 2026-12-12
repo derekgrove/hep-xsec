@@ -1,6 +1,12 @@
+use std::collections::BTreeMap;
+
 use crate::error::{Result, XsecError};
-use crate::interp::lerp_unc;
-use crate::process::{AxisScale, AxisSpec, EvalResult, GridDatum, InterpMethod, MassMeV};
+use crate::interp::{
+    build_grid_knot_derivation_native, build_leaf_derivation_native, find_exact_axis_node,
+    lerp_unc, wrap_native_to_pb, AxisKey, GridEvalContext,
+};
+use crate::process::{AxisScale, AxisSpec, EvalResult, GridDatum, InterpMethod};
+use crate::provenance::Derivation;
 use crate::units::{CrossSection, XsecUnit};
 
 /// 1D cross-section grid supporting Fritsch–Carlson monotone PCHIP and linear interpolation in `ln(sigma)`.
@@ -8,13 +14,13 @@ use crate::units::{CrossSection, XsecUnit};
 /// Guarantees:
 /// - Exact node hit returns the tabulated cross section and uncertainty **bit-for-bit**.
 /// - Strict `OutOfBounds` refusal (no silent extrapolation).
-/// - Free `|pchip - linear|` error estimate on off-node PCHIP queries.
+/// - Free `|pchip - linear|` error estimate on off-node PCHIP queries (`>= 4` nodes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grid1D {
     pub axis: AxisSpec,
     pub interp: InterpMethod,
     xs: Vec<f64>,
-    xs_mev: Vec<MassMeV>,
+    xs_keys: Vec<AxisKey>,
     us: Vec<f64>,
     ys: Vec<f64>,
     pchip_slopes: Option<Vec<f64>>,
@@ -46,7 +52,7 @@ impl Grid1D {
             });
         }
 
-        let mut xs_mev = Vec::with_capacity(xs.len());
+        let mut xs_keys = Vec::with_capacity(xs.len());
         let mut us = Vec::with_capacity(xs.len());
         let mut ys = Vec::with_capacity(xs.len());
 
@@ -86,7 +92,7 @@ impl Grid1D {
             } else {
                 libm::log(d.xsec.pb())
             };
-            xs_mev.push(MassMeV::from_gev(x)?);
+            xs_keys.push(AxisKey::try_from_f64(x)?);
             us.push(u);
             ys.push(y);
         }
@@ -101,7 +107,7 @@ impl Grid1D {
             axis,
             interp,
             xs,
-            xs_mev,
+            xs_keys,
             us,
             ys,
             pchip_slopes,
@@ -119,6 +125,15 @@ impl Grid1D {
     }
 
     pub fn eval(&self, process_name: &str, x: f64) -> Result<EvalResult> {
+        let ctx = GridEvalContext::standalone(process_name);
+        self.eval_with_context(&ctx, x)
+    }
+
+    pub(crate) fn eval_with_context(
+        &self,
+        ctx: &GridEvalContext<'_>,
+        x: f64,
+    ) -> Result<EvalResult> {
         if !x.is_finite() {
             return Err(XsecError::InvalidValue {
                 field: "axis_query",
@@ -138,22 +153,23 @@ impl Grid1D {
         }
 
         // Exact node hit returns tabulated bits identically under EVERY interpolation mode.
-        let q_mev = MassMeV::from_gev(x)?;
-        if let Ok(exact_idx) = self.xs_mev.binary_search(&q_mev) {
-            if (self.xs[exact_idx] - x).abs() <= 1e-12 * self.xs[exact_idx].abs().max(1.0) {
-                let d = &self.data[exact_idx];
-                return Ok(EvalResult {
-                    xsec: d.xsec,
-                    unc: d.unc.clone(),
-                    interp_err_pb: Some(0.0),
-                    exact_node: true,
-                });
-            }
+        if let Some(exact_idx) = find_exact_axis_node(&self.xs, &self.xs_keys, x) {
+            let d = &self.data[exact_idx];
+            let coords = BTreeMap::from([(self.axis.name.clone(), self.xs[exact_idx])]);
+            let leaf = build_leaf_derivation_native(ctx, coords, d.xsec.pb());
+            let provenance = wrap_native_to_pb(leaf, ctx.native_unit, d.xsec.pb());
+            return Ok(EvalResult {
+                xsec: d.xsec,
+                unc: d.unc.clone(),
+                interp_err_pb: Some(0.0),
+                exact_node: true,
+                provenance,
+            });
         }
 
         if self.interp == InterpMethod::None {
             return Err(XsecError::OutOfSupport {
-                process: process_name.to_string(),
+                process: ctx.entry_id.to_string(),
                 reason: format!(
                     "interp='none' forbids off-node query {}={x} (not on tabulated grid)",
                     self.axis.name
@@ -174,13 +190,43 @@ impl Grid1D {
         let y_linear = self.ys[lo] + t * (self.ys[hi] - self.ys[lo]);
         let unc = lerp_unc(&self.data[lo].unc, &self.data[hi].unc, t)?;
 
+        let lower_coords = BTreeMap::from([(self.axis.name.clone(), self.xs[lo])]);
+        let upper_coords = BTreeMap::from([(self.axis.name.clone(), self.xs[hi])]);
+        let lower_leaf =
+            build_grid_knot_derivation_native(ctx, lower_coords, self.data[lo].xsec.pb());
+        let upper_leaf =
+            build_grid_knot_derivation_native(ctx, upper_coords, self.data[hi].xsec.pb());
+
+        let to_native = |pb: f64| match ctx.native_unit {
+            Some(u) if u != XsecUnit::Pb => pb / u.to_pb_factor(),
+            _ => pb,
+        };
+
         if self.signed {
             let xsec = CrossSection::from_unit_signed(y_linear, XsecUnit::Pb)?;
+            let interp_node = Derivation::Interpolated {
+                pack_id: ctx.pack_id.to_string(),
+                edition: ctx.edition.to_string(),
+                entry_id: ctx.entry_id.to_string(),
+                method: InterpMethod::Linear,
+                axis: self.axis.name.clone(),
+                query: x,
+                scale: self.axis.scale,
+                t,
+                lower: Box::new(lower_leaf),
+                upper: Box::new(upper_leaf),
+                pchip_slopes: None,
+                unit: ctx.native_unit,
+                value: to_native(xsec.pb()),
+                symbol: ctx.symbol.map(str::to_string),
+            };
+            let provenance = wrap_native_to_pb(interp_node, ctx.native_unit, xsec.pb());
             return Ok(EvalResult {
                 xsec,
                 unc,
                 interp_err_pb: None,
                 exact_node: false,
+                provenance,
             });
         }
 
@@ -196,19 +242,55 @@ impl Grid1D {
                 h00 * self.ys[lo] + h10 * h * slopes[lo] + h01 * self.ys[hi] + h11 * h * slopes[hi];
             let sigma_pchip = libm::exp(y_pchip);
             let xsec = CrossSection::from_pb(sigma_pchip)?;
+            let interp_node = Derivation::Interpolated {
+                pack_id: ctx.pack_id.to_string(),
+                edition: ctx.edition.to_string(),
+                entry_id: ctx.entry_id.to_string(),
+                method: InterpMethod::Pchip,
+                axis: self.axis.name.clone(),
+                query: x,
+                scale: self.axis.scale,
+                t,
+                lower: Box::new(lower_leaf),
+                upper: Box::new(upper_leaf),
+                pchip_slopes: Some((slopes[lo], slopes[hi])),
+                unit: ctx.native_unit,
+                value: to_native(xsec.pb()),
+                symbol: ctx.symbol.map(str::to_string),
+            };
+            let provenance = wrap_native_to_pb(interp_node, ctx.native_unit, xsec.pb());
             Ok(EvalResult {
                 xsec,
                 unc,
                 interp_err_pb: Some((sigma_pchip - sigma_linear).abs()),
                 exact_node: false,
+                provenance,
             })
         } else {
             let xsec = CrossSection::from_pb(sigma_linear)?;
+            let interp_node = Derivation::Interpolated {
+                pack_id: ctx.pack_id.to_string(),
+                edition: ctx.edition.to_string(),
+                entry_id: ctx.entry_id.to_string(),
+                method: self.interp,
+                axis: self.axis.name.clone(),
+                query: x,
+                scale: self.axis.scale,
+                t,
+                lower: Box::new(lower_leaf),
+                upper: Box::new(upper_leaf),
+                pchip_slopes: None,
+                unit: ctx.native_unit,
+                value: to_native(xsec.pb()),
+                symbol: ctx.symbol.map(str::to_string),
+            };
+            let provenance = wrap_native_to_pb(interp_node, ctx.native_unit, xsec.pb());
             Ok(EvalResult {
                 xsec,
                 unc,
-                interp_err_pb: Some(0.0),
+                interp_err_pb: None,
                 exact_node: false,
+                provenance,
             })
         }
     }

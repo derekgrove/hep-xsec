@@ -2,10 +2,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, XsecError};
+use crate::lint::LintRule;
+use crate::pack::strip_x_extensions;
 use crate::process::{ChargeConjugate, IncludeTag, SqrtSGeV};
 use crate::units::{CrossSection, XsecUnit};
 
 /// Parton-shower / matrix-element matching scheme declared on a generator sample.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum MatchingScheme {
@@ -85,7 +88,8 @@ pub struct BrLiteral {
     pub source: String,
 }
 
-/// One branching-ratio factor in a binding: either a pack reference (`"pdg-br:w_to_lnu"`) or an explicit tagged literal.
+/// One branching-ratio factor in a binding: either a pack reference (`"pdg-br:w_to_lnu"`, `"pdg-br@2026:w_to_lnu"`) or an explicit tagged literal.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BrTerm {
@@ -106,6 +110,7 @@ pub struct LintSuppression {
 /// Supports two binding forms only:
 /// 1. **Theory-anchored** (`process = Some(...)`): `sigma_process * prod(br) * filter_eff * multiplicity`
 /// 2. **Generator-anchored** (`process = None`, `generator = Some(...)`): `sigma_gen * k_factor * k_ew * prod(br) * filter_eff * multiplicity`
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SampleSpec {
@@ -118,7 +123,7 @@ pub struct SampleSpec {
     pub sqrt_s_tev: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cc: Option<ChargeConjugate>,
-    /// Theory process reference (`pack:slug` or unique alias) for theory-anchored bindings.
+    /// Theory process reference (`pack:slug`, `pack@edition:slug`, or unique alias) for theory-anchored bindings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
     /// Explicit parameter coordinates for 1D/N-D processes (e.g. `m_h = 125.38`, `m_gluino = 2000.0`).
@@ -167,6 +172,7 @@ pub struct RouteRule {
 }
 
 /// Monotonicity expectation for an opt-in `[[family]]` declaration.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MonotonicityExpect {
@@ -252,6 +258,7 @@ pub struct AnalysisDefaults {
 }
 
 /// Severity level for lint rules.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LintLevel {
@@ -282,11 +289,32 @@ pub struct AnalysisManifest {
     pub families: Vec<FamilySpec>,
     #[serde(default, rename = "override")]
     pub overrides: Vec<OverrideSpec>,
+    /// Top-level `x-*` extension fields stripped before strict schema validation.
+    #[serde(skip)]
+    pub extensions: BTreeMap<String, serde_json::Value>,
 }
 
 impl AnalysisManifest {
     pub fn from_toml_str(input: &str) -> Result<Self> {
-        let m: Self = toml::from_str(input)?;
+        let raw_val: toml::Value = toml::from_str(input)?;
+        let mut json_val = serde_json::to_value(raw_val)?;
+
+        // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`
+        // schemas always report "unsupported schema" rather than "unknown field".
+        if let Some(schema_str) = json_val.get("schema").and_then(serde_json::Value::as_str) {
+            if schema_str != "xsec-analysis/0" {
+                return Err(XsecError::InvalidAnalysis(format!(
+                    "unsupported analysis schema '{schema_str}', expected 'xsec-analysis/0'"
+                )));
+            }
+        }
+
+        let extensions = strip_x_extensions(&mut json_val)?;
+        let mut m: Self = serde_json::from_value(json_val).map_err(|e| {
+            XsecError::InvalidAnalysis(format!("strict schema validation failed: {e}"))
+        })?;
+        m.extensions = extensions;
+
         if m.schema != "xsec-analysis/0" {
             return Err(XsecError::InvalidAnalysis(format!(
                 "unsupported analysis schema '{}', expected 'xsec-analysis/0'",
@@ -296,7 +324,31 @@ impl AnalysisManifest {
         if let Some(tev) = m.defaults.sqrt_s_tev {
             SqrtSGeV::from_tev(tev)?;
         }
+        for key in m.lint.keys() {
+            if LintRule::from_token(key).is_none() {
+                return Err(XsecError::InvalidAnalysis(format!(
+                    "unknown lint rule '{key}' in [lint] table"
+                )));
+            }
+        }
         for ov in &m.overrides {
+            if ov.sample.trim().is_empty() {
+                return Err(XsecError::InvalidAnalysis(
+                    "override 'sample' must be non-empty".to_string(),
+                ));
+            }
+            if ov.reason.trim().is_empty() {
+                return Err(XsecError::InvalidAnalysis(format!(
+                    "override for sample '{}' must provide a non-empty 'reason'",
+                    ov.sample
+                )));
+            }
+            if ov.source.trim().is_empty() {
+                return Err(XsecError::InvalidAnalysis(format!(
+                    "override for sample '{}' must provide a non-empty 'source'",
+                    ov.sample
+                )));
+            }
             if !ov.expect_rel_tol.is_finite() || ov.expect_rel_tol < 0.0 {
                 return Err(XsecError::InvalidValue {
                     field: "expect_rel_tol",

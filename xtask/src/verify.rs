@@ -601,6 +601,7 @@ pub fn process_grid_desc(grid: &ProcessGrid) -> String {
         }
         ProcessGrid::RectilinearND(g) => format!("{}D rectilinear", g.axes.len()),
         ProcessGrid::DiscreteND(g) => format!("{}D discrete", g.axes.len()),
+        _ => "other".to_string(),
     }
 }
 

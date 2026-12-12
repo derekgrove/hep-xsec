@@ -204,6 +204,7 @@ fn total_rule_str(rule: TotalRule) -> &'static str {
         TotalRule::Linear => "linear",
         TotalRule::Envelope => "envelope",
         TotalRule::Given => "given",
+        _ => "unknown",
     }
 }
 
@@ -461,10 +462,7 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     all_pack_paths.extend(pack_paths);
 
     let reg = build_registry(&all_pack_paths)?;
-    let opts = LockOptions {
-        strict,
-        ..LockOptions::default()
-    };
+    let opts = LockOptions::new().with_strict(strict);
     let result = build_lock(&manifest, &reg, opts)?;
     let to_stdout = output_path.as_os_str() == "-";
 
@@ -482,6 +480,7 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 LintLevel::Warn => "WARN",
                 LintLevel::Info => "INFO",
                 LintLevel::Allow => "ALLOW",
+                _ => "UNKNOWN",
             };
             let sample_tag = diag
                 .sample

@@ -8,6 +8,7 @@ use crate::lock::{LockFile, LockedFactors, LockedSample, PackRegistry};
 use crate::unc::AsymRel;
 
 /// Output markup format for [`export_table`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LatexTableFormat {
     #[default]
@@ -16,6 +17,7 @@ pub enum LatexTableFormat {
 }
 
 /// Grouping dimension for rows in [`export_table`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LatexGroupBy {
     Era,
@@ -25,6 +27,7 @@ pub enum LatexGroupBy {
 }
 
 /// Cross-section display unit strategy for [`export_table`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LatexUnits {
     Pb,
@@ -35,6 +38,7 @@ pub enum LatexUnits {
 }
 
 /// Configuration for the Analysis Note table exporter ([`export_table`]).
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LatexOptions {
     pub format: LatexTableFormat,
@@ -43,6 +47,42 @@ pub struct LatexOptions {
     pub siunitx: bool,
     pub longtable: bool,
     pub caption: Option<String>,
+}
+
+impl LatexOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_format(mut self, format: LatexTableFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    pub fn with_group_by(mut self, group_by: LatexGroupBy) -> Self {
+        self.group_by = group_by;
+        self
+    }
+
+    pub fn with_units(mut self, units: LatexUnits) -> Self {
+        self.units = units;
+        self
+    }
+
+    pub fn with_siunitx(mut self, siunitx: bool) -> Self {
+        self.siunitx = siunitx;
+        self
+    }
+
+    pub fn with_longtable(mut self, longtable: bool) -> Self {
+        self.longtable = longtable;
+        self
+    }
+
+    pub fn with_caption(mut self, caption: impl Into<String>) -> Self {
+        self.caption = Some(caption.into());
+        self
+    }
 }
 
 impl Default for LatexOptions {
@@ -253,6 +293,9 @@ struct UnitLayout {
 
 impl UnitLayout {
     fn unit_for(&self, xsec_pb: f64) -> RowUnit {
+        if let Some(u) = self.header_unit {
+            return u;
+        }
         match self.mode {
             LatexUnits::Pb => RowUnit::Pb,
             LatexUnits::Fb => RowUnit::Fb,
@@ -285,7 +328,7 @@ fn determine_unit_layout(rows: &[PreparedRow<'_>], mode: LatexUnits) -> UnitLayo
             let mut saw_pb = false;
             let mut saw_fb = false;
             for r in rows {
-                if let Some(xs) = r.xsec_pb {
+                if let Some(xs) = r.xsec_pb.or(r.sample.generator_xsec_pb) {
                     if xs.abs() < 1.0 {
                         saw_fb = true;
                     } else {
@@ -307,10 +350,18 @@ fn prepare_rows<'a>(
     lock: &'a LockFile,
     registry: Option<&PackRegistry>,
 ) -> Result<Vec<PreparedRow<'a>>> {
+    if let Some(reg) = registry {
+        lock.verify_lock_packs(reg)?;
+    }
     let mut out = Vec::with_capacity(lock.payload.samples.len());
     for sample in lock.payload.samples.values() {
         let (xsec_pb, factors, eval_unc, implied_k) = if let Some(xs) = sample.xsec_pb {
-            (Some(xs), sample.factors.clone(), None, sample.implied_k)
+            let fac = if sample.overridden {
+                None
+            } else {
+                sample.factors.clone()
+            };
+            (Some(xs), fac, None, sample.implied_k)
         } else if !sample.overridden {
             if let Some(reg) = registry {
                 if let Some(resolved) = resolve_off_node_sample(sample, reg)? {
@@ -327,7 +378,7 @@ fn prepare_rows<'a>(
                 (None, sample.factors.clone(), None, sample.implied_k)
             }
         } else {
-            (None, sample.factors.clone(), None, sample.implied_k)
+            (None, None, None, sample.implied_k)
         };
 
         let unc_total = match sample.unc.as_ref().or(eval_unc.as_ref()) {
@@ -1206,6 +1257,7 @@ mod tests {
                         label: "NNLO+NNLL".into(),
                     }),
                     exact_node: true,
+                    signed: false,
                     params: BTreeMap::new(),
                     xsec_pb: Some(923.6),
                     generator_xsec_pb: if with_extras { Some(830.0) } else { None },
@@ -1218,6 +1270,8 @@ mod tests {
                         k_ew: 1.0,
                     }),
                     deferred_recipe: None,
+                    deferred_brackets: None,
+                    terms: Vec::new(),
                     implied_k: if with_extras { Some(1.113) } else { None },
                     unc: Some(
                         TheoryUnc::new(

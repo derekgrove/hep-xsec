@@ -101,6 +101,7 @@ pub mod lint;
 pub mod lock;
 pub mod pack;
 pub mod process;
+pub mod provenance;
 pub mod sample;
 pub mod unc;
 pub mod units;
@@ -110,14 +111,18 @@ pub use glob::{CapturePattern, GlobPattern};
 pub use interp::{DiscreteGrid, Grid1D, RectilinearGrid};
 pub use lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
 pub use lock::{
-    build_lock, lock_strict_checked, DeferredRecipe, LockBuildResult, LockFile, LockOptions,
-    LockPayload, LockedFactors, LockedSample, LookupOutcome, PackRegistry,
+    build_lock, lock_strict_checked, DeferredBracket1D, DeferredBrackets, DeferredRecipe,
+    LockBuildResult, LockFile, LockOptions, LockPayload, LockedFactors, LockedPackRef,
+    LockedSample, LockedTerm, LookupOutcome, PackRegistry,
 };
 pub use pack::Pack;
 pub use process::{
     AxisScale, AxisSpec, BranchingRatio, ChargeConjugate, EvalResult, EwOrder, EwTreatment,
     GridDatum, IncludeKind, IncludeTag, Inputs, InterpMethod, MassMeV, Order, Process, ProcessGrid,
     ProcessId, QcdOrder, ResumOrder, SourceEntry, SqrtSGeV,
+};
+pub use provenance::{
+    Derivation, DerivedOp, EntryOrigin, ExplainReport, ProductFactor, SourceKind, UncDerivation,
 };
 pub use sample::{
     AnalysisDefaults, AnalysisManifest, BrLiteral, BrTerm, FamilySpec, GeneratorWitness, LintLevel,
@@ -132,9 +137,12 @@ pub use units::{CrossSection, LumiUnit, Luminosity, SignPolicy, SignedNormPolicy
 pub fn bundled_registry() -> Result<PackRegistry> {
     let mut reg = PackRegistry::new();
     for bp in hep_xsec_data::ALL_PACKS {
-        let pack = Pack::from_toml_str(bp.content, |name| {
+        let mut pack = Pack::from_toml_str(bp.content, |name| {
             bp.tables.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
         })?;
+        if let Some(sup) = bp.superseded_by {
+            pack.superseded_by = Some(sup.to_string());
+        }
         reg.mount(pack)?;
     }
     reg.check_alias_uniqueness()?;

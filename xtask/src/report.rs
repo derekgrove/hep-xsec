@@ -195,11 +195,13 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
                     ChargeConjugate::SelfConjugate => "self",
                     ChargeConjugate::Included => "included",
                     ChargeConjugate::Excluded => "excluded",
+                    _ => "unknown",
                 };
                 let ew = match proc.ew {
                     EwTreatment::None => "none",
                     EwTreatment::IncludedMultiplicative => "incl:mult",
                     EwTreatment::IncludedAdditive => "incl:add",
+                    _ => "unknown",
                 };
                 let nodes = process_grid_desc(&proc.grid);
                 let tref = summary
@@ -249,6 +251,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
                     BranchingRatioGrid::Grid1D { axis, nodes_x, .. } => {
                         format!("1D `{}` ({} nodes)", axis.name, nodes_x.len())
                     }
+                    _ => "other".to_string(),
                 };
                 let tref = summary
                     .br_table_refs
