@@ -626,6 +626,40 @@ class TestCliModule(unittest.TestCase):
             payload = json.loads(res_json.stdout)
             self.assertEqual(payload["schema"], "xsec-export/0")
 
+            # Live Wave-1 wired APIs: to_latex, to_bibtex, diff, check_table
+            cat_a, _ = hx.lock(SAMPLE_MANIFEST_A)
+            tex = cat_a.to_latex(format="latex", group_by="era", units="auto")
+            bib = cat_a.to_bibtex()
+            self.assertIn(cat_a.lock_sha256, tex)
+            self.assertIn("\\cite{", tex)
+            self.assertIn("@article{Czakon:2013goa,", bib)
+
+            manifest_b = (
+                SAMPLE_MANIFEST_A
+                + '\n[[override]]\nsample = "TTto2L2Nu_22EE"\nset = { xsec_pb = 100.0 }\nreason = "Test override"\nsource = "Audit"\n'
+            )
+            cat_b, _ = hx.lock(manifest_b)
+            diff_json = json.loads(hx.diff(cat_a, cat_b, format="json"))
+            self.assertEqual(diff_json["old_lock_sha256"], cat_a.lock_sha256)
+            self.assertEqual(diff_json["new_lock_sha256"], cat_b.lock_sha256)
+            self.assertTrue(len(diff_json["samples"]) >= 1)
+
+            bad_table = (
+                "name,xsec_pb\n"
+                "QCDB_HT-1000to1500,55.15\n"
+                "QCDB_HT-1500to2000,4729.0\n"
+                "QCDB_HT-2000to9999,0.8673\n"
+                "ZeroSample,0.0\n"
+            )
+            chk = json.loads(hx.check_table(bad_table, as_json=True))
+            codes = {f["code"] for f in chk["findings"]}
+            self.assertIn("XS001", codes)
+            self.assertIn("XS013", codes)
+
+            audit_table = f"name,xsec_pb\nTTto2L2Nu_22EE,{cat_a['TTto2L2Nu_22EE'].pb}\n"
+            aud = json.loads(hx.check_table(audit_table, against=cat_a, as_json=True))
+            self.assertEqual(aud["lock_sha256"], cat_a.lock_sha256)
+
 
 if __name__ == "__main__":
     unittest.main()

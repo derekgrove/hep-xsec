@@ -217,4 +217,5 @@ def check_table(
     format: str = "auto",
     against: Optional[Catalog] = None,
     rel_tol: float = 1e-3,
+    as_json: bool = False,
 ) -> str: ...

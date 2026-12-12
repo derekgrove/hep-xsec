@@ -2,14 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use hep_xsec::diff::{diff_locks, DiffFormat};
+use hep_xsec::export::{
+    export_bibtex, export_table, LatexGroupBy, LatexOptions, LatexTableFormat, LatexUnits,
+};
+use hep_xsec::import::{audit_table_against_lock, check_table_str, TableFormat};
 use hep_xsec::{
     build_lock, export, AnalysisManifest, AsymRel, LintDiagnostic, LintLevel, LintReport, LockFile,
     LockOptions, LockedSample, LookupOutcome, Pack, PackRegistry, SqrtSGeV, SuppressedLint,
     TheoryUnc, TotalRule, UncComponent, XsecError, XsecUnit,
 };
-use pyo3::exceptions::{
-    PyFileNotFoundError, PyKeyError, PyNotImplementedError, PyOSError, PyValueError,
-};
+use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 
@@ -938,8 +941,6 @@ impl PyCatalog {
         export::export_csv(&self.lock).map_err(map_err)
     }
 
-    // TODO(wave1-merge): wire `hep_xsec::export::latex::export_table(&self.lock, &opts)`
-    // once `export-cli-dev` (`crates/hep-xsec/src/export/latex.rs`) merges into `main`.
     #[pyo3(signature = (*, format = "latex", group_by = "none", units = "auto", siunitx = false, longtable = false, caption = None))]
     fn to_latex(
         &self,
@@ -950,18 +951,48 @@ impl PyCatalog {
         longtable: bool,
         caption: Option<String>,
     ) -> PyResult<String> {
-        let _ = (format, group_by, units, siunitx, longtable, caption);
-        Err(PyNotImplementedError::new_err(
-            "Catalog.to_latex() will be wired once export::latex merges (Wave-1 merge hook)",
-        ))
+        let table_fmt = match format.to_ascii_lowercase().as_str() {
+            "latex" | "tex" => LatexTableFormat::Latex,
+            "markdown" | "md" => LatexTableFormat::Markdown,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "invalid table format '{other}' (expected 'latex' or 'markdown')"
+                )))
+            }
+        };
+        let group = match group_by.to_ascii_lowercase().as_str() {
+            "era" => LatexGroupBy::Era,
+            "process" => LatexGroupBy::Process,
+            "none" => LatexGroupBy::None,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "invalid group_by '{other}' (expected 'era', 'process', or 'none')"
+                )))
+            }
+        };
+        let unit_mode = match units.to_ascii_lowercase().as_str() {
+            "pb" => LatexUnits::Pb,
+            "fb" => LatexUnits::Fb,
+            "auto" => LatexUnits::Auto,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "invalid units '{other}' (expected 'pb', 'fb', or 'auto')"
+                )))
+            }
+        };
+        let opts = LatexOptions {
+            format: table_fmt,
+            group_by: group,
+            units: unit_mode,
+            siunitx,
+            longtable,
+            caption,
+        };
+        export_table(&self.lock, &opts).map_err(map_err)
     }
 
-    // TODO(wave1-merge): wire `hep_xsec::export::bib::export_bibtex(&self.lock)`
-    // once `export-cli-dev` (`crates/hep-xsec/src/export/bib.rs`) merges into `main`.
-    fn to_bibtex(&self) -> PyResult<String> {
-        Err(PyNotImplementedError::new_err(
-            "Catalog.to_bibtex() will be wired once export::bib merges (Wave-1 merge hook)",
-        ))
+    fn to_bibtex(&self) -> String {
+        export_bibtex(&self.lock)
     }
 
     fn __repr__(&self) -> String {
@@ -1014,31 +1045,62 @@ fn lock_manifest(
     ))
 }
 
-// TODO(wave1-merge): wire `hep_xsec::diff::diff_locks(&old.lock, &new.lock).format(fmt)`
-// once `export-cli-dev` (`crates/hep-xsec/src/diff.rs`) merges into `main`.
 #[pyfunction]
 #[pyo3(signature = (old_lock, new_lock, *, format = "text"))]
 fn diff(old_lock: &PyCatalog, new_lock: &PyCatalog, format: &str) -> PyResult<String> {
-    let _ = (old_lock, new_lock, format);
-    Err(PyNotImplementedError::new_err(
-        "diff() will be wired once hep_xsec::diff merges (Wave-1 merge hook)",
-    ))
+    let diff_fmt = match format.to_ascii_lowercase().as_str() {
+        "text" => DiffFormat::Text,
+        "markdown" | "md" => DiffFormat::Markdown,
+        "json" => DiffFormat::Json,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "invalid diff format '{other}' (expected 'text', 'markdown', or 'json')"
+            )))
+        }
+    };
+    diff_locks(&old_lock.lock, &new_lock.lock)
+        .format(diff_fmt)
+        .map_err(map_err)
 }
 
-// TODO(wave1-merge): wire `hep_xsec::import::table::{check_table_str, audit_table_against_lock}`
-// once `importers-dev` (`crates/hep-xsec/src/import/table.rs`) merges into `main`.
 #[pyfunction]
-#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-3))]
+#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-3, as_json = false))]
 fn check_table(
     table_str: &str,
     format: &str,
     against: Option<&PyCatalog>,
     rel_tol: f64,
+    as_json: bool,
 ) -> PyResult<String> {
-    let _ = (table_str, format, against, rel_tol);
-    Err(PyNotImplementedError::new_err(
-        "check_table() will be wired once hep_xsec::import::table merges (Wave-1 merge hook)",
-    ))
+    let tbl_fmt = match format.to_ascii_lowercase().as_str() {
+        "auto" => TableFormat::Auto,
+        "csv" => TableFormat::Csv,
+        "json" => TableFormat::Json,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "invalid table format '{other}' (expected 'auto', 'csv', or 'json')"
+            )))
+        }
+    };
+    match against {
+        Some(cat) => {
+            let report = audit_table_against_lock(table_str, tbl_fmt, &cat.lock, rel_tol)
+                .map_err(map_err)?;
+            if as_json {
+                report.to_json_pretty().map_err(map_err)
+            } else {
+                Ok(report.to_text())
+            }
+        }
+        None => {
+            let report = check_table_str(table_str, tbl_fmt).map_err(map_err)?;
+            if as_json {
+                report.to_json_pretty().map_err(map_err)
+            } else {
+                Ok(report.to_text())
+            }
+        }
+    }
 }
 
 #[pymodule]
@@ -1057,7 +1119,6 @@ fn _hep_xsec(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCatalog>()?;
     m.add_function(wrap_pyfunction!(lookup, m)?)?;
     m.add_function(wrap_pyfunction!(lock_manifest, m)?)?;
-    // Wave-1 merge hooks (replace NotImplementedError bodies after merging export-cli-dev & importers-dev):
     m.add_function(wrap_pyfunction!(diff, m)?)?;
     m.add_function(wrap_pyfunction!(check_table, m)?)?;
     Ok(())

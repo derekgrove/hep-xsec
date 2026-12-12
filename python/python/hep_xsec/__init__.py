@@ -104,10 +104,7 @@ def diff(
     *,
     format: str = "text",
 ) -> str:
-    """Diff two `xsec-lock/0` catalogs or lockfile paths (`text`, `markdown`, or `json`).
-
-    Note: wired during the Wave-1 merge once `hep_xsec::diff` lands.
-    """
+    """Diff two `xsec-lock/0` catalogs or lockfile paths (`text`, `markdown`, or `json`)."""
     old_cat = old if isinstance(old, Catalog) else Catalog.from_lock(Path(old))
     new_cat = new if isinstance(new, Catalog) else Catalog.from_lock(Path(new))
     return _rust_diff(old_cat, new_cat, format=format)
@@ -119,11 +116,9 @@ def check_table(
     format: str = "auto",
     against: Catalog | PathOrStr | None = None,
     rel_tol: float = 1e-3,
+    as_json: bool = False,
 ) -> str:
-    """Validate an existing CSV/JSON cross-section table (and optionally audit against a lock).
-
-    Note: wired during the Wave-1 merge once `hep_xsec::import::table` lands.
-    """
+    """Validate an existing CSV/JSON cross-section table (and optionally audit against a lock)."""
     table_text = _read_path_or_text(table_path_or_str, param_name="table_path_or_str")
     against_cat: Catalog | None
     if against is None:
@@ -133,7 +128,11 @@ def check_table(
     else:
         against_cat = Catalog.from_lock(Path(against))
     return _rust_check_table(
-        table_text, format=format, against=against_cat, rel_tol=rel_tol
+        table_text,
+        format=format,
+        against=against_cat,
+        rel_tol=rel_tol,
+        as_json=as_json,
     )
 
 

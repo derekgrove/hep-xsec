@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import Catalog, PackRegistry, __version__, load_pack, lock
+from . import Catalog, PackRegistry, __version__, check_table, diff, load_pack, lock
 
 
 def _build_registry(extra_packs: list[str]) -> PackRegistry:
@@ -124,6 +124,61 @@ def _cmd_export(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_diff(ns: argparse.Namespace) -> int:
+    rendered = diff(Path(ns.old_lock), Path(ns.new_lock), format=ns.format)
+    sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
+    return 0
+
+
+def _cmd_table(ns: argparse.Namespace) -> int:
+    cat = Catalog.from_lock(Path(ns.lockfile))
+    rendered = cat.to_latex(
+        format=ns.format,
+        group_by=ns.group_by,
+        units=ns.units,
+        siunitx=ns.siunitx,
+        longtable=ns.longtable,
+        caption=ns.caption,
+    )
+    if ns.bib:
+        Path(ns.bib).write_text(cat.to_bibtex(), encoding="utf-8")
+    if ns.output:
+        Path(ns.output).write_text(rendered, encoding="utf-8")
+    else:
+        sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
+    return 0
+
+
+def _cmd_check(ns: argparse.Namespace) -> int:
+    rendered = check_table(Path(ns.table), format=ns.format, as_json=ns.json)
+    sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
+    if ns.json:
+        payload = json.loads(rendered)
+        has_err = any(
+            f.get("severity") == "deny" for f in payload.get("findings", [])
+        )
+        return 1 if has_err else 0
+    return 1 if "[DENY]" in rendered else 0
+
+
+def _cmd_audit(ns: argparse.Namespace) -> int:
+    rendered = check_table(
+        Path(ns.table),
+        format=ns.format,
+        against=Path(ns.against),
+        rel_tol=ns.rel_tol,
+        as_json=ns.json,
+    )
+    sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
+    if ns.json:
+        payload = json.loads(rendered)
+        has_mismatch = any(
+            r.get("status") != "match" for r in payload.get("rows", [])
+        )
+        return 1 if has_mismatch else 0
+    return 0 if "mismatches: 0" in rendered.lower() else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hep-xsec",
@@ -223,6 +278,75 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output file path (default: stdout)",
     )
 
+    p_diff = sub.add_parser("diff", help="Diff two xsec-lock/0 lockfiles")
+    p_diff.add_argument("old_lock", help="Baseline xsec-lock/0 JSON path")
+    p_diff.add_argument("new_lock", help="Updated xsec-lock/0 JSON path")
+    p_diff.add_argument(
+        "--format",
+        choices=("text", "markdown", "json"),
+        default="text",
+        help="Diff output format",
+    )
+
+    p_table = sub.add_parser(
+        "table", help="Render an Analysis Note LaTeX or Markdown table from a lockfile"
+    )
+    p_table.add_argument("lockfile", help="Path to xsec-lock/0 JSON lockfile")
+    p_table.add_argument(
+        "--format",
+        choices=("latex", "markdown"),
+        default="latex",
+        help="Table format (default: latex)",
+    )
+    p_table.add_argument(
+        "--group-by",
+        choices=("era", "process", "none"),
+        default="none",
+        help="Row grouping (default: none)",
+    )
+    p_table.add_argument(
+        "--units",
+        choices=("pb", "fb", "auto"),
+        default="auto",
+        help="Unit display mode (default: auto)",
+    )
+    p_table.add_argument("--siunitx", action="store_true", help="Format with siunitx")
+    p_table.add_argument("--longtable", action="store_true", help="Use LaTeX longtable")
+    p_table.add_argument("--caption", default=None, help="Custom caption prefix")
+    p_table.add_argument("--bib", default=None, help="Write BibTeX references to path")
+    p_table.add_argument("-o", "--output", default=None, help="Output file path")
+
+    p_check = sub.add_parser(
+        "check", help="Validate an existing CSV/JSON cross-section table"
+    )
+    p_check.add_argument("table", help="Path to CSV or JSON table")
+    p_check.add_argument(
+        "--format",
+        choices=("auto", "csv", "json"),
+        default="auto",
+        help="Table format (default: auto)",
+    )
+    p_check.add_argument("--json", action="store_true", help="Emit JSON report")
+
+    p_audit = sub.add_parser(
+        "audit", help="Audit an existing CSV/JSON table against a frozen lockfile"
+    )
+    p_audit.add_argument("table", help="Path to CSV or JSON table")
+    p_audit.add_argument("--against", required=True, help="Path to xsec-lock/0 lockfile")
+    p_audit.add_argument(
+        "--format",
+        choices=("auto", "csv", "json"),
+        default="auto",
+        help="Table format (default: auto)",
+    )
+    p_audit.add_argument(
+        "--rel-tol",
+        type=float,
+        default=1e-4,
+        help="Relative tolerance for matching cross sections (default: 1e-4)",
+    )
+    p_audit.add_argument("--json", action="store_true", help="Emit JSON report")
+
     return parser
 
 
@@ -238,6 +362,14 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_lock(ns)
         if ns.cmd == "export":
             return _cmd_export(ns)
+        if ns.cmd == "diff":
+            return _cmd_diff(ns)
+        if ns.cmd == "table":
+            return _cmd_table(ns)
+        if ns.cmd == "check":
+            return _cmd_check(ns)
+        if ns.cmd == "audit":
+            return _cmd_audit(ns)
     except (KeyError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

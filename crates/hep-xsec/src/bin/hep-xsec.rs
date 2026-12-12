@@ -12,7 +12,10 @@ use hep_xsec::export::{
     export_bibtex, export_csv, export_csv_resolved, export_json, export_json_resolved,
     export_table, export_table_resolved, LatexGroupBy, LatexOptions, LatexTableFormat, LatexUnits,
 };
-use hep_xsec::import::PmgDatabase;
+use hep_xsec::import::{
+    audit_table_against_lock, check_table_str, import_susy_wg_json, parse_xsdb_json, GenXSecReport,
+    PmgDatabase, SusyWgFormat, TableFormat,
+};
 use hep_xsec::{
     build_lock, AnalysisManifest, LintLevel, LockFile, LockOptions, MatchingScheme, Pack,
     PackRegistry, SqrtSGeV, XsecError,
@@ -825,8 +828,7 @@ fn cmd_import_pmg(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let raw = fs::read_to_string(&input_path)
         .map_err(|e| format!("failed to read '{}': {e}", input_path.display()))?;
     let db = PmgDatabase::parse_str(&raw)?;
-    // TODO(wave1-merge): can delegate to db.to_pack_toml(&pack_id, &edition, sqrt_s_tev, &source_key)
-    let toml_out = pmg_db_to_pack_toml(&db, &pack_id, &edition, sqrt_s_tev, &source_key)?;
+    let toml_out = db.to_pack_toml(&pack_id, &edition, sqrt_s_tev, &source_key)?;
     // Verify emitted pack round-trips cleanly through strict xsec-pack/0 parser.
     Pack::from_toml_str(&toml_out, |_| None)?;
 
@@ -837,70 +839,6 @@ fn cmd_import_pmg(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         print!("{toml_out}");
     }
     Ok(())
-}
-
-fn pmg_db_to_pack_toml(
-    db: &PmgDatabase,
-    pack_id: &str,
-    edition: &str,
-    sqrt_s_tev: f64,
-    source_key: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let mut out = String::new();
-    let _ = writeln!(&mut out, "schema  = \"xsec-pack/0\"");
-    let _ = writeln!(&mut out, "id      = {}", toml_quote(pack_id));
-    let _ = writeln!(&mut out, "edition = {}", toml_quote(edition));
-    let _ = writeln!(&mut out, "license = \"CC-BY-4.0\"");
-    let _ = writeln!(&mut out);
-    let _ = writeln!(&mut out, "[[source]]");
-    let _ = writeln!(&mut out, "key = {}", toml_quote(source_key));
-
-    for row in db.rows() {
-        let slug = sanitize_slug(&format!("dsid_{}_{}", row.key.dsid, row.key.etag));
-        let val = row.cross_section.pb();
-        let _ = writeln!(&mut out);
-        let _ = writeln!(&mut out, "[[process]]");
-        let _ = writeln!(&mut out, "id         = {}", toml_quote(&slug));
-        let _ = writeln!(&mut out, "sqrt_s_tev = {sqrt_s_tev}");
-        let _ = writeln!(&mut out, "cc         = \"included\"");
-        let _ = writeln!(
-            &mut out,
-            "order      = {{ label = \"MC ({})\" }}",
-            escape_toml_str(&row.generator_name)
-        );
-        let _ = writeln!(&mut out, "source     = {}", toml_quote(source_key));
-        let _ = writeln!(&mut out, "unit       = \"pb\"");
-        if val <= 0.0 {
-            let _ = writeln!(&mut out, "signed     = true");
-        }
-        let _ = writeln!(&mut out, "value      = {val}");
-        let _ = writeln!(&mut out, "x-dsid          = {}", row.key.dsid);
-        let _ = writeln!(&mut out, "x-etag          = {}", toml_quote(&row.key.etag));
-        let _ = writeln!(
-            &mut out,
-            "x-physics-short = {}",
-            toml_quote(&row.physics_short)
-        );
-        let _ = writeln!(&mut out, "x-gen-filt-eff  = {}", row.gen_filt_eff);
-        let _ = writeln!(&mut out, "x-k-factor      = {}", row.k_factor);
-        let _ = writeln!(
-            &mut out,
-            "x-generator     = {}",
-            toml_quote(&row.generator_name)
-        );
-        if row.rel_uncert_up > 0.0 || row.rel_uncert_down > 0.0 {
-            let _ = writeln!(&mut out, "[process.unc]");
-            let _ = writeln!(&mut out, "kind       = \"rel\"");
-            let _ = writeln!(&mut out, "total_rule = \"given\"");
-            let _ = writeln!(
-                &mut out,
-                "total      = {{ down = {}, up = {} }}",
-                row.rel_uncert_down, row.rel_uncert_up
-            );
-        }
-    }
-
-    Ok(out)
 }
 
 fn cmd_import_genxsec(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -1175,63 +1113,173 @@ fn cmd_audit(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 // ----------------------------------------------------------------------------
-// Wave-1 merge stubs (1-line replacements upon merging importers-dev)
+// Importer & table-checker dispatch helpers
 // ----------------------------------------------------------------------------
 
 fn run_import_genxsec_stub(
-    _raw: &str,
-    _pack_id: &str,
-    _edition: &str,
-    _process_slug: &str,
-    _sqrt_s_tev: f64,
-    _matching: MatchingScheme,
-    _output_path: Option<&Path>,
+    raw: &str,
+    pack_id: &str,
+    edition: &str,
+    process_slug: &str,
+    sqrt_s_tev: f64,
+    matching: MatchingScheme,
+    output_path: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // TODO(wave1-merge): wire import::genxsec (`GenXSecReport::parse_str(_raw)?.to_pack_toml(...)`)
-    Err("import genxsec will be wired on Wave-1 merge with import::genxsec".into())
+    let report = GenXSecReport::parse_str(raw)?;
+    let toml_out = report.to_pack_toml(pack_id, edition, process_slug, sqrt_s_tev, matching)?;
+    Pack::from_toml_str(&toml_out, |_| None)?;
+    if let Some(out) = output_path {
+        write_output_file(out, &toml_out)?;
+        println!(
+            "Imported GenXSecAnalyzer report into {} (process '{}:{}')",
+            out.display(),
+            pack_id,
+            process_slug
+        );
+    } else {
+        print!("{toml_out}");
+    }
+    Ok(())
 }
 
 fn run_import_xsdb_stub(
-    _raw: &str,
-    _pack_id: &str,
-    _edition: &str,
-    _sqrt_s_tev: f64,
-    _output_path: Option<&Path>,
+    raw: &str,
+    pack_id: &str,
+    edition: &str,
+    sqrt_s_tev: f64,
+    output_path: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // TODO(wave1-merge): wire import::xsdb (`parse_xsdb_json(_raw)?.to_pack_toml(...)`)
-    Err("import xsdb will be wired on Wave-1 merge with import::xsdb".into())
+    let report = parse_xsdb_json(raw)?;
+    if !report.quarantined.is_empty() {
+        eprintln!(
+            "warning: quarantined {} invalid/zero-xsec XSDB record(s)",
+            report.quarantined.len()
+        );
+        for issue in &report.quarantined {
+            eprintln!("  - {}: {}", issue.process_name, issue.message);
+        }
+    }
+    if !report.warnings.is_empty() {
+        eprintln!("note: {} XSDB sanitizer warning(s)", report.warnings.len());
+    }
+    let toml_out = report.to_pack_toml(pack_id, edition, sqrt_s_tev)?;
+    Pack::from_toml_str(&toml_out, |_| None)?;
+    if let Some(out) = output_path {
+        write_output_file(out, &toml_out)?;
+        println!(
+            "Imported {} valid XSDB record(s) into {} ({} quarantined)",
+            report.records.len(),
+            out.display(),
+            report.quarantined.len()
+        );
+    } else {
+        print!("{toml_out}");
+    }
+    Ok(())
 }
 
 fn run_import_susy_wg_stub(
-    _raw: &str,
-    _pack_id: &str,
-    _edition: &str,
-    _sqrt_s_tev: f64,
-    _format: &str,
-    _output_path: Option<&Path>,
+    raw: &str,
+    pack_id: &str,
+    edition: &str,
+    sqrt_s_tev: f64,
+    format: &str,
+    output_path: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // TODO(wave1-merge): wire import::susy_wg (`import_susy_wg_json(...)` + write sibling tables)
-    Err("import susy-wg will be wired on Wave-1 merge with import::susy_wg".into())
+    let fmt = match format {
+        "auto" => SusyWgFormat::Auto,
+        "fuenfundachtzig" => SusyWgFormat::Fuenfundachtzig,
+        "hepi" => SusyWgFormat::Hepi,
+        other => {
+            return Err(format!(
+                "invalid --format '{other}' (expected auto, fuenfundachtzig, or hepi)"
+            )
+            .into())
+        }
+    };
+    let imported = import_susy_wg_json(raw, pack_id, edition, sqrt_s_tev, fmt)?;
+    Pack::from_toml_str(&imported.pack_toml, |k| {
+        imported.tables.get(k).map(String::as_str)
+    })?;
+
+    if let Some(out) = output_path {
+        let base_dir = out.parent().unwrap_or_else(|| Path::new("."));
+        for (rel_path, csv_content) in &imported.tables {
+            let p = Path::new(rel_path);
+            if p.is_absolute()
+                || p.components()
+                    .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+            {
+                return Err(format!("unsafe relative CSV table path '{rel_path}'").into());
+            }
+            write_output_file(&base_dir.join(p), csv_content)?;
+        }
+        write_output_file(out, &imported.pack_toml)?;
+        println!(
+            "Imported {} SUSY-WG process(es) (+ {} CSV table(s)) into {}",
+            imported.process_count,
+            imported.tables.len(),
+            out.display()
+        );
+    } else {
+        if !imported.tables.is_empty() {
+            eprintln!(
+                "warning: {} companion CSV table(s) were generated; pass -o <pack.toml> to write them to disk",
+                imported.tables.len()
+            );
+        }
+        print!("{}", imported.pack_toml);
+    }
+    Ok(())
+}
+
+fn parse_table_format(raw: &str) -> Result<TableFormat, Box<dyn std::error::Error>> {
+    match raw {
+        "auto" => Ok(TableFormat::Auto),
+        "csv" => Ok(TableFormat::Csv),
+        "json" => Ok(TableFormat::Json),
+        other => Err(format!("invalid --format '{other}' (expected auto, csv, or json)").into()),
+    }
 }
 
 fn run_check_table_stub(
-    _raw: &str,
-    _format: &str,
-    _as_json: bool,
+    raw: &str,
+    format: &str,
+    as_json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // TODO(wave1-merge): wire import::table (`check_table_str(_raw, fmt)`)
-    Err("check will be wired on Wave-1 merge with import::table".into())
+    let fmt = parse_table_format(format)?;
+    let report = check_table_str(raw, fmt)?;
+    if as_json {
+        println!("{}", report.to_json_pretty()?);
+    } else {
+        print!("{}", report.to_text());
+    }
+    if report.has_errors() {
+        return Err("table check found error-level issue(s)".into());
+    }
+    Ok(())
 }
 
 fn run_audit_table_stub(
-    _raw: &str,
-    _format: &str,
-    _lock: &LockFile,
-    _rel_tol: f64,
-    _as_json: bool,
+    raw: &str,
+    format: &str,
+    lock: &LockFile,
+    rel_tol: f64,
+    as_json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // TODO(wave1-merge): wire import::table (`audit_table_against_lock(_raw, fmt, _lock, _rel_tol)`)
-    Err("audit will be wired on Wave-1 merge with import::table".into())
+    let fmt = parse_table_format(format)?;
+    let report = audit_table_against_lock(raw, fmt, lock, rel_tol)?;
+    if as_json {
+        println!("{}", report.to_json_pretty()?);
+    } else {
+        print!("{}", report.to_text());
+    }
+    if report.has_mismatches() {
+        return Err(
+            "table audit detected drift or missing/invalid entries against lockfile".into(),
+        );
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -1388,31 +1436,6 @@ fn parse_matching_scheme(raw: &str) -> Result<MatchingScheme, Box<dyn std::error
     }
 }
 
-fn sanitize_slug(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || matches!(lower, '_' | '-' | '.')
-        {
-            out.push(lower);
-        } else {
-            out.push('_');
-        }
-    }
-    if out.is_empty() || !out.as_bytes()[0].is_ascii_alphanumeric() {
-        out.insert(0, 'p');
-    }
-    out
-}
-
-fn escape_toml_str(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-fn toml_quote(s: &str) -> String {
-    format!("\"{}\"", escape_toml_str(s))
-}
-
 fn print_usage() {
     println!("hep-xsec {VERSION} — Offline-first particle physics cross-section toolkit");
     println!();
@@ -1470,8 +1493,9 @@ dataset_number physics_short crossSection genFiltEff kFactor relUncertUP relUnce
 9000123 Signed_Interference_Test -0.125 1.0 1.0 0.0 0.0 Sherpa e9001
 "#;
         let db = PmgDatabase::parse_str(fixture).unwrap();
-        let toml_text =
-            pmg_db_to_pack_toml(&db, "atlas-pmg-test", "mc23", 13.6, "ATLAS:PMGxsecDB").unwrap();
+        let toml_text = db
+            .to_pack_toml("atlas-pmg-test", "mc23", 13.6, "ATLAS:PMGxsecDB")
+            .unwrap();
         let pack = Pack::from_toml_str(&toml_text, |_| None).unwrap();
         assert_eq!(pack.id, "atlas-pmg-test");
         assert_eq!(pack.processes.len(), 3);
