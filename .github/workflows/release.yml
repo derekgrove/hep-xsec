@@ -119,7 +119,7 @@ jobs:
         run: |
           cargo package -p hep-xsec-data
           # hep-xsec depends on hep-xsec-data at the same version, which is not yet on crates.io.
-          cargo package -p hep-xsec --no-verify
+          cargo package -p hep-xsec --no-verify --exclude-lockfile
 
   wheels:
     needs: check

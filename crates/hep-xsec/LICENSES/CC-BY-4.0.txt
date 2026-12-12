@@ -1,0 +1,8 @@
+Creative Commons Attribution 4.0 International (CC BY 4.0)
+
+Bundled physics reference data packs in `crates/hep-xsec-data` are distributed
+under the Creative Commons Attribution 4.0 International License unless an
+individual pack specifies CC0-1.0.
+
+Full license text: https://creativecommons.org/licenses/by/4.0/legalcode
+See `NOTICE` and each pack's `source` metadata for required attributions.

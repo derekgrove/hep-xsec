@@ -358,15 +358,11 @@ fn golden_provenance_ledgers_match_1_to_1_down_to_exact_printed_bits() {
         }
     }
 
-    // Parse both provenance ledgers directly from `crates/hep-xsec-data/provenance/`.
-    let gv: GoldenValuesFile = toml::from_str(include_str!(
-        "../../hep-xsec-data/provenance/golden_values.toml"
-    ))
-    .expect("golden_values.toml parses cleanly");
-    let gb: GoldenBrFile = toml::from_str(include_str!(
-        "../../hep-xsec-data/provenance/golden_br.toml"
-    ))
-    .expect("golden_br.toml parses cleanly");
+    // Parse both provenance ledgers directly from `hep-xsec-data`.
+    let gv: GoldenValuesFile = toml::from_str(hep_xsec_data::GOLDEN_VALUES_TOML)
+        .expect("golden_values.toml parses cleanly");
+    let gb: GoldenBrFile =
+        toml::from_str(hep_xsec_data::GOLDEN_BR_TOML).expect("golden_br.toml parses cleanly");
 
     let mut covered_processes: BTreeSet<(String, String, String, u32)> = BTreeSet::new();
 

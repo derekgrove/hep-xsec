@@ -156,3 +156,9 @@ pub const ALL_PACKS: &[BundledPack] = &[
         tables: INTERIM_2024_TABLES,
     },
 ];
+
+/// Value-as-printed process provenance ledger (`provenance/golden_values.toml`).
+pub const GOLDEN_VALUES_TOML: &str = include_str!("../provenance/golden_values.toml");
+
+/// Value-as-printed branching-ratio provenance ledger (`provenance/golden_br.toml`).
+pub const GOLDEN_BR_TOML: &str = include_str!("../provenance/golden_br.toml");

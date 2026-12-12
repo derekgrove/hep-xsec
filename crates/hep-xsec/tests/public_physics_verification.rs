@@ -207,10 +207,7 @@ fn lhchwg_wh_charge_sum_and_correlated_scale_uncertainty() {
         let expected_corr = wh.eval.unc.components["scale"].correlation.as_deref();
         assert!(expected_corr.is_some());
         assert_eq!(scale.correlation.as_deref(), expected_corr);
-        assert!(matches!(
-            scale.correlation.as_deref(),
-            Some("higgs_wh_scale" | "higgs_vh_scale")
-        ));
+        assert_eq!(scale.correlation.as_deref(), Some("higgs_wh_scale"));
         assert!((scale.down - exp_scale_dn).abs() < 1e-12);
         assert!((scale.up - exp_scale_up).abs() < 1e-12);
 

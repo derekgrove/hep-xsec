@@ -123,7 +123,7 @@ fn test_02_pack_golden_values_and_required_mh() {
         printed: f64,
     }
 
-    let golden_toml = include_str!("../../hep-xsec-data/provenance/golden_values.toml");
+    let golden_toml = hep_xsec_data::GOLDEN_VALUES_TOML;
     let gf: GoldenFile = toml::from_str(golden_toml).unwrap();
     assert!(gf.golden.len() >= 4);
 
