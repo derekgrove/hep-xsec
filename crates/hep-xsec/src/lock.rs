@@ -814,6 +814,17 @@ impl LockedSample {
             )));
         };
 
+        let has_anchor_term = self.terms.iter().any(|t| t.role == "anchor");
+        if (self.process.is_some() || self.generator_xsec_pb.is_some())
+            && brackets.process.is_none()
+            && !has_anchor_term
+        {
+            return Err(XsecError::InvalidLock(format!(
+                "sample '{}' has an off-node N-D or non-1D anchor without 1D bracketing data; provide a PackRegistry to explain it",
+                self.name
+            )));
+        }
+
         let mut factors: Vec<ProductFactor> = Vec::new();
         let mut prod = 1.0_f64;
 
@@ -1190,7 +1201,10 @@ impl LockedSample {
                                     term.power, term.power
                                 ));
                             }
-                            br_ref_uncs.insert(label, (u, term.power.max(1) as usize));
+                            br_ref_uncs
+                                .entry(label)
+                                .and_modify(|(_, c)| *c += term.power.max(1) as usize)
+                                .or_insert((u, term.power.max(1) as usize));
                             continue;
                         }
                     }
@@ -1218,17 +1232,24 @@ impl LockedSample {
             }
         };
 
-        let mut br_uncs = Vec::with_capacity(br_ref_uncs.len());
-        for (u, count) in br_ref_uncs.into_values() {
-            if count > 1 {
-                br_uncs.push(u.scale_linear(count as f64)?);
+        let mut br_scaled: Vec<(String, TheoryUnc)> = Vec::with_capacity(br_ref_uncs.len());
+        for (br_ref, (u, count)) in br_ref_uncs {
+            let scaled = if count > 1 {
+                u.scale_linear(count as f64)?
             } else {
-                br_uncs.push(u);
-            }
+                u
+            };
+            br_scaled.push((br_ref, scaled));
         }
+        let br_factors: Vec<(&str, &TheoryUnc)> =
+            br_scaled.iter().map(|(k, u)| (k.as_str(), u)).collect();
         let eff_unc = match &self.unc {
             Some(u) => Some(u.clone()),
-            None => combine_anchor_and_br_uncs(anchor_unc, &br_uncs)?,
+            None => crate::unc::combine_labelled_sample_uncs(
+                self.process.as_deref(),
+                anchor_unc.as_ref(),
+                &br_factors,
+            )?,
         };
         let unc_deriv = eff_unc
             .as_ref()
@@ -1311,6 +1332,18 @@ fn derivation_from_locked_term(term: &LockedTerm, sample: &LockedSample) -> Deri
 }
 
 fn derivation_from_bracket(bracket: &DeferredBracket1D, signed: bool) -> Result<Derivation> {
+    if bracket.method == InterpMethod::Pchip {
+        return Err(XsecError::InvalidLock(format!(
+            "cannot explain PCHIP interpolated bracket for '{}' without a PackRegistry (full grid knots are required for cubic Hermite slopes)",
+            bracket.reference
+        )));
+    }
+    if bracket.method == InterpMethod::None {
+        return Err(XsecError::InvalidLock(format!(
+            "cannot interpolate off-node bracket for '{}' with interp='none'",
+            bracket.reference
+        )));
+    }
     let (pack_id, edition, slug) = parse_pinned_ref(&bracket.reference)
         .map(|(p, e, s)| (p.to_string(), e.to_string(), s.to_string()))
         .unwrap_or_else(|| (String::new(), String::new(), bracket.reference.clone()));
@@ -1339,7 +1372,8 @@ fn derivation_from_bracket(bracket: &DeferredBracket1D, signed: bool) -> Result<
         )));
     }
     let t = (u_q - u_lo) / h;
-    let value = if signed || bracket.lo_val <= 0.0 || bracket.hi_val <= 0.0 {
+    let use_linear_space = signed || bracket.lo_val <= 0.0 || bracket.hi_val <= 0.0;
+    let value = if use_linear_space {
         bracket.lo_val + t * (bracket.hi_val - bracket.lo_val)
     } else {
         libm::exp(
@@ -1383,7 +1417,7 @@ fn derivation_from_bracket(bracket: &DeferredBracket1D, signed: bool) -> Result<
         lower: Box::new(lower),
         upper: Box::new(upper),
         pchip_slopes: None,
-        value_space: Some(if signed {
+        value_space: Some(if use_linear_space {
             ValueSpace::Linear
         } else {
             ValueSpace::Log
@@ -1542,7 +1576,8 @@ impl LockFile {
 
     /// Parse and strictly verify a lockfile's schema, SHA-256 integrity, and semantic invariants.
     pub fn from_json_str(input: &str) -> Result<Self> {
-        let val: serde_json::Value = serde_json::from_str(input)?;
+        let val: serde_json::Value = serde_json::from_str(input)
+            .map_err(|e| XsecError::InvalidLock(format!("invalid lock JSON: {e}")))?;
 
         // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`
         // schemas always report "unsupported lock schema" rather than "unknown field".
@@ -1565,7 +1600,9 @@ impl LockFile {
             }
         }
 
-        let lock: Self = serde_json::from_value(val)?;
+        let lock: Self = serde_json::from_value(val).map_err(|e| {
+            XsecError::InvalidLock(format!("strict lock JSON validation failed: {e}"))
+        })?;
         if lock.schema != "xsec-lock/0" {
             return Err(XsecError::InvalidLock(format!(
                 "unsupported lock schema '{}', expected 'xsec-lock/0'",
@@ -1740,6 +1777,27 @@ fn validate_lock_semantics(lock: &LockFile) -> Result<()> {
                 )));
             }
         }
+        if let Some(xs) = s.xsec_pb {
+            if !s.terms.is_empty() && !s.overridden {
+                let mut prod = 1.0_f64;
+                for term in &s.terms {
+                    prod *= pow_factor(term.value, term.power)?;
+                }
+                if !prod.is_finite() {
+                    return Err(XsecError::InvalidLock(format!(
+                        "sample '{}' term product overflowed finite range",
+                        s.name
+                    )));
+                }
+                let denom = xs.abs().max(prod.abs()).max(1e-30);
+                if (xs - prod).abs() / denom > 1e-12 {
+                    return Err(XsecError::InvalidLock(format!(
+                        "sample '{}' xsec_pb ({xs}) disagrees with product of terms ({prod})",
+                        s.name
+                    )));
+                }
+            }
+        }
         if let Some(db) = &s.deferred_brackets {
             if let Some(pb_b) = &db.process {
                 validate_deferred_bracket(&s.name, pb_b, s.signed)?;
@@ -1887,6 +1945,11 @@ pub fn build_lock(
     let mut resolved_xsec_for_family: BTreeMap<String, f64> = BTreeMap::new();
 
     for sample in &manifest.samples {
+        if sample.name.trim().is_empty() {
+            return Err(XsecError::InvalidAnalysis(
+                "sample 'name' must be non-empty".to_string(),
+            ));
+        }
         if locked_samples.contains_key(&sample.name) {
             return Err(XsecError::InvalidAnalysis(format!(
                 "duplicate sample name '{}'",
@@ -2286,13 +2349,14 @@ pub fn build_lock(
             }
         }
 
-        let mut br_uncs: Vec<TheoryUnc> = Vec::with_capacity(br_ref_uncs.len());
-        for (u, count) in br_ref_uncs.into_values() {
-            if count > 1 {
-                br_uncs.push(u.scale_linear(count as f64)?);
+        let mut br_scaled: Vec<(String, TheoryUnc)> = Vec::with_capacity(br_ref_uncs.len());
+        for (br_key, (u, count)) in br_ref_uncs {
+            let scaled = if count > 1 {
+                u.scale_linear(count as f64)?
             } else {
-                br_uncs.push(u);
-            }
+                u
+            };
+            br_scaled.push((br_key, scaled));
         }
         let has_applied_br = !sample.br.is_empty();
         let filter_eff = sample.filter_eff.unwrap_or(1.0);
@@ -2699,8 +2763,15 @@ pub fn build_lock(
             }
         }
 
-        // Combine uncertainties across anchor + BRs (independent quadrature; repeated BRs already scaled linearly).
-        let combined_unc = combine_anchor_and_br_uncs(anchor_unc, &br_uncs)?;
+        // Combine uncertainties across anchor + labelled BRs (independent quadrature; repeated BRs already
+        // scaled linearly; implicit pack-derived correlation tags attached at lock-sample finalisation).
+        let br_factors: Vec<(&str, &TheoryUnc)> =
+            br_scaled.iter().map(|(k, u)| (k.as_str(), u)).collect();
+        let combined_unc = crate::unc::combine_labelled_sample_uncs(
+            bound_proc_id.as_deref(),
+            anchor_unc.as_ref(),
+            &br_factors,
+        )?;
 
         // Save suppression tracking for deferred XS018 check after cross-sample lints.
         used_suppressions_by_sample.insert(sample.name.clone(), used_suppressions);
@@ -3202,6 +3273,18 @@ fn extract_bracket_1d(
     else {
         return None;
     };
+    let is_1d_leaf = |node: &Derivation| -> bool {
+        match node {
+            Derivation::Transcribed { coords, .. } => coords.len() == 1,
+            Derivation::UnitConversion { inner, .. } => {
+                matches!(inner.as_ref(), Derivation::Transcribed { coords, .. } if coords.len() == 1)
+            }
+            _ => false,
+        }
+    };
+    if !is_1d_leaf(lower) || !is_1d_leaf(upper) {
+        return None;
+    }
     let lo_x = lower.coord(axis)?;
     let hi_x = upper.coord(axis)?;
     let locator = match lower.as_ref() {
@@ -3232,6 +3315,7 @@ fn extract_bracket_1d(
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn combine_anchor_and_br_uncs(
     anchor_unc: Option<TheoryUnc>,
     br_uncs: &[TheoryUnc],
@@ -3306,7 +3390,9 @@ fn emit_lint_with_tracking(
     if !force_deny {
         if let Some(sname) = sample {
             for (idx, sup) in suppressions.iter().enumerate() {
-                if rule.matches_token(&sup.rule) && !sup.reason.trim().is_empty() {
+                let sample_matches = sup.sample.as_deref().is_none_or(|target| target == sname);
+                if sample_matches && rule.matches_token(&sup.rule) && !sup.reason.trim().is_empty()
+                {
                     used_suppressions.insert(idx);
                     report.suppressed.push(SuppressedLint {
                         code: rule.code().to_string(),

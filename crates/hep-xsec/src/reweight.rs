@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
-use crate::ledger::{verify_lock_hash, LedgerSample, NormLedger};
+use crate::ledger::{is_valid_sha256, verify_lock_hash, LedgerSample, NormLedger};
 use crate::lock::{LockFile, LockedPackRef, LockedSample, PackRegistry};
 use crate::process::SourceEntry;
 use crate::provenance::{Derivation, ExplainReport, ProductFactor};
@@ -148,62 +148,116 @@ pub struct ReweightEntry {
 }
 
 impl ReweightEntry {
-    /// Validate internal status, `must_reskim`, `scale_factor`, and derivation invariants.
+    /// Validate internal status, `must_reskim`, `scale_factor`, ratio, and derivation invariants.
     pub fn validate(&self) -> Result<()> {
         if self.name.trim().is_empty() {
-            return Err(XsecError::InvalidLock(
+            return Err(XsecError::InvalidReweightPlan(
                 "reweight entry 'name' must be non-empty".to_string(),
             ));
         }
         let expect_blocked = self.status == ReweightStatus::MustReskim;
         if self.must_reskim != expect_blocked {
-            return Err(XsecError::InvalidLock(format!(
+            return Err(XsecError::InvalidReweightPlan(format!(
                 "reweight entry '{}' has inconsistent status ({:?}) and must_reskim ({})",
                 self.name, self.status, self.must_reskim
             )));
         }
         if let Some(v) = self.old_value {
             if !v.is_finite() {
-                return Err(XsecError::InvalidValue {
-                    field: "reweight_old_value",
-                    value: v,
-                    reason: "must be finite",
-                });
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' has non-finite old_value ({v})",
+                    self.name
+                )));
             }
         }
         if let Some(v) = self.new_value {
             if !v.is_finite() {
-                return Err(XsecError::InvalidValue {
-                    field: "reweight_new_value",
-                    value: v,
-                    reason: "must be finite",
-                });
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' has non-finite new_value ({v})",
+                    self.name
+                )));
             }
         }
         if self.must_reskim {
             if self.scale_factor.is_some() {
-                return Err(XsecError::InvalidLock(format!(
+                return Err(XsecError::InvalidReweightPlan(format!(
                     "reweight entry '{}' is must_reskim=true but carries a non-null scale_factor",
                     self.name
                 )));
             }
+            if self.derivation.is_some() {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' is must_reskim=true but carries a non-null derivation",
+                    self.name
+                )));
+            }
+            if self.reasons.is_empty() {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' is must_reskim=true but has no reasons",
+                    self.name
+                )));
+            }
         } else {
+            if !self.reasons.is_empty() {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' is safe/unchanged but carries non-empty reskim reasons",
+                    self.name
+                )));
+            }
             let Some(sf) = self.scale_factor else {
-                return Err(XsecError::InvalidLock(format!(
+                return Err(XsecError::InvalidReweightPlan(format!(
                     "reweight entry '{}' is safe/unchanged but missing scale_factor",
                     self.name
                 )));
             };
             if !sf.is_finite() || sf <= 0.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "reweight_scale_factor",
-                    value: sf,
-                    reason: "must be finite and strictly positive",
-                });
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' has invalid scale_factor ({sf}): must be finite and > 0",
+                    self.name
+                )));
             }
-        }
-        if let Some(d) = &self.derivation {
-            let _ = d.recompute_value()?;
+            let (Some(ov), Some(nv)) = (self.old_value, self.new_value) else {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' is safe/unchanged but missing old_value or new_value",
+                    self.name
+                )));
+            };
+            if ov == 0.0 {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' has zero old_value",
+                    self.name
+                )));
+            }
+            let expected_sf = nv / ov;
+            if !expected_sf.is_finite()
+                || expected_sf <= 0.0
+                || (expected_sf - sf).abs() / sf.abs().max(1e-30) > 1e-12
+            {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' scale_factor ({sf}) disagrees with new_value / old_value ({expected_sf})",
+                    self.name
+                )));
+            }
+            if self.status == ReweightStatus::Unchanged && (sf - 1.0).abs() > 1e-12 {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' has status=unchanged but scale_factor={sf} != 1.0",
+                    self.name
+                )));
+            }
+            if let Some(d) = &self.derivation {
+                let d_val = d.recompute_value().map_err(|e| {
+                    XsecError::InvalidReweightPlan(format!(
+                        "reweight entry '{}' derivation failed self-verification: {e}",
+                        self.name
+                    ))
+                })?;
+                if (d_val - sf).abs() / sf.abs().max(1e-30) > 1e-12 {
+                    return Err(XsecError::InvalidReweightPlan(format!(
+                        "reweight entry '{}' derivation value ({d_val}) disagrees with scale_factor ({sf})",
+                        self.name
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -239,24 +293,38 @@ pub struct ReweightPlan {
 }
 
 impl ReweightPlan {
-    /// Seal a [`ReweightPayload`] with its canonical SHA-256 digest.
+    /// Seal a [`ReweightPayload`] with its canonical SHA-256 digest and validate all invariants.
     pub fn from_payload(payload: ReweightPayload) -> Result<Self> {
         let canonical = serde_json::to_vec(&payload)?;
         let digest = crate::import::sha256_hex(&canonical);
-        Ok(Self {
+        let plan = Self {
             schema: REWEIGHT_SCHEMA.to_string(),
             plan_sha256: digest,
             payload,
             meta: BTreeMap::new(),
-        })
+        };
+        plan.verify_hash()?;
+        Ok(plan)
     }
 
-    /// Recompute the canonical payload SHA-256 and verify it matches `self.plan_sha256`.
+    /// Recompute the canonical payload SHA-256 and verify schema, digests, and entry invariants.
     pub fn verify_hash(&self) -> Result<()> {
         if self.schema != REWEIGHT_SCHEMA || self.payload.schema != REWEIGHT_SCHEMA {
             return Err(XsecError::InvalidReweightPlan(format!(
-                "unsupported reweight plan schema '{}', expected '{REWEIGHT_SCHEMA}'",
-                self.schema
+                "unsupported reweight plan schema '{}' / '{}', expected '{REWEIGHT_SCHEMA}'",
+                self.schema, self.payload.schema
+            )));
+        }
+        if !is_valid_sha256(&self.payload.old_sha256) {
+            return Err(XsecError::InvalidReweightPlan(format!(
+                "invalid old_sha256 '{}' (expected 64 lowercase hex chars)",
+                self.payload.old_sha256
+            )));
+        }
+        if !is_valid_sha256(&self.payload.new_sha256) {
+            return Err(XsecError::InvalidReweightPlan(format!(
+                "invalid new_sha256 '{}' (expected 64 lowercase hex chars)",
+                self.payload.new_sha256
             )));
         }
         let expected = crate::import::sha256_hex(&serde_json::to_vec(&self.payload)?);
@@ -266,32 +334,8 @@ impl ReweightPlan {
                 self.plan_sha256
             )));
         }
-        Ok(())
-    }
-
-    /// Deterministic compact canonical JSON bytes.
-    pub fn to_canonical_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(self)?)
-    }
-
-    /// Parse and validate a serialized `xsec-reweight/0` plan from JSON.
-    pub fn from_json_str(input: &str) -> Result<Self> {
-        let val: serde_json::Value = serde_json::from_str(input)?;
-        if let Some(schema_str) = val.get("schema").and_then(serde_json::Value::as_str) {
-            if schema_str != REWEIGHT_SCHEMA {
-                return Err(XsecError::InvalidReweightPlan(format!(
-                    "unsupported reweight plan schema '{schema_str}', expected '{REWEIGHT_SCHEMA}'"
-                )));
-            }
-        }
-        let plan: Self = serde_json::from_value(val).map_err(|e| {
-            XsecError::InvalidReweightPlan(format!(
-                "strict reweight plan JSON validation failed: {e}"
-            ))
-        })?;
-        plan.verify_hash()?;
         let mut expected_blocked = Vec::new();
-        for (key, entry) in &plan.payload.entries {
+        for (key, entry) in &self.payload.entries {
             if entry.name != *key || entry.name.trim().is_empty() {
                 return Err(XsecError::InvalidReweightPlan(format!(
                     "reweight entry key '{key}' does not match entry.name '{}'",
@@ -303,17 +347,54 @@ impl ReweightPlan {
                 expected_blocked.push(key.clone());
             }
         }
-        if plan.payload.blocked_samples != expected_blocked {
+        if self.payload.blocked_samples != expected_blocked {
             return Err(XsecError::InvalidReweightPlan(format!(
                 "reweight plan blocked_samples ({:?}) disagrees with blocked entries ({:?})",
-                plan.payload.blocked_samples, expected_blocked
+                self.payload.blocked_samples, expected_blocked
             )));
         }
-        if plan.payload.any_must_reskim == expected_blocked.is_empty() {
+        if self.payload.any_must_reskim == expected_blocked.is_empty() {
             return Err(XsecError::InvalidReweightPlan(
                 "reweight plan any_must_reskim disagrees with entry flags".to_string(),
             ));
         }
+        Ok(())
+    }
+
+    /// Deterministic compact canonical JSON bytes.
+    pub fn to_canonical_json(&self) -> Result<String> {
+        Ok(serde_json::to_string(self)?)
+    }
+
+    /// Parse and validate a serialized `xsec-reweight/0` plan from JSON.
+    pub fn from_json_str(input: &str) -> Result<Self> {
+        let val: serde_json::Value = serde_json::from_str(input).map_err(|e| {
+            XsecError::InvalidReweightPlan(format!("invalid reweight plan JSON: {e}"))
+        })?;
+        if let Some(schema_str) = val.get("schema").and_then(serde_json::Value::as_str) {
+            if schema_str != REWEIGHT_SCHEMA {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "unsupported reweight plan schema '{schema_str}', expected '{REWEIGHT_SCHEMA}'"
+                )));
+            }
+        }
+        if let Some(payload_schema) = val
+            .get("payload")
+            .and_then(|p| p.get("schema"))
+            .and_then(serde_json::Value::as_str)
+        {
+            if payload_schema != REWEIGHT_SCHEMA {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "unsupported reweight plan payload schema '{payload_schema}', expected '{REWEIGHT_SCHEMA}'"
+                )));
+            }
+        }
+        let plan: Self = serde_json::from_value(val).map_err(|e| {
+            XsecError::InvalidReweightPlan(format!(
+                "strict reweight plan JSON validation failed: {e}"
+            ))
+        })?;
+        plan.verify_hash()?;
         Ok(plan)
     }
 
@@ -330,6 +411,13 @@ impl ReweightPlan {
             short_hash(&self.payload.old_sha256),
             short_hash(&self.payload.new_sha256)
         );
+        if !self.payload.acknowledged.is_empty() {
+            let _ = writeln!(
+                &mut out,
+                "Acknowledged: [{}]",
+                self.payload.acknowledged.join(", ")
+            );
+        }
         if self.payload.any_must_reskim {
             let _ = writeln!(
                 &mut out,
@@ -365,6 +453,12 @@ impl ReweightPlan {
                     "  {tag} {}: {old_s} -> {new_s}  (scale_factor={sf:.6}, {pct:+.2}%)",
                     entry.name
                 );
+                for note in &entry.notes {
+                    let _ = writeln!(&mut out, "      note: {note}");
+                }
+                for ack in &entry.acknowledged {
+                    let _ = writeln!(&mut out, "      acknowledged: {ack}");
+                }
             }
         }
         out
@@ -587,7 +681,7 @@ pub fn plan_reweight_with_options(
     new_lock: &LockFile,
     old_registry: Option<&PackRegistry>,
     new_registry: Option<&PackRegistry>,
-    _opts: &ReweightOptions,
+    opts: &ReweightOptions,
 ) -> Result<ReweightPlan> {
     verify_lock_hash(old_lock)?;
     verify_lock_hash(new_lock)?;
@@ -608,6 +702,7 @@ pub fn plan_reweight_with_options(
 
     let mut entries = BTreeMap::new();
     let mut blocked_samples = Vec::new();
+    let mut plan_acknowledged: BTreeSet<String> = BTreeSet::new();
 
     for name in all_names {
         let entry = match (
@@ -650,6 +745,9 @@ pub fn plan_reweight_with_options(
             }
             (Some(os), Some(ns)) => {
                 let mut reasons = Vec::new();
+                let mut notes = Vec::new();
+                let mut entry_ack: BTreeSet<String> = BTreeSet::new();
+                let mut plan_ack_pending: Vec<String> = Vec::new();
 
                 if os.sqrt_s_gev != ns.sqrt_s_gev {
                     reasons.push(ReskimReason::EnergyChanged {
@@ -675,31 +773,23 @@ pub fn plan_reweight_with_options(
                         new_signed: ns.signed,
                     });
                 }
-                if process_changed(os.process.as_deref(), ns.process.as_deref()) {
-                    reasons.push(ReskimReason::SupportChanged {
-                        reason: format!(
-                            "process anchor changed ({} -> {})",
-                            os.process.as_deref().unwrap_or("none"),
-                            ns.process.as_deref().unwrap_or("none")
-                        ),
-                    });
-                }
-                if os.exact_node != ns.exact_node {
-                    reasons.push(ReskimReason::SupportChanged {
-                        reason: format!(
-                            "exact_node support changed ({} -> {})",
-                            os.exact_node, ns.exact_node
-                        ),
-                    });
-                }
-                if os.params != ns.params {
-                    reasons.push(ReskimReason::SupportChanged {
-                        reason: format!(
-                            "grid parameters changed ({:?} -> {:?})",
-                            os.params, ns.params
-                        ),
-                    });
-                }
+
+                let has_verified_dataset = os.dataset.is_some() && os.dataset == ns.dataset;
+
+                check_anchor_and_params(
+                    name,
+                    has_verified_dataset,
+                    os.process.as_deref(),
+                    ns.process.as_deref(),
+                    &os.params,
+                    &ns.params,
+                    Some((os.exact_node, ns.exact_node)),
+                    opts,
+                    &mut reasons,
+                    &mut notes,
+                    &mut entry_ack,
+                    &mut plan_ack_pending,
+                );
 
                 let old_val = resolve_lock_sample_pb(os, old_registry)?;
                 let new_val = resolve_lock_sample_pb(ns, new_registry)?;
@@ -724,6 +814,18 @@ pub fn plan_reweight_with_options(
                             old_value: ov,
                             new_value: nv,
                         });
+                    } else if os.dataset.is_none() && ns.dataset.is_none() {
+                        let ratio = nv / ov;
+                        if ratio.is_finite() && (ratio - 1.0).abs() > 1e-15 {
+                            if opts.trust_sample_names {
+                                entry_ack.insert("trust_sample_names".to_string());
+                                plan_ack_pending.push("trust_sample_names".to_string());
+                            } else {
+                                reasons.push(ReskimReason::IdentityUnverifiable {
+                                    reason: "sample has no dataset identifier; pass --trust-sample-names to reweight by sample name alone".to_string(),
+                                });
+                            }
+                        }
                     }
                 }
 
@@ -754,6 +856,7 @@ pub fn plan_reweight_with_options(
                             nv,
                             ratio,
                         );
+                        plan_acknowledged.extend(plan_ack_pending);
                         entries.insert(
                             name.to_string(),
                             ReweightEntry {
@@ -766,8 +869,8 @@ pub fn plan_reweight_with_options(
                                 reasons: Vec::new(),
                                 old_refs: os.refs.clone(),
                                 new_refs: ns.refs.clone(),
-                                notes: Vec::new(),
-                                acknowledged: Vec::new(),
+                                notes,
+                                acknowledged: entry_ack.into_iter().collect(),
                                 derivation: Some(deriv),
                             },
                         );
@@ -805,7 +908,7 @@ pub fn plan_reweight_with_options(
         entries,
         any_must_reskim,
         blocked_samples,
-        acknowledged: Vec::new(),
+        acknowledged: plan_acknowledged.into_iter().collect(),
     })
 }
 
@@ -822,7 +925,7 @@ pub fn plan_ledger_reweight(
 pub fn plan_ledger_reweight_with_options(
     old_ledger: &NormLedger,
     new_ledger: &NormLedger,
-    _opts: &ReweightOptions,
+    opts: &ReweightOptions,
 ) -> Result<ReweightPlan> {
     old_ledger.verify_hash()?;
     new_ledger.verify_hash()?;
@@ -837,6 +940,7 @@ pub fn plan_ledger_reweight_with_options(
 
     let mut entries = BTreeMap::new();
     let mut blocked_samples = Vec::new();
+    let mut plan_acknowledged: BTreeSet<String> = BTreeSet::new();
 
     for name in all_names {
         let entry = match (
@@ -879,6 +983,10 @@ pub fn plan_ledger_reweight_with_options(
             }
             (Some(os), Some(ns)) => {
                 let mut reasons = Vec::new();
+                let mut notes = Vec::new();
+                let mut entry_ack: BTreeSet<String> = BTreeSet::new();
+                let mut plan_ack_pending: Vec<String> = Vec::new();
+
                 if os.sqrt_s_gev != ns.sqrt_s_gev {
                     reasons.push(ReskimReason::EnergyChanged {
                         old_sqrt_s_gev: os.sqrt_s_gev,
@@ -903,23 +1011,24 @@ pub fn plan_ledger_reweight_with_options(
                         new: ns.campaign.clone(),
                     });
                 }
-                if process_changed(os.process.as_deref(), ns.process.as_deref()) {
-                    reasons.push(ReskimReason::SupportChanged {
-                        reason: format!(
-                            "process anchor changed ({} -> {})",
-                            os.process.as_deref().unwrap_or("none"),
-                            ns.process.as_deref().unwrap_or("none")
-                        ),
-                    });
-                }
-                if os.params != ns.params {
-                    reasons.push(ReskimReason::SupportChanged {
-                        reason: format!(
-                            "grid parameters changed ({:?} -> {:?})",
-                            os.params, ns.params
-                        ),
-                    });
-                }
+
+                let has_verified_dataset = os.dataset.is_some() && os.dataset == ns.dataset;
+
+                check_anchor_and_params(
+                    name,
+                    has_verified_dataset,
+                    os.process.as_deref(),
+                    ns.process.as_deref(),
+                    &os.params,
+                    &ns.params,
+                    None,
+                    opts,
+                    &mut reasons,
+                    &mut notes,
+                    &mut entry_ack,
+                    &mut plan_ack_pending,
+                );
+
                 if os.signed != ns.signed {
                     reasons.push(ReskimReason::SignPolicyChanged {
                         old_signed: os.signed,
@@ -938,12 +1047,30 @@ pub fn plan_ledger_reweight_with_options(
                         old_n_events_raw: os.n_events_raw,
                         new_n_events_raw: ns.n_events_raw,
                     });
+                } else {
+                    let sumw_denom = os
+                        .sum_gen_weights
+                        .abs()
+                        .max(ns.sum_gen_weights.abs())
+                        .max(1e-30);
+                    if (os.sum_gen_weights - ns.sum_gen_weights).abs() / sumw_denom > 1e-12 {
+                        if opts.allow_sumw_change {
+                            entry_ack.insert("allow_sumw_change".to_string());
+                            plan_ack_pending.push("allow_sumw_change".to_string());
+                        } else {
+                            reasons.push(ReskimReason::SumGenWeightsChanged {
+                                old_sum_gen_weights: os.sum_gen_weights,
+                                new_sum_gen_weights: ns.sum_gen_weights,
+                            });
+                        }
+                    }
                 }
 
                 let ov = os.lumi_weight.weight();
                 let nv = ns.lumi_weight.weight();
                 let both_unsigned = !os.signed && !ns.signed;
-                if is_bad_reweight_sign(ov, nv, both_unsigned) {
+                let bad_w_sign = is_bad_reweight_sign(ov, nv, both_unsigned);
+                if bad_w_sign {
                     reasons.push(ReskimReason::SignFlipOrNonPositive {
                         old_value: ov,
                         new_value: nv,
@@ -960,6 +1087,20 @@ pub fn plan_ledger_reweight_with_options(
                         old_value: os.sum_gen_weights,
                         new_value: ns.sum_gen_weights,
                     });
+                }
+
+                if !bad_w_sign && os.dataset.is_none() && ns.dataset.is_none() {
+                    let ratio = nv / ov;
+                    if ratio.is_finite() && (ratio - 1.0).abs() > 1e-15 {
+                        if opts.trust_sample_names {
+                            entry_ack.insert("trust_sample_names".to_string());
+                            plan_ack_pending.push("trust_sample_names".to_string());
+                        } else {
+                            reasons.push(ReskimReason::IdentityUnverifiable {
+                                reason: "sample has no dataset identifier; pass --trust-sample-names to reweight by sample name alone".to_string(),
+                            });
+                        }
+                    }
                 }
 
                 if reasons.is_empty() {
@@ -983,6 +1124,7 @@ pub fn plan_ledger_reweight_with_options(
                             &old_ledger.ledger_sha256,
                             &new_ledger.ledger_sha256,
                         );
+                        plan_acknowledged.extend(plan_ack_pending);
                         entries.insert(
                             name.to_string(),
                             ReweightEntry {
@@ -995,8 +1137,8 @@ pub fn plan_ledger_reweight_with_options(
                                 reasons: Vec::new(),
                                 old_refs: os.refs.clone(),
                                 new_refs: ns.refs.clone(),
-                                notes: Vec::new(),
-                                acknowledged: Vec::new(),
+                                notes,
+                                acknowledged: entry_ack.into_iter().collect(),
                                 derivation: Some(deriv),
                             },
                         );
@@ -1034,8 +1176,102 @@ pub fn plan_ledger_reweight_with_options(
         entries,
         any_must_reskim,
         blocked_samples,
-        acknowledged: Vec::new(),
+        acknowledged: plan_acknowledged.into_iter().collect(),
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_anchor_and_params(
+    name: &str,
+    has_verified_dataset: bool,
+    old_proc: Option<&str>,
+    new_proc: Option<&str>,
+    old_params: &BTreeMap<String, f64>,
+    new_params: &BTreeMap<String, f64>,
+    exact_node_pair: Option<(bool, bool)>,
+    opts: &ReweightOptions,
+    reasons: &mut Vec<ReskimReason>,
+    notes: &mut Vec<String>,
+    entry_ack: &mut BTreeSet<String>,
+    plan_ack_pending: &mut Vec<String>,
+) {
+    match (old_proc, new_proc) {
+        (None, None) => {}
+        (None, Some(np)) => {
+            if has_verified_dataset {
+                notes.push(format!("re-anchored process (none -> {np})"));
+            } else {
+                reasons.push(ReskimReason::SupportChanged {
+                    reason: format!("process anchor changed (none -> {np})"),
+                });
+            }
+        }
+        (Some(op), None) => {
+            if has_verified_dataset {
+                notes.push(format!("re-anchored process ({op} -> none)"));
+            } else {
+                reasons.push(ReskimReason::SupportChanged {
+                    reason: format!("process anchor changed ({op} -> none)"),
+                });
+            }
+        }
+        (Some(op), Some(np)) => {
+            let slug_changed = match (
+                canonical_process_identity(op),
+                canonical_process_identity(np),
+            ) {
+                (Some(oc), Some(nc)) => oc != nc,
+                _ => op != np,
+            };
+            if slug_changed {
+                let reason = format!("process anchor changed ({op} -> {np})");
+                if has_verified_dataset && opts.allow_anchor_change.contains(name) {
+                    entry_ack.insert(format!("allow_anchor_change:{reason}"));
+                    plan_ack_pending.push(format!("allow_anchor_change:{name}"));
+                } else {
+                    reasons.push(ReskimReason::SupportChanged { reason });
+                }
+            }
+        }
+    }
+
+    if let Some((old_exact, new_exact)) = exact_node_pair {
+        if old_exact != new_exact {
+            if has_verified_dataset {
+                notes.push(format!(
+                    "exact_node support changed ({old_exact} -> {new_exact})"
+                ));
+            } else {
+                reasons.push(ReskimReason::SupportChanged {
+                    reason: format!("exact_node support changed ({old_exact} -> {new_exact})"),
+                });
+            }
+        }
+    }
+
+    if old_params != new_params {
+        let reanchoring_none_some =
+            has_verified_dataset && (old_proc.is_none() != new_proc.is_none());
+        let shared_param_changed = old_params
+            .iter()
+            .any(|(k, v)| new_params.get(k).is_some_and(|nv| nv != v));
+        if reanchoring_none_some
+            && !shared_param_changed
+            && (old_params.is_empty() || new_params.is_empty())
+        {
+            notes.push(format!(
+                "re-anchored grid parameters ({old_params:?} -> {new_params:?})"
+            ));
+        } else {
+            let reason = format!("grid parameters changed ({old_params:?} -> {new_params:?})");
+            if has_verified_dataset && opts.allow_anchor_change.contains(name) {
+                entry_ack.insert(format!("allow_anchor_change:{reason}"));
+                plan_ack_pending.push(format!("allow_anchor_change:{name}"));
+            } else {
+                reasons.push(ReskimReason::SupportChanged { reason });
+            }
+        }
+    }
 }
 
 fn canonical_process_identity(proc_ref: &str) -> Option<(&str, &str)> {
@@ -1047,20 +1283,6 @@ fn canonical_process_identity(proc_ref: &str) -> Option<(&str, &str)> {
         None
     } else {
         Some((pack, slug))
-    }
-}
-
-fn process_changed(old_proc: Option<&str>, new_proc: Option<&str>) -> bool {
-    match (old_proc, new_proc) {
-        (None, None) => false,
-        (Some(_), None) | (None, Some(_)) => true,
-        (Some(op), Some(np)) => match (
-            canonical_process_identity(op),
-            canonical_process_identity(np),
-        ) {
-            (Some(oc), Some(nc)) => oc != nc,
-            _ => op != np,
-        },
     }
 }
 
@@ -1675,14 +1897,38 @@ n_events_raw = 1000000
             .unwrap()
             .ledger;
 
-        let plan = plan_ledger_reweight(&old_l, &new_l).unwrap();
+        // By default, `TT_fix_sumw` is blocked by `SumGenWeightsChanged`!
+        let plan_default = plan_ledger_reweight(&old_l, &new_l).unwrap();
+        assert_eq!(plan_default.payload.kind, ReweightKind::LedgerWeight);
+        assert!(plan_default.payload.any_must_reskim);
+        let e_fix_blocked = &plan_default.payload.entries["TT_fix_sumw"];
+        assert!(e_fix_blocked.must_reskim);
+        assert!(e_fix_blocked
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::SumGenWeightsChanged { .. })));
+
+        // With `allow_sumw_change = true`: `TT_fix_sumw` is Safe with exact ratio and acknowledgement!
+        let plan = plan_ledger_reweight_with_options(
+            &old_l,
+            &new_l,
+            &ReweightOptions::new().with_allow_sumw_change(true),
+        )
+        .unwrap();
         assert_eq!(plan.payload.kind, ReweightKind::LedgerWeight);
         assert!(plan.payload.any_must_reskim);
+        assert!(plan
+            .payload
+            .acknowledged
+            .contains(&"allow_sumw_change".to_string()));
 
         // `TT_fix_sumw`: same MC events (`n_events_raw=1e6`), lumi 34.7 -> 35.0, sumW 1e6 -> 5e5:
         // Exact reweight factor = (35.0 / 34.7) * (1e6 / 5e5) = 2 * 35.0 / 34.7!
         let e_fix = &plan.payload.entries["TT_fix_sumw"];
         assert_eq!(e_fix.status, ReweightStatus::Safe);
+        assert!(e_fix
+            .acknowledged
+            .contains(&"allow_sumw_change".to_string()));
         let expected = (35.0 / 34.7) * 2.0;
         assert!((e_fix.scale_factor.unwrap() - expected).abs() < 1e-12);
         let rep = plan
@@ -1722,6 +1968,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "ggF_off"
+dataset = "/GluGluH/NANOAODSIM"
 campaign = "Summer22EE"
 process = "lhc-higgs-wg:ggf"
 params = { m_h = 125.045 }
@@ -1737,6 +1984,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "ggF_off"
+dataset = "/GluGluH/NANOAODSIM"
 campaign = "Summer22EE"
 process = "lhc-higgs-wg:ggf"
 params = { m_h = 125.045 }
@@ -1778,6 +2026,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "ggF_off"
+dataset = "/GluGluH/NANOAODSIM"
 campaign = "Summer22EE"
 process = "lhc-higgs-wg:ggf"
 params = { m_h = 125.2 }
@@ -1863,5 +2112,52 @@ signed_norm_policy = "absolute_magnitude"
             .reasons
             .iter()
             .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+    }
+
+    #[test]
+    fn b3_from_json_str_rejects_resealed_forgeries() {
+        let l_old = make_lock(vec![make_sample("TT", Some(100.0))]);
+        let l_new = make_lock(vec![make_sample("TT", Some(120.0))]);
+        let plan = plan_reweight(&l_old, &l_new, None).unwrap();
+
+        let reseal = |payload: &ReweightPayload| -> String {
+            let digest = crate::import::sha256_hex(&serde_json::to_vec(payload).unwrap());
+            let raw = ReweightPlan {
+                schema: REWEIGHT_SCHEMA.to_string(),
+                plan_sha256: digest,
+                payload: payload.clone(),
+                meta: BTreeMap::new(),
+            };
+            serde_json::to_string(&raw).unwrap()
+        };
+
+        // 1. Resealed forged scale_factor (1.5 instead of 1.2) -> rejected by from_json_str!
+        let mut bad_sf = plan.payload.clone();
+        bad_sf.entries.get_mut("TT").unwrap().scale_factor = Some(1.5);
+        assert!(matches!(
+            ReweightPlan::from_json_str(&reseal(&bad_sf)),
+            Err(XsecError::InvalidReweightPlan(_))
+        ));
+
+        // 2. Resealed forged derivation disagreeing with scale_factor -> rejected!
+        let mut bad_deriv = plan.payload.clone();
+        bad_deriv.entries.get_mut("TT").unwrap().derivation = Some(Derivation::Literal {
+            label: "fake".into(),
+            unit_label: None,
+            value: 2.0,
+            note: None,
+        });
+        assert!(matches!(
+            ReweightPlan::from_json_str(&reseal(&bad_deriv)),
+            Err(XsecError::InvalidReweightPlan(_))
+        ));
+
+        // 3. Resealed Unchanged with ratio 1.2 -> rejected!
+        let mut bad_unch = plan.payload.clone();
+        bad_unch.entries.get_mut("TT").unwrap().status = ReweightStatus::Unchanged;
+        assert!(matches!(
+            ReweightPlan::from_json_str(&reseal(&bad_unch)),
+            Err(XsecError::InvalidReweightPlan(_))
+        ));
     }
 }

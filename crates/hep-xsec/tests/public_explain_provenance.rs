@@ -1511,6 +1511,8 @@ source = "CMS AN 2026-001"
 
 #[test]
 fn b1_product_independent_folds_empty_component_given_factors_into_total_component() {
+    use hep_xsec::{UncFactor, UncFactorRole};
+
     let reg = hep_xsec::bundled_registry().unwrap();
     let e13 = SqrtSGeV::from_tev(13.0).unwrap();
     let mh = BTreeMap::from([("m_h".to_string(), 125.09)]);
@@ -1521,33 +1523,70 @@ fn b1_product_independent_folds_empty_component_given_factors_into_total_compone
     assert!(bbh.eval.unc.components.is_empty());
     assert!(!br_bb_unc.components.is_empty());
 
-    let prod = TheoryUnc::product_independent(&[&bbh.eval.unc, &br_bb_unc]).unwrap();
-    assert_eq!(prod.total_rule, hep_xsec::TotalRule::Given);
-    let total_comp = prod
-        .components
-        .get("total")
-        .expect("empty-component bbH factor must be folded into untagged 'total' component");
-    assert!(total_comp.correlation.is_none());
     let bbh_tot = bbh.eval.unc.total().unwrap();
-    assert!((total_comp.down - bbh_tot.down).abs() < 1e-12);
-    assert!((total_comp.up - bbh_tot.up).abs() < 1e-12);
-
-    // `given_total` remains exact quadrature of `bbh` total and `br_h_to_bb` given_total.
     let br_tot = br_bb_unc.total().unwrap();
+
+    // Unlabelled `product_independent` folds non-decomposable anchor & BR factors into distinct
+    // `anchor` and `br_factor1` components under `TotalRule::Quadrature` (`given_total = None`),
+    // preserving exact quadrature variance without colliding or overcounting!
+    let prod = TheoryUnc::product_independent(&[&bbh.eval.unc, &br_bb_unc]).unwrap();
+    assert_eq!(prod.total_rule, hep_xsec::TotalRule::Quadrature);
+    assert!(prod.given_total.is_none());
+    let anchor_comp = prod
+        .components
+        .get("anchor")
+        .expect("empty-component bbH anchor must be folded into 'anchor' component");
+    assert!(anchor_comp.correlation.is_none());
+    assert!((anchor_comp.down - bbh_tot.down).abs() < 1e-12);
+    assert!((anchor_comp.up - bbh_tot.up).abs() < 1e-12);
+
+    let br_comp = prod
+        .components
+        .get("br_factor1")
+        .expect("non-decomposable br_h_to_bb must be folded into 'br_factor1' component");
+    assert!(br_comp.correlation.is_none());
+    assert!((br_comp.down - br_tot.down).abs() < 1e-12);
+    assert!((br_comp.up - br_tot.up).abs() < 1e-12);
+
     let prod_tot = prod.total().unwrap();
     assert!((prod_tot.down - libm::sqrt(bbh_tot.down.powi(2) + br_tot.down.powi(2))).abs() < 1e-12);
     assert!((prod_tot.up - libm::sqrt(bbh_tot.up.powi(2) + br_tot.up.powi(2))).abs() < 1e-12);
-    assert!(prod.components.contains_key("thu"));
-    assert!(prod.components.contains_key("pu_mq"));
-    assert!(prod.components.contains_key("pu_alphas"));
 
-    // Multiplying TWO empty-component factors combines them in quadrature inside `"total"`.
+    // Labelled `product_factors` assigns canonical pack correlation tags and slug keys!
+    let labelled = TheoryUnc::product_factors(&[
+        UncFactor::new(
+            UncFactorRole::Anchor,
+            Some("lhc-higgs-wg@yr4:bbh"),
+            &bbh.eval.unc,
+        ),
+        UncFactor::new(
+            UncFactorRole::Br,
+            Some("lhc-higgs-wg@yr4:br_h_to_bb"),
+            &br_bb_unc,
+        ),
+    ])
+    .unwrap();
+    assert_eq!(labelled.total_rule, hep_xsec::TotalRule::Quadrature);
+    assert_eq!(
+        labelled.components["anchor"].correlation.as_deref(),
+        Some("lhc-higgs-wg:bbh/anchor")
+    );
+    assert_eq!(
+        labelled.components["br_h_to_bb"].correlation.as_deref(),
+        Some("lhc-higgs-wg:br_h_to_bb")
+    );
+    let lab_tot = labelled.total().unwrap();
+    assert!((lab_tot.down - prod_tot.down).abs() < 1e-12);
+    assert!((lab_tot.up - prod_tot.up).abs() < 1e-12);
+
+    // Multiplying TWO empty-component factors keeps both distinct under Quadrature with exact total.
     let (_, br_4l_rec) = reg.resolve_br("lhc-higgs-wg@yr4:br_h_to_4l").unwrap();
     let (_, br_4l_unc) = br_4l_rec.evaluate(&mh).unwrap();
     assert!(br_4l_unc.components.is_empty());
     let prod_two = TheoryUnc::product_independent(&[&bbh.eval.unc, &br_4l_unc]).unwrap();
     let br4l_tot = br_4l_unc.total().unwrap();
-    let tot_two = prod_two.components.get("total").unwrap();
+    assert_eq!(prod_two.total_rule, hep_xsec::TotalRule::Quadrature);
+    let tot_two = prod_two.total().unwrap();
     assert!(
         (tot_two.down - libm::sqrt(bbh_tot.down.powi(2) + br4l_tot.down.powi(2))).abs() < 1e-12
     );
@@ -1850,6 +1889,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "TT_22^tilde~ref"
+dataset = "/TT_22_tilde/NANOAODSIM"
 process = "lhc-top:ttbar"
 filter_eff = 0.5
 "#,
@@ -1862,6 +1902,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "TT_22^tilde~ref"
+dataset = "/TT_22_tilde/NANOAODSIM"
 process = "lhc-top:ttbar"
 filter_eff = 0.6
 "#,
@@ -2102,6 +2143,585 @@ signed_norm_policy = "absolute_magnitude"
             "pdflatex failed on M4 align* with pb^-1 & special chars:\nSTDOUT:\n{}\nSTDERR:\n{}\nTEX:\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
+            doc
+        );
+    }
+}
+
+// ============================================================================
+// Pre-Tag v0.2.0 Hardening Regression Tests (B2, M13a, M13b, EXACT vs OK)
+// ============================================================================
+
+#[test]
+fn b2_unmounted_pchip_and_nd_lock_explain_refuses_without_registry() {
+    use hep_xsec::XsecError;
+
+    // 1. PCHIP off-node sample (`susy-b2:gluino_pair` at `m_gluino = 1200 GeV`):
+    //    MUST fail with InvalidLock when explained without a registry, and succeed WITH registry!
+    let mut reg = hep_xsec::bundled_registry().unwrap();
+    let pchip_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "susy-b2"
+edition = "2026.01"
+license = "CC-BY-4.0"
+[[source]]
+key = "SUSYB2:2026"
+arxiv = "2601.54321"
+[[process]]
+id = "gluino_pair"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", resum = "nnll", label = "NNLOapprox+NNLL" }
+source = "SUSYB2:2026"
+symbol = '\sigma(pp \to \tilde{g}\tilde{g})'
+unit = "fb"
+axes = [{ name = "m_gluino", unit = "GeV", scale = "log" }]
+interp = "pchip"
+unc = { kind = "rel_percent", total_rule = "quadrature" }
+columns = ["m_gluino", "xsec", "scale_down", "scale_up"]
+points = [
+  [1000.0, 380.0, 12.0, 10.0],
+  [1400.0,  31.5, 13.0, 11.0],
+  [1800.0,   3.4, 14.5, 12.0],
+  [2200.0,   0.42, 16.0, 13.5],
+]
+[process.origin]
+kind = "transcribed"
+locator = "SUSYB2 Table 1"
+printed = "grid"
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(pchip_pack).unwrap();
+
+    let manifest_pchip = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Gluino_1200"
+process = "susy-b2:gluino_pair"
+params = { m_gluino = 1200.0 }
+"#,
+    )
+    .unwrap();
+    let lock_pchip = build_lock(&manifest_pchip, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    assert!(!lock_pchip.payload.samples["Gluino_1200"].exact_node);
+    let err = lock_pchip.payload.samples["Gluino_1200"]
+        .explain(&lock_pchip, None)
+        .unwrap_err();
+    assert!(
+        matches!(err, XsecError::InvalidLock(ref msg) if msg.contains("PCHIP") || msg.contains("registry")),
+        "expected InvalidLock refusing unmounted PCHIP explain, got {err:?}"
+    );
+    let rep_ok = lock_pchip.payload.samples["Gluino_1200"]
+        .explain(&lock_pchip, Some(&reg))
+        .unwrap();
+    assert_recomputes_accurately("B2 PCHIP mounted explain", &rep_ok, 1e-12);
+
+    // 2. Custom 2D rectilinear grid: BOTH 2-axis off-node AND 1-axis-on / 1-axis-off MUST fail
+    //    without a registry and succeed with a registry!
+    let mut reg2d = hep_xsec::bundled_registry().unwrap();
+    let pack2d = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "b2-grid2d"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "B2:2026"
+arxiv = "2601.22222"
+[[process]]
+id = "grid_2d"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "B2:2026"
+unit = "pb"
+axes = [
+  { name = "mx", unit = "GeV", scale = "linear" },
+  { name = "my", unit = "GeV", scale = "linear" },
+]
+interp = "linear"
+unc = { kind = "rel_percent", total_rule = "quadrature" }
+columns = ["mx", "my", "xsec", "scale_down", "scale_up"]
+points = [
+  [100.0, 10.0, 10.0, 5.0, 5.0],
+  [100.0, 20.0, 20.0, 5.0, 5.0],
+  [200.0, 10.0, 40.0, 5.0, 5.0],
+  [200.0, 20.0, 80.0, 5.0, 5.0],
+]
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg2d.mount(pack2d).unwrap();
+
+    let manifest_2d = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Off2D"
+process = "b2-grid2d:grid_2d"
+params = { mx = 150.0, my = 15.0 }
+[[sample]]
+name = "SemiOff2D"
+process = "b2-grid2d:grid_2d"
+params = { mx = 100.0, my = 15.0 }
+"#,
+    )
+    .unwrap();
+    let lock_2d = build_lock(&manifest_2d, &reg2d, LockOptions::new())
+        .unwrap()
+        .lock;
+    for sname in ["Off2D", "SemiOff2D"] {
+        assert!(!lock_2d.payload.samples[sname].exact_node);
+        assert!(
+            lock_2d.payload.samples[sname].deferred_brackets.is_none(),
+            "{sname}: N-D sample must not carry a 1D deferred_brackets"
+        );
+        let err = lock_2d.payload.samples[sname]
+            .explain(&lock_2d, None)
+            .unwrap_err();
+        assert!(
+            matches!(err, XsecError::InvalidLock(_)),
+            "{sname}: expected InvalidLock without registry, got {err:?}"
+        );
+        let rep = lock_2d.payload.samples[sname]
+            .explain(&lock_2d, Some(&reg2d))
+            .unwrap();
+        assert_recomputes_accurately(&format!("B2 2D mounted {sname}"), &rep, 1e-12);
+    }
+
+    // 3. Even a synthetic/legacy lockfile carrying a `deferred_brackets` with `method = "pchip"`
+    //    MUST be refused without a registry rather than silently falling back to log-linear!
+    let mut forged_val = serde_json::to_value(&lock_pchip.payload).unwrap();
+    forged_val["samples"]["Gluino_1200"]["deferred_brackets"] = serde_json::json!({
+        "process": {
+            "reference": "susy-b2@2026.01:gluino_pair",
+            "axis": "m_gluino",
+            "scale": "log",
+            "method": "pchip",
+            "query": 1200.0,
+            "lo_x": 1000.0,
+            "lo_val": 380.0,
+            "hi_x": 1400.0,
+            "hi_val": 31.5,
+            "unit": "fb",
+            "locator": "SUSYB2 Table 1",
+            "source_key": "SUSYB2:2026"
+        }
+    });
+    let forged_payload: hep_xsec::LockPayload = serde_json::from_value(forged_val).unwrap();
+    let forged_lock = LockFile::from_payload(forged_payload).unwrap();
+    let forged_err = forged_lock.payload.samples["Gluino_1200"]
+        .explain(&forged_lock, None)
+        .unwrap_err();
+    assert!(
+        matches!(forged_err, XsecError::InvalidLock(ref msg) if msg.contains("PCHIP")),
+        "expected InvalidLock rejecting forged PCHIP deferred_brackets without registry, got {forged_err:?}"
+    );
+}
+
+#[test]
+fn m13a_product_sub_equations_generator_matching_lowercase_and_exact_vs_ok() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+
+    // 1. Off-node ggF * br_h_to_gamgam * filter_eff=0.5: text AND LaTeX must show
+    //    the interpolation sub-equation (query coordinate, t=, both bracket values, method)
+    //    BEFORE the final product line!
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.0
+[[sample]]
+name = "ggF_offnode_Hgg"
+process = "lhc-higgs-wg@yr4:ggf"
+params = { m_h = 125.25 }
+br = ["lhc-higgs-wg@yr4:br_h_to_gamgam"]
+filter_eff = 0.5
+[[sample]]
+name = "TTTo2L2Nu"
+sqrt_s_tev = 13.6
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+[[sample]]
+name = "DY_MLM"
+sqrt_s_tev = 13.6
+generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "mlm", includes = ["matching"] }
+[[sample]]
+name = "DY_FxFx"
+sqrt_s_tev = 13.6
+generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "fxfx", includes = ["matching"] }
+[[sample]]
+name = "DY_CKKW"
+sqrt_s_tev = 13.6
+generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "ckkw", includes = ["matching"] }
+[[sample]]
+name = "DY_None"
+sqrt_s_tev = 13.6
+generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    let rep_hgg = lock.payload.samples["ggF_offnode_Hgg"]
+        .explain(&lock, Some(&reg))
+        .unwrap();
+    assert_recomputes_accurately("M13a ggF_offnode_Hgg", &rep_hgg, 1e-12);
+
+    // Extract actual bracket values from the product's interpolated anchor factor.
+    let (lower_v, upper_v) = match &rep_hgg.derivation {
+        Derivation::Product { factors, .. } => match &factors[0].node {
+            Derivation::Interpolated { lower, upper, .. } => (lower.value(), upper.value()),
+            other => panic!("expected Interpolated factor, got {other:?}"),
+        },
+        other => panic!("expected Product derivation, got {other:?}"),
+    };
+    let lower_s = format!("{lower_v}");
+    let upper_s = format!("{upper_v}");
+
+    let txt_hgg = rep_hgg.render_text();
+    let tex_hgg = rep_hgg.render_latex();
+    let app_hgg = rep_hgg.render_latex_appendix_block();
+    assert_latex_has_no_bare_specials("M13a ggF_offnode_Hgg latex", &tex_hgg);
+    assert!(
+        txt_hgg.contains("sub-equation:")
+            && txt_hgg.contains("125.25")
+            && txt_hgg.contains("0.500000")
+            && txt_hgg.contains(&lower_s)
+            && txt_hgg.contains(&upper_s),
+        "render_text: missing interpolation sub-equation details:\n{txt_hgg}"
+    );
+    for (label, rendered) in [
+        ("render_latex", &tex_hgg),
+        ("render_latex_appendix_block", &app_hgg),
+    ] {
+        assert!(
+            rendered.contains("125.25"),
+            "{label}: missing query coordinate 125.25:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("t=0.500000") || rendered.contains("t = 0.500000"),
+            "{label}: missing interpolation parameter t=:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&lower_s) && rendered.contains(&upper_s),
+            "{label}: missing bracket values {lower_s} / {upper_s}:\n{rendered}"
+        );
+    }
+
+    // 2. TTTo2L2Nu: BR^2 product must show the derived w_to_lnu (3 * 0.1086 = 0.3258) sub-equation!
+    let rep_tt = lock.payload.samples["TTTo2L2Nu"]
+        .explain(&lock, Some(&reg))
+        .unwrap();
+    assert_recomputes_accurately("M13a TTTo2L2Nu", &rep_tt, 1e-12);
+    let txt_tt = rep_tt.render_text();
+    let tex_tt = rep_tt.render_latex();
+    assert_latex_has_no_bare_specials("M13a TTTo2L2Nu latex", &tex_tt);
+    assert!(
+        txt_tt.contains("sub-equation:") && txt_tt.contains("3 * 0.1086") && txt_tt.contains("^2"),
+        "expected derived BR sub-equation AND ^2 product in TTTo2L2Nu text:\n{txt_tt}"
+    );
+    assert!(
+        tex_tt.contains("3 \\times 0.1086") && tex_tt.contains("^{2}"),
+        "expected derived BR sub-equation AND ^{{2}} product in TTTo2L2Nu LaTeX:\n{tex_tt}"
+    );
+
+    // 3. Generator matching schemes render lowercase (`mlm`, `fxfx`, `ckkw`, `none`), NEVER `Unknown` or `Mlm`!
+    for (sample_name, expected_tag) in [
+        ("DY_MLM", "matching=mlm"),
+        ("DY_FxFx", "matching=fxfx"),
+        ("DY_CKKW", "matching=ckkw"),
+        ("DY_None", "matching=none"),
+    ] {
+        let rep = lock.payload.samples[sample_name]
+            .explain(&lock, Some(&reg))
+            .unwrap();
+        let txt = rep.render_text();
+        assert!(
+            txt.contains(expected_tag),
+            "{sample_name}: expected '{expected_tag}' in render_text:\n{txt}"
+        );
+        assert!(
+            !txt.contains("matching=Unknown")
+                && !txt.contains("matching=Mlm")
+                && !txt.contains("matching=FxFx")
+                && !txt.contains("matching=Ckkw")
+                && !txt.contains("matching=None"),
+            "{sample_name}: unexpected Debug/Unknown matching token in render_text:\n{txt}"
+        );
+    }
+
+    // 4. EXACT vs OK precision label in `render_text()`:
+    //    - bit-equal -> "(EXACT, rel_diff=0.00e0)"
+    //    - within 1e-12 rel but not bit-equal -> "(OK, rel_diff=...)" with `check_exact == true`
+    let rep_exact = lock.payload.samples["DY_MLM"]
+        .explain(&lock, Some(&reg))
+        .unwrap();
+    assert!(rep_exact.check_exact);
+    assert_eq!(
+        rep_exact.check_recomputed.to_bits(),
+        rep_exact.value.to_bits()
+    );
+    let txt_exact = rep_exact.render_text();
+    assert!(
+        txt_exact.contains("(EXACT, rel_diff=0.00e0)"),
+        "expected EXACT label for bit-identical report:\n{txt_exact}"
+    );
+
+    let mut rep_ok = rep_exact.clone();
+    rep_ok.value = rep_exact.check_recomputed * (1.0 + 1e-14);
+    assert_ne!(rep_ok.check_recomputed.to_bits(), rep_ok.value.to_bits());
+    assert!(rep_ok.check_exact);
+    let txt_ok = rep_ok.render_text();
+    assert!(
+        txt_ok.contains("(OK, rel_diff=") && !txt_ok.contains("(EXACT"),
+        "expected OK (not EXACT) label when rel_diff=1e-14 != 0 bits:\n{txt_ok}"
+    );
+}
+
+#[test]
+fn m13b_default_geometry_article_pdflatex_zero_overfull_hbox_over_10pt() {
+    use hep_xsec::{build_ledger, plan_reweight, LedgerManifest, LedgerOptions};
+
+    let mut reg = hep_xsec::bundled_registry().unwrap();
+    let pchip_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "susy-m13b"
+edition = "2026.01"
+license = "CC-BY-4.0"
+[[source]]
+key = "SUSYM13B:2026"
+arxiv = "2601.54321"
+[[process]]
+id = "gluino_pair"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", resum = "nnll", label = "NNLOapprox+NNLL" }
+source = "SUSYM13B:2026"
+symbol = '\sigma(pp \to \tilde{g}\tilde{g})'
+unit = "fb"
+axes = [{ name = "m_gluino", unit = "GeV", scale = "log" }]
+interp = "pchip"
+unc = { kind = "rel_percent", total_rule = "quadrature" }
+columns = ["m_gluino", "xsec", "scale_down", "scale_up"]
+points = [
+  [1000.0, 380.0, 12.0, 10.0],
+  [1400.0,  31.5, 13.0, 11.0],
+  [1800.0,   3.4, 14.5, 12.0],
+  [2200.0,   0.42, 16.0, 13.5],
+]
+[process.origin]
+kind = "transcribed"
+locator = "SUSYM13B Table 1"
+printed = "grid"
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(pchip_pack).unwrap();
+
+    let m1 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_22EE"
+campaign = "Summer22EE"
+dataset = "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EENanoAODv12/NANOAODSIM"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "TTTo2L2Nu_22EE"
+campaign = "Summer22EE"
+dataset = "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EENanoAODv12/NANOAODSIM"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+filter_eff = 0.95
+[[sample]]
+name = "ggF_125p25_Hgg"
+sqrt_s_tev = 13.0
+campaign = "Run2"
+dataset = "/GluGluHToGG_M125p25/NANOAODSIM"
+process = "lhc-higgs-wg@yr4:ggf"
+params = { m_h = 125.25 }
+br = ["lhc-higgs-wg@yr4:br_h_to_gamgam"]
+filter_eff = 0.5
+[[sample]]
+name = "Gluino_1200"
+sqrt_s_tev = 13.6
+campaign = "Summer22EE"
+dataset = "/SMS-T1tttt_mGluino-1200/NANOAODSIM"
+process = "susy-m13b:gluino_pair"
+params = { m_gluino = 1200.0 }
+"#,
+    )
+    .unwrap();
+    let m2 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TTTo2L2Nu_22EE"
+campaign = "Summer22EE"
+dataset = "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EENanoAODv12/NANOAODSIM"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+filter_eff = 0.98
+"#,
+    )
+    .unwrap();
+    let lock1 = build_lock(&m1, &reg, LockOptions::new()).unwrap().lock;
+    let lock2 = build_lock(&m2, &reg, LockOptions::new()).unwrap().lock;
+
+    let lm = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+[[sample]]
+name = "TTTo2L2Nu_22EE"
+sum_gen_weights = 80000000.0
+n_events_raw = 115000000
+f_neg = 0.145
+"#,
+    )
+    .unwrap();
+    let ledger = build_ledger(&lm, &lock1, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let rw_plan = plan_reweight(&lock1, &lock2, Some(&reg)).unwrap();
+
+    let sha_note = format!(
+        "verified against lock digest {} in canonical provenance appendix",
+        lock1.lock_sha256
+    );
+    let rep_sha = ExplainReport::from_derivation(
+        "DigestAnchoredSample_Run3Summer22EE",
+        Some(13.6),
+        Derivation::Literal {
+            label: "sigma_ref_Run3Summer22EE".into(),
+            unit_label: Some("pb".into()),
+            value: 923.6,
+            note: Some(sha_note),
+        },
+        None,
+        BTreeMap::new(),
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+
+    let reports = vec![
+        lock1.payload.samples["TT_22EE"]
+            .explain(&lock1, Some(&reg))
+            .unwrap(),
+        lock1.payload.samples["TTTo2L2Nu_22EE"]
+            .explain(&lock1, Some(&reg))
+            .unwrap(),
+        lock1.payload.samples["ggF_125p25_Hgg"]
+            .explain(&lock1, Some(&reg))
+            .unwrap(),
+        lock1.payload.samples["Gluino_1200"]
+            .explain(&lock1, Some(&reg))
+            .unwrap(),
+        ledger
+            .explain_sample("TTTo2L2Nu_22EE", &lock1, Some(&reg))
+            .unwrap(),
+        rw_plan
+            .explain_sample("TTTo2L2Nu_22EE", Some(&lock1), Some(&lock2), Some(&reg))
+            .unwrap(),
+        rep_sha,
+    ];
+
+    let mut body = String::new();
+    for rep in &reports {
+        let tex = rep.render_latex();
+        let app = rep.render_latex_appendix_block();
+        assert_latex_has_no_bare_specials(&rep.title, &tex);
+        assert!(
+            tex.contains("p{0.41\\linewidth}") || !tex.contains("\\begin{tabular}"),
+            "expected wrapped p{{0.41\\linewidth}} Origin column in tabular for {}:\n{tex}",
+            rep.title
+        );
+        body.push_str(&tex);
+        body.push_str("\n\n");
+        body.push_str(&app);
+        body.push_str("\n\n");
+    }
+
+    // Verify 64-hex SHA digest is broken with `\allowbreak{}` rather than a single unbreakable 64-char `\texttt`.
+    assert!(
+        body.contains("\\allowbreak{}"),
+        "expected wrappable \\allowbreak{{}} for 64-hex SHA in LaTeX body"
+    );
+
+    let has_pdflatex = Command::new("pdflatex")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_pdflatex {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("hep_xsec_m13b_pdflatex_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let _guard = TempDirGuard(tmp_dir.clone());
+        // Pure default-geometry `\documentclass{article}` (NO `geometry` package!).
+        let doc = format!(
+            concat!(
+                "\\documentclass{{article}}\n",
+                "\\usepackage{{amsmath}}\n",
+                "\\usepackage{{booktabs}}\n",
+                "\\begin{{document}}\n",
+                "{}\n",
+                "\\end{{document}}\n"
+            ),
+            body
+        );
+        fs::write(tmp_dir.join("m13b.tex"), &doc).unwrap();
+        let out = Command::new("pdflatex")
+            .args(["-interaction=nonstopmode", "-halt-on-error", "m13b.tex"])
+            .current_dir(&tmp_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "pdflatex failed on M13b default-geometry article:\nSTDOUT:\n{}\nSTDERR:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let log = fs::read_to_string(tmp_dir.join("m13b.log")).unwrap();
+        let mut offenders = Vec::new();
+        for line in log.lines() {
+            if let Some(rest) = line.strip_prefix("Overfull \\hbox (") {
+                if let Some(pt_str) = rest.split("pt too wide)").next() {
+                    if let Ok(pts) = pt_str.trim().parse::<f64>() {
+                        if pts > 10.0 {
+                            offenders.push(format!("{pts:.2}pt: {line}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "M13b default-geometry pdflatex had Overfull \\hbox > 10 pt:\n{}\n--- TEX ---\n{}",
+            offenders.join("\n"),
             doc
         );
     }

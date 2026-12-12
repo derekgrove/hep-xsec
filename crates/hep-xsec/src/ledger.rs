@@ -11,9 +11,10 @@ use std::fmt::Write as _;
 use crate::error::{Result, XsecError};
 use crate::lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
 use crate::lock::{LockFile, LockedPackRef, PackRegistry};
+use crate::process::SqrtSGeV;
 use crate::provenance::{Derivation, ExplainReport, ProductFactor};
 use crate::sample::{LintLevel, LintSuppression};
-use crate::unc::{active_envelope_tag, TheoryUnc, TotalRule};
+use crate::unc::{effective_nuisance_components, TheoryUnc};
 use crate::units::{CrossSection, LumiUnit, Luminosity, SignedNormPolicy, XsecUnit};
 
 const LEDGER_SCHEMA: &str = "xsec-ledger/0";
@@ -242,6 +243,9 @@ impl LedgerManifest {
                 ));
             }
             let _ = spec.to_luminosity()?;
+            if let Some(tev) = spec.sqrt_s_tev {
+                let _ = SqrtSGeV::from_tev(tev)?;
+            }
         }
 
         for key in self.lints.keys() {
@@ -269,6 +273,14 @@ impl LedgerManifest {
                     "[[suppress]] for rule '{}' must provide a non-empty physics 'reason'",
                     sup.rule
                 )));
+            }
+            if let Some(sname) = &sup.sample {
+                if sname.trim().is_empty() {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "[[suppress]] for rule '{}' has an empty 'sample' selector",
+                        sup.rule
+                    )));
+                }
             }
         }
 
@@ -505,7 +517,8 @@ impl NormLedger {
     /// Parse and strictly verify a compiled `xsec-ledger/0` document's schema, SHA-256 digest,
     /// and semantic invariants.
     pub fn from_json_str(input: &str) -> Result<Self> {
-        let val: serde_json::Value = serde_json::from_str(input)?;
+        let val: serde_json::Value = serde_json::from_str(input)
+            .map_err(|e| XsecError::InvalidLedger(format!("invalid ledger JSON: {e}")))?;
 
         // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`
         // schemas always report "unsupported ledger schema" rather than "unknown field".
@@ -769,6 +782,7 @@ pub fn build_ledger(
 
     let mut lint_report = LintReport::default();
     let mut used_suppressions: BTreeSet<usize> = BTreeSet::new();
+    let mut used_eras: BTreeSet<String> = BTreeSet::new();
     let mut samples: BTreeMap<String, LedgerSample> = BTreeMap::new();
 
     for input in &manifest.samples {
@@ -817,6 +831,22 @@ pub fn build_ledger(
             if let Some(&l) = eras_lumi.get(camp) {
                 (l, Some(camp.clone()))
             } else if let Some(gl) = global_lumi {
+                if !manifest.eras.is_empty() {
+                    emit_ledger_lint(
+                        &mut lint_report,
+                        LintRule::EraFallbackToGlobalLumi,
+                        Some(&input.name),
+                        &manifest.lints,
+                        &manifest.suppressions,
+                        &mut used_suppressions,
+                        opts.strict,
+                        format!(
+                            "sample '{}' (campaign '{camp}') matched no entry in [eras] ({:?}) and fell back to global lumi; fix the era key or suppress XS022 if intentional",
+                            input.name,
+                            manifest.eras.keys().collect::<Vec<_>>()
+                        ),
+                    );
+                }
                 (gl, None)
             } else {
                 return Err(XsecError::InvalidLedger(format!(
@@ -832,6 +862,24 @@ pub fn build_ledger(
                 input.name
             )));
         };
+
+        if let Some(era_name) = &resolved_era {
+            used_eras.insert(era_name.clone());
+            if let Some(era_tev) = manifest.eras.get(era_name).and_then(|e| e.sqrt_s_tev) {
+                let era_gev = SqrtSGeV::from_tev(era_tev)?.gev();
+                if era_gev != ls.sqrt_s_gev {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' has sqrt_s={} TeV ({} GeV), which disagrees with era '{}' sqrt_s_tev={} TeV ({} GeV)",
+                        input.name,
+                        f64::from(ls.sqrt_s_gev) / 1000.0,
+                        ls.sqrt_s_gev,
+                        era_name,
+                        era_tev,
+                        era_gev
+                    )));
+                }
+            }
+        }
 
         let (expected_yield, lumi_weight, signed_norm_policy) = if ls.signed {
             let Some(policy) = input.signed_norm_policy else {
@@ -872,7 +920,7 @@ pub fn build_ledger(
             (y, w, None)
         };
 
-        // Negative-weight trap lint checks (`XS020` & `XS021`).
+        // Negative-weight trap lint checks (`XS020`, `XS021`, `XS024`).
         let raw_f = input.n_events_raw as f64;
         let sum_equals_raw = (input.sum_gen_weights - raw_f).abs() <= 1e-9 * raw_f.max(1.0);
         if let Some(f_neg) = input.f_neg.filter(|&f| f > 0.0) {
@@ -907,6 +955,20 @@ pub fn build_ledger(
                     ),
                 );
             }
+        } else if sum_equals_raw && input.f_neg.is_none() && input.n_eff.is_none() {
+            emit_ledger_lint(
+                &mut lint_report,
+                LintRule::RawSumWeightsFnegOmitted,
+                Some(&input.name),
+                &manifest.lints,
+                &manifest.suppressions,
+                &mut used_suppressions,
+                opts.strict,
+                format!(
+                    "sample '{}' has sum_gen_weights={} equal to n_events_raw={} with neither f_neg nor n_eff declared; declare f_neg = 0.0 if genuinely unweighted or verify negative-weight bookkeeping",
+                    input.name, input.sum_gen_weights, input.n_events_raw
+                ),
+            );
         }
 
         // Per-sample yield shifts (`total_yield_shift` and `component_yield_shifts`).
@@ -952,6 +1014,24 @@ pub fn build_ledger(
                 refs: ls.refs.clone(),
             },
         );
+    }
+
+    // Flag any declared `[eras.<name>]` that no sample resolved to (`XS023`).
+    for era_name in manifest.eras.keys() {
+        if !used_eras.contains(era_name) {
+            emit_ledger_lint(
+                &mut lint_report,
+                LintRule::UnusedEra,
+                None,
+                &manifest.lints,
+                &manifest.suppressions,
+                &mut used_suppressions,
+                opts.strict,
+                format!(
+                    "declared era '[eras.{era_name}]' is not resolved by any sample in the ledger"
+                ),
+            );
+        }
     }
 
     // Flag any unused suppressions (`XS018`).
@@ -1010,72 +1090,69 @@ pub fn build_ledger(
     })
 }
 
-/// Compute per-tag correlated yield shifts (signed linear sum within each correlation tag) and the
-/// combined total correlated shift across all samples.
+/// Compute per-key correlated yield shifts (signed linear sum within each canonical correlation
+/// key) and the combined total correlated shift across all samples using the unified
+/// [`effective_nuisance_components`] model shared identically with Combine/`pyhf` and `correctionlib`.
 ///
-/// - Within each correlation tag `tau`, shifts propagate with the sample's **signed** `expected_yield`:
-///   `signed_up = sum_s Y_s * comp.up`, `signed_dn = sum_s Y_s * comp.down`, so
-///   `up_yield = Y_tot + signed_up` and `down_yield = Y_tot - signed_dn` match simultaneous
-///   `+1 sigma` / `-1 sigma` re-evaluation (including opposite-sign interference cancellation).
-/// - When all uncertain samples share `TotalRule::Linear`, independent nuisance groups combine
-///   linearly (matching `TheoryUnc::sum_processes`).
-/// - When all uncertain samples share `TotalRule::Envelope`, the total is the envelope (`max`) over
-///   correlated nuisance groups and per-sample untagged envelopes (never inflated by inactive components).
-/// - Under `Quadrature` / `Given` / mixed rules, intra-sample shared tags subtract per-component
-///   squares `sum_c (Y_s * c)^2` (not `(sum_c Y_s * c)^2`), inactive `Envelope` components inject
-///   zero covariance, individual signed cross-covariances are never clamped to `>= 0` (only the final
-///   variance sum is clamped before `sqrt`), and the total always dominates every single tag shift.
-/// - Note: if exact signed cancellation yields `total_expected_yield == 0.0` while `down_abs`/`up_abs > 0`,
-///   `down_rel` and `up_rel` are set to `0.0` (finite and schema-compliant `>= 0`) while `down_abs`,
-///   `up_abs`, `down_yield`, and `up_yield` preserve the exact absolute yield variation.
+/// - Every resolved nuisance with `correlation_key: Some(key)` correlates linearly (with signed
+///   `expected_yield`) across all samples sharing `key` (and within a single sample when `key`
+///   appears on multiple components).
+/// - Untagged components on generator-only samples (`correlation_key: None`) remain independent
+///   and enter the total variance in quadrature.
+/// - Non-decomposable `TotalRule::Linear`, `Envelope`, and `Given` records fold cleanly into one
+///   nuisance equal to `unc.total()?` with key `<pack>:<slug>/total` (or independent when
+///   `process == None`), preserving exact single-sample and multi-era totals.
 fn compute_correlated_yield_shifts(
     samples: &BTreeMap<String, LedgerSample>,
     total_expected_yield: f64,
 ) -> Result<(BTreeMap<String, CorrelatedYieldShift>, Option<YieldShift>)> {
     let mut tag_samples: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut tag_signed: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    let mut uncorr_dn2 = 0.0_f64;
+    let mut uncorr_up2 = 0.0_f64;
     let mut any_unc = false;
-    let mut has_intra_sample_shared_tag = false;
-    let mut active_rules: Vec<TotalRule> = Vec::new();
+    let mut has_intra_sample_shared_key = false;
 
     for (sname, s) in samples {
         let Some(u) = &s.unc else {
             continue;
         };
         any_unc = true;
-        let tot = u.total()?;
-        if tot.down > 0.0 || tot.up > 0.0 || !u.components.is_empty() {
-            active_rules.push(u.total_rule);
-        }
         let y = s.expected_yield;
-        let mut seen_tags_in_sample: BTreeSet<&str> = BTreeSet::new();
-        for comp in u.components.values() {
-            if let Some(tag) = &comp.correlation {
-                if !seen_tags_in_sample.insert(tag.as_str()) {
-                    has_intra_sample_shared_tag = true;
+        let nuisances = effective_nuisance_components(s.process.as_deref(), u)?;
+        let mut seen_keys_in_sample: BTreeSet<String> = BTreeSet::new();
+        for nuis in nuisances {
+            let d = y * nuis.down_rel;
+            let u_val = y * nuis.up_rel;
+            if let Some(key) = nuis.correlation_key {
+                if !seen_keys_in_sample.insert(key.clone()) {
+                    has_intra_sample_shared_key = true;
                 }
                 tag_samples
-                    .entry(tag.clone())
+                    .entry(key.clone())
                     .or_default()
                     .insert(sname.clone());
-                let entry = tag_signed.entry(tag.clone()).or_insert((0.0, 0.0));
-                entry.0 += y * comp.down;
-                entry.1 += y * comp.up;
+                let entry = tag_signed.entry(key).or_insert((0.0, 0.0));
+                entry.0 += d;
+                entry.1 += u_val;
+            } else {
+                uncorr_dn2 += d * d;
+                uncorr_up2 += u_val * u_val;
             }
         }
     }
 
     let denom = total_expected_yield.abs();
     let mut correlated_yield_shifts = BTreeMap::new();
-    let mut max_tag_dn = 0.0_f64;
-    let mut max_tag_up = 0.0_f64;
+    let mut tot_dn2 = uncorr_dn2;
+    let mut tot_up2 = uncorr_up2;
 
     for (tag, (signed_dn, signed_up)) in &tag_signed {
         let participating: Vec<String> = tag_samples[tag].iter().cloned().collect();
         let down_abs = signed_dn.abs();
         let up_abs = signed_up.abs();
-        max_tag_dn = max_tag_dn.max(down_abs);
-        max_tag_up = max_tag_up.max(up_abs);
+        tot_dn2 += down_abs * down_abs;
+        tot_up2 += up_abs * up_abs;
 
         let down_rel = if denom == 0.0 { 0.0 } else { down_abs / denom };
         let up_rel = if denom == 0.0 { 0.0 } else { up_abs / denom };
@@ -1097,146 +1174,11 @@ fn compute_correlated_yield_shifts(
 
     let total_correlated_yield_shift = if !any_unc {
         None
-    } else if samples.len() == 1 && !has_intra_sample_shared_tag {
+    } else if samples.len() == 1 && !has_intra_sample_shared_key {
         samples.values().next().and_then(|s| s.total_yield_shift)
     } else {
-        let all_linear =
-            !active_rules.is_empty() && active_rules.iter().all(|&r| r == TotalRule::Linear);
-        let all_envelope =
-            !active_rules.is_empty() && active_rules.iter().all(|&r| r == TotalRule::Envelope);
-
-        let (down_abs, up_abs) = if all_linear {
-            let mut lin_dn: f64 = tag_signed.values().map(|(d, _)| d.abs()).sum();
-            let mut lin_up: f64 = tag_signed.values().map(|(_, u)| u.abs()).sum();
-            let mut untagged_dn2 = 0.0_f64;
-            let mut untagged_up2 = 0.0_f64;
-            for s in samples.values() {
-                let Some(u) = &s.unc else {
-                    continue;
-                };
-                let mut u_dn = 0.0_f64;
-                let mut u_up = 0.0_f64;
-                for comp in u.components.values() {
-                    if comp.correlation.is_none() {
-                        u_dn += s.expected_yield * comp.down;
-                        u_up += s.expected_yield * comp.up;
-                    }
-                }
-                untagged_dn2 += u_dn * u_dn;
-                untagged_up2 += u_up * u_up;
-            }
-            lin_dn += libm::sqrt(untagged_dn2);
-            lin_up += libm::sqrt(untagged_up2);
-            (lin_dn, lin_up)
-        } else if all_envelope {
-            let mut untagged_dn2 = 0.0_f64;
-            let mut untagged_up2 = 0.0_f64;
-            for s in samples.values() {
-                let Some(u) = &s.unc else {
-                    continue;
-                };
-                let mut u_dn = 0.0_f64;
-                let mut u_up = 0.0_f64;
-                for comp in u.components.values() {
-                    if comp.correlation.is_none() {
-                        u_dn = u_dn.max((s.expected_yield * comp.down).abs());
-                        u_up = u_up.max((s.expected_yield * comp.up).abs());
-                    }
-                }
-                untagged_dn2 += u_dn * u_dn;
-                untagged_up2 += u_up * u_up;
-            }
-            (
-                max_tag_dn.max(libm::sqrt(untagged_dn2)),
-                max_tag_up.max(libm::sqrt(untagged_up2)),
-            )
-        } else {
-            let multi_sample_tags: BTreeSet<String> = tag_samples
-                .iter()
-                .filter_map(|(tag, set)| (set.len() > 1).then_some(tag.clone()))
-                .collect();
-
-            let mut tot_dn2 = 0.0_f64;
-            let mut tot_up2 = 0.0_f64;
-            let mut cov_tag_dn: BTreeMap<String, f64> = BTreeMap::new();
-            let mut cov_tag_dn_sq: BTreeMap<String, f64> = BTreeMap::new();
-            let mut cov_tag_up: BTreeMap<String, f64> = BTreeMap::new();
-            let mut cov_tag_up_sq: BTreeMap<String, f64> = BTreeMap::new();
-
-            for s in samples.values() {
-                let Some(u) = &s.unc else {
-                    continue;
-                };
-                let y = s.expected_yield;
-                let tot = u.total()?;
-                let ad = y * tot.down;
-                let au = y * tot.up;
-                tot_dn2 += ad * ad;
-                tot_up2 += au * au;
-
-                match u.total_rule {
-                    TotalRule::Envelope => {
-                        if let Some(tag) =
-                            active_envelope_tag(&u.components, tot.down, false, &multi_sample_tags)
-                        {
-                            *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += ad;
-                            *cov_tag_dn_sq.entry(tag).or_insert(0.0) += ad * ad;
-                        }
-                        if let Some(tag) =
-                            active_envelope_tag(&u.components, tot.up, true, &multi_sample_tags)
-                        {
-                            *cov_tag_up.entry(tag.clone()).or_insert(0.0) += au;
-                            *cov_tag_up_sq.entry(tag).or_insert(0.0) += au * au;
-                        }
-                    }
-                    TotalRule::Linear => {
-                        let mut sample_tag_dn: BTreeMap<String, f64> = BTreeMap::new();
-                        let mut sample_tag_up: BTreeMap<String, f64> = BTreeMap::new();
-                        for comp in u.components.values() {
-                            if let Some(tag) = &comp.correlation {
-                                *sample_tag_dn.entry(tag.clone()).or_insert(0.0) += y * comp.down;
-                                *sample_tag_up.entry(tag.clone()).or_insert(0.0) += y * comp.up;
-                            }
-                        }
-                        for (tag, d) in sample_tag_dn {
-                            *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += d;
-                            *cov_tag_dn_sq.entry(tag).or_insert(0.0) += d * d;
-                        }
-                        for (tag, u_val) in sample_tag_up {
-                            *cov_tag_up.entry(tag.clone()).or_insert(0.0) += u_val;
-                            *cov_tag_up_sq.entry(tag).or_insert(0.0) += u_val * u_val;
-                        }
-                    }
-                    TotalRule::Quadrature | TotalRule::Given => {
-                        for comp in u.components.values() {
-                            if let Some(tag) = &comp.correlation {
-                                let d = y * comp.down;
-                                let u_val = y * comp.up;
-                                *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += d;
-                                *cov_tag_dn_sq.entry(tag.clone()).or_insert(0.0) += d * d;
-                                *cov_tag_up.entry(tag.clone()).or_insert(0.0) += u_val;
-                                *cov_tag_up_sq.entry(tag.clone()).or_insert(0.0) += u_val * u_val;
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (tag, d_sum) in &cov_tag_dn {
-                let sq_d = cov_tag_dn_sq[tag];
-                tot_dn2 += d_sum * d_sum - sq_d;
-            }
-            for (tag, u_sum) in &cov_tag_up {
-                let sq_u = cov_tag_up_sq[tag];
-                tot_up2 += u_sum * u_sum - sq_u;
-            }
-
-            (
-                libm::sqrt(tot_dn2.max(0.0)).max(max_tag_dn),
-                libm::sqrt(tot_up2.max(0.0)).max(max_tag_up),
-            )
-        };
-
+        let down_abs = libm::sqrt(tot_dn2);
+        let up_abs = libm::sqrt(tot_up2);
         let sign = if total_expected_yield < 0.0 {
             -1.0
         } else {
@@ -1280,18 +1222,24 @@ fn emit_ledger_lint(
     strict: bool,
     message: String,
 ) {
-    if let Some(sname) = sample {
-        for (idx, sup) in suppressions.iter().enumerate() {
-            if rule.matches_token(&sup.rule) && !sup.reason.trim().is_empty() {
-                used_suppressions.insert(idx);
-                report.suppressed.push(SuppressedLint {
-                    code: rule.code().to_string(),
-                    rule: rule.name().to_string(),
-                    sample: sname.to_string(),
-                    reason: sup.reason.clone(),
-                });
-                return;
-            }
+    for (idx, sup) in suppressions.iter().enumerate() {
+        if !rule.matches_token(&sup.rule) || sup.reason.trim().is_empty() {
+            continue;
+        }
+        let sample_matches = match (&sup.sample, sample) {
+            (Some(target), Some(actual)) => target == actual,
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        if sample_matches {
+            used_suppressions.insert(idx);
+            report.suppressed.push(SuppressedLint {
+                code: rule.code().to_string(),
+                rule: rule.name().to_string(),
+                sample: sample.unwrap_or("<ledger>").to_string(),
+                reason: sup.reason.clone(),
+            });
+            return;
         }
     }
     emit_ledger_lint_unsuppressible(report, rule, sample, overrides, strict, message);
@@ -1456,6 +1404,29 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
                 s.name
             )));
         }
+        let eff_xsec_pb =
+            if s.signed && s.signed_norm_policy == Some(SignedNormPolicy::AbsoluteMagnitude) {
+                s.xsec_pb.abs()
+            } else {
+                s.xsec_pb
+            };
+        let expected_y = norm_zero(eff_xsec_pb * s.lumi_inv_pb);
+        let y_denom = expected_y.abs().max(s.expected_yield.abs()).max(1e-30);
+        if !expected_y.is_finite() || (s.expected_yield - expected_y).abs() / y_denom > 1e-12 {
+            return Err(XsecError::InvalidLedger(format!(
+                "sample '{}' expected_yield ({}) disagrees with xsec_pb * lumi_inv_pb ({expected_y})",
+                s.name, s.expected_yield
+            )));
+        }
+        let expected_w = norm_zero(s.expected_yield / s.sum_gen_weights);
+        let w_actual = s.lumi_weight.weight();
+        let w_denom = expected_w.abs().max(w_actual.abs()).max(1e-30);
+        if !expected_w.is_finite() || (w_actual - expected_w).abs() / w_denom > 1e-12 {
+            return Err(XsecError::InvalidLedger(format!(
+                "sample '{}' lumi_weight ({w_actual}) disagrees with expected_yield / sum_gen_weights ({expected_w})",
+                s.name
+            )));
+        }
         if let Some(f_neg) = s.f_neg {
             if !f_neg.is_finite() || !(0.0..=1.0).contains(&f_neg) {
                 return Err(XsecError::InvalidLedger(format!(
@@ -1494,6 +1465,27 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
         for (cname, shift) in &s.component_yield_shifts {
             validate_yield_shift(&format!("{}.{cname}", s.name), shift)?;
         }
+    }
+
+    let sum_expected_yield = norm_zero(
+        ledger
+            .payload
+            .samples
+            .values()
+            .map(|s| s.expected_yield)
+            .sum::<f64>(),
+    );
+    let tot_denom = sum_expected_yield
+        .abs()
+        .max(ledger.payload.total_expected_yield.abs())
+        .max(1e-30);
+    if !sum_expected_yield.is_finite()
+        || (ledger.payload.total_expected_yield - sum_expected_yield).abs() / tot_denom > 1e-12
+    {
+        return Err(XsecError::InvalidLedger(format!(
+            "total_expected_yield ({}) disagrees with sum of sample expected yields ({sum_expected_yield})",
+            ledger.payload.total_expected_yield
+        )));
     }
 
     Ok(())

@@ -31,10 +31,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hep_xsec::export::export_correctionlib_reweight;
 use hep_xsec::{
-    build_ledger, build_lock, bundled_registry, plan_ledger_reweight, plan_reweight,
-    AnalysisManifest, Derivation, ExplainReport, LedgerManifest, LedgerOptions, LintLevel,
-    LintRule, LockFile, LockOptions, NormLedger, Pack, ReskimReason, ReweightKind, ReweightPlan,
-    ReweightStatus, SignedNormPolicy, SqrtSGeV, XsecError,
+    build_ledger, build_ledger_checked, build_lock, bundled_registry, plan_ledger_reweight,
+    plan_ledger_reweight_with_options, plan_reweight, plan_reweight_with_options, AnalysisManifest,
+    Derivation, ExplainReport, LedgerManifest, LedgerOptions, LintLevel, LintRule, LockFile,
+    LockOptions, LumiWeight, NormLedger, Pack, ReskimReason, ReweightKind, ReweightOptions,
+    ReweightPlan, ReweightStatus, SignedNormPolicy, SqrtSGeV, XsecError,
 };
 
 fn assert_rel_close(label: &str, actual: f64, expected: f64, rel_tol: f64) {
@@ -1429,22 +1430,26 @@ sqrt_s_tev = 13.6
 [[sample]]
 name = "Unchanged_TT"
 campaign = "Summer22EE"
+dataset = "/Unchanged_TT/Run3Summer22EE/NANOAODSIM"
 process = "lhc-top:ttbar"
 
 [[sample]]
 name = "Override_Central"
 campaign = "Summer22EE"
+dataset = "/Override_Central/Run3Summer22EE/NANOAODSIM"
 process = "lhc-top:ttbar"
 
 [[sample]]
 name = "BR_Update"
 campaign = "Summer22EE"
+dataset = "/BR_Update/Run3Summer22EE/NANOAODSIM"
 process = "lhc-top:ttbar"
 br = [{ value = 0.320, source = "OldPDG" }, { value = 0.320, source = "OldPDG" }]
 
 [[sample]]
 name = "KFactor_FilterEff"
 campaign = "Summer22EE"
+dataset = "/KFactor_FilterEff/Run3Summer22EE/NANOAODSIM"
 k_factor = 1.05
 filter_eff = 0.80
 generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "fxfx", includes = ["matching"] }
@@ -1452,6 +1457,7 @@ generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "fxfx", include
 [[sample]]
 name = "Pack_Edition"
 campaign = "Summer22EE"
+dataset = "/Pack_Edition/Run3Summer22EE/NANOAODSIM"
 process = "custom-theory@2025.01:sig_x"
 
 [[override]]
@@ -1472,22 +1478,26 @@ sqrt_s_tev = 13.6
 [[sample]]
 name = "Unchanged_TT"
 campaign = "Summer22EE"
+dataset = "/Unchanged_TT/Run3Summer22EE/NANOAODSIM"
 process = "lhc-top:ttbar"
 
 [[sample]]
 name = "Override_Central"
 campaign = "Summer22EE"
+dataset = "/Override_Central/Run3Summer22EE/NANOAODSIM"
 process = "lhc-top:ttbar"
 
 [[sample]]
 name = "BR_Update"
 campaign = "Summer22EE"
+dataset = "/BR_Update/Run3Summer22EE/NANOAODSIM"
 process = "lhc-top:ttbar"
 br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
 
 [[sample]]
 name = "KFactor_FilterEff"
 campaign = "Summer22EE"
+dataset = "/KFactor_FilterEff/Run3Summer22EE/NANOAODSIM"
 k_factor = 1.08
 filter_eff = 0.85
 generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "fxfx", includes = ["matching"] }
@@ -1495,6 +1505,7 @@ generator = { xsec_pb = 6077.22, source = "CMS XSDB", matching = "fxfx", include
 [[sample]]
 name = "Pack_Edition"
 campaign = "Summer22EE"
+dataset = "/Pack_Edition/Run3Summer22EE/NANOAODSIM"
 process = "custom-theory@2026.01:sig_x"
 
 [[override]]
@@ -1652,9 +1663,32 @@ n_events_raw = 500000
         .unwrap()
         .ledger;
 
-    let lplan = plan_ledger_reweight(&old_ledger, &new_ledger).unwrap();
+    // M3: changing `sum_gen_weights` at fixed `n_events_raw` is blocked by default...
+    let lplan_default = plan_ledger_reweight(&old_ledger, &new_ledger).unwrap();
+    assert!(lplan_default.payload.any_must_reskim);
+    assert!(lplan_default.payload.entries["Unchanged_TT"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SumGenWeightsChanged { .. })));
+    assert_eq!(
+        lplan_default.payload.entries["Pack_Edition"].status,
+        ReweightStatus::Safe
+    );
+
+    // ...and explicitly released with `with_allow_sumw_change(true)` + audit trail!
+    let lplan = plan_ledger_reweight_with_options(
+        &old_ledger,
+        &new_ledger,
+        &ReweightOptions::new().with_allow_sumw_change(true),
+    )
+    .unwrap();
     assert_eq!(lplan.payload.kind, ReweightKind::LedgerWeight);
     assert!(!lplan.payload.any_must_reskim);
+    assert_eq!(lplan.payload.acknowledged, vec!["allow_sumw_change"]);
+    assert_eq!(
+        lplan.payload.entries["Unchanged_TT"].acknowledged,
+        vec!["allow_sumw_change"]
+    );
     for (name, entry) in &lplan.payload.entries {
         assert!(!entry.must_reskim);
         let r = entry.scale_factor.unwrap();
@@ -2825,6 +2859,7 @@ process = "lhc-top:ttbar"
 generator = { xsec_pb = 923.6, source = "gen", matching = "none" }
 [[sample]]
 name = "EditionUpgrade"
+dataset = "/Upgradable/NANOAODSIM"
 process = "rw-b4b5@2026.01:upgradable"
 [[sample]]
 name = "DatasetChange"
@@ -2857,6 +2892,7 @@ name = "AnchorDrop"
 generator = { xsec_pb = 923.6, source = "gen", matching = "none" }
 [[sample]]
 name = "EditionUpgrade"
+dataset = "/Upgradable/NANOAODSIM"
 process = "rw-b4b5@2026.02:upgradable"
 [[sample]]
 name = "DatasetChange"
@@ -3040,6 +3076,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "TT"
+dataset = "/TT/NANOAODSIM"
 process = "lhc-top:ttbar"
 filter_eff = 0.5
 "#,
@@ -3052,6 +3089,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "TT"
+dataset = "/TT/NANOAODSIM"
 process = "lhc-top:ttbar"
 filter_eff = 0.6
 "#,
@@ -3064,6 +3102,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "TT"
+dataset = "/TT/NANOAODSIM"
 process = "lhc-top:ttbar"
 filter_eff = 0.9
 "#,
@@ -3266,4 +3305,1195 @@ n_events_raw = 1000
         .to_canonical_json()
         .unwrap();
     assert!(NormLedger::from_json_str(&forged_signed).is_err());
+}
+
+// ============================================================================
+// Pre-Tag v0.2.0 Hardening Regression Tests (B1, B3, M1, M2, M3, M11)
+// ============================================================================
+
+#[test]
+fn b1_ledger_cross_era_correlation_bbh_ggf_hbb_ttbar_br_and_linear_hh() {
+    let mut reg = bundled_registry().unwrap();
+
+    // 1. Two eras of `yr4:bbh` at m_h = 125.0 GeV (13 TeV):
+    //    must correlate 100% under `lhc-higgs-wg:bbh/total` with combined shift EXACTLY 0.239 / 0.202!
+    let m_bbh = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.0
+[[sample]]
+name = "bbH_2016"
+campaign = "Run2_2016"
+dataset = "/bbH_2016/NANOAODSIM"
+process = "lhc-higgs-wg@yr4:bbh"
+params = { m_h = 125.0 }
+[[sample]]
+name = "bbH_2018"
+campaign = "Run2_2018"
+dataset = "/bbH_2018/NANOAODSIM"
+process = "lhc-higgs-wg@yr4:bbh"
+params = { m_h = 125.0 }
+"#,
+    )
+    .unwrap();
+    let lock_bbh = build_lock(&m_bbh, &reg, LockOptions::new()).unwrap().lock;
+    let lm_bbh = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Run2_2016]
+lumi = 36.31
+unit = "inv_fb"
+[eras.Run2_2018]
+lumi = 59.83
+unit = "inv_fb"
+[[sample]]
+name = "bbH_2016"
+sum_gen_weights = 100000.0
+n_events_raw = 100000
+f_neg = 0.0
+[[sample]]
+name = "bbH_2018"
+sum_gen_weights = 200000.0
+n_events_raw = 200000
+f_neg = 0.0
+"#,
+    )
+    .unwrap();
+    let led_bbh = build_ledger(&lm_bbh, &lock_bbh, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let bbh_tag = led_bbh
+        .payload
+        .correlated_yield_shifts
+        .get("lhc-higgs-wg:bbh/total")
+        .expect("expected canonical tag lhc-higgs-wg:bbh/total");
+    assert_eq!(bbh_tag.samples, vec!["bbH_2016", "bbH_2018"]);
+    let bbh_tot = led_bbh.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close("bbH 2-era down_rel", bbh_tot.down_rel, 0.239, 1e-12);
+    assert_rel_close("bbH 2-era up_rel", bbh_tot.up_rel, 0.202, 1e-12);
+
+    // 2. Two eras of `yr4:ggf * br_h_to_bb` at m_h = 125.0 GeV (13 TeV):
+    //    `higgs_ggf_thu` survives, `pdf4lhc15` survives, `lhc-higgs-wg:br_h_to_bb` correlates across eras,
+    //    and combined relative shift is EXACTLY sqrt(0.067^2+0.032^2+0.0174^2) / sqrt(0.046^2+0.032^2+0.0171^2)
+    //    (~ 0.07626 / 0.05859)!
+    let m_ggf = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.0
+[[sample]]
+name = "ggF_Hbb_2016"
+campaign = "Run2_2016"
+dataset = "/GluGluHToBB_2016/NANOAODSIM"
+process = "lhc-higgs-wg@yr4:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+[[sample]]
+name = "ggF_Hbb_2018"
+campaign = "Run2_2018"
+dataset = "/GluGluHToBB_2018/NANOAODSIM"
+process = "lhc-higgs-wg@yr4:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+"#,
+    )
+    .unwrap();
+    let lock_ggf = build_lock(&m_ggf, &reg, LockOptions::new()).unwrap().lock;
+    let lm_ggf = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Run2_2016]
+lumi = 36.31
+unit = "inv_fb"
+[eras.Run2_2018]
+lumi = 59.83
+unit = "inv_fb"
+[[sample]]
+name = "ggF_Hbb_2016"
+sum_gen_weights = 100000.0
+n_events_raw = 100000
+f_neg = 0.0
+[[sample]]
+name = "ggF_Hbb_2018"
+sum_gen_weights = 200000.0
+n_events_raw = 200000
+f_neg = 0.0
+"#,
+    )
+    .unwrap();
+    let led_ggf = build_ledger(&lm_ggf, &lock_ggf, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    assert_eq!(
+        led_ggf.payload.correlated_yield_shifts["higgs_ggf_thu"].samples,
+        vec!["ggF_Hbb_2016", "ggF_Hbb_2018"]
+    );
+    assert_eq!(
+        led_ggf.payload.correlated_yield_shifts["pdf4lhc15"].samples,
+        vec!["ggF_Hbb_2016", "ggF_Hbb_2018"]
+    );
+    assert_eq!(
+        led_ggf.payload.correlated_yield_shifts["lhc-higgs-wg:br_h_to_bb"].samples,
+        vec!["ggF_Hbb_2016", "ggF_Hbb_2018"]
+    );
+    let exp_ggf_dn = libm::sqrt(0.067_f64.powi(2) + 0.032_f64.powi(2) + 0.0174_f64.powi(2));
+    let exp_ggf_up = libm::sqrt(0.046_f64.powi(2) + 0.032_f64.powi(2) + 0.0171_f64.powi(2));
+    let ggf_tot = led_ggf.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close(
+        "ggF*Hbb 2-era down_rel",
+        ggf_tot.down_rel,
+        exp_ggf_dn,
+        1e-12,
+    );
+    assert_rel_close("ggF*Hbb 2-era up_rel", ggf_tot.up_rel, exp_ggf_up, 1e-12);
+    assert!((ggf_tot.down_rel - 0.07626).abs() < 1e-5);
+    assert!((ggf_tot.up_rel - 0.05859).abs() < 1e-5);
+
+    // 3. `TT_22` + `TT_22EE` with `br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]`:
+    //    `pdg-br:w_to_lnu` correlates across BOTH eras with exact 2 * 0.83% = 1.66% shift!
+    let m_tt = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_22"
+campaign = "Summer22"
+dataset = "/TTto2L2Nu_22/NANOAODSIM"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+[[sample]]
+name = "TT_22EE"
+campaign = "Summer22EE"
+dataset = "/TTto2L2Nu_22EE/NANOAODSIM"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+"#,
+    )
+    .unwrap();
+    let lock_tt = build_lock(&m_tt, &reg, LockOptions::new()).unwrap().lock;
+    let lm_tt = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Summer22]
+lumi = 7.9804
+unit = "inv_fb"
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 50000000.0
+n_events_raw = 70000000
+f_neg = 0.145
+[[sample]]
+name = "TT_22EE"
+sum_gen_weights = 80000000.0
+n_events_raw = 115000000
+f_neg = 0.145
+"#,
+    )
+    .unwrap();
+    let led_tt = build_ledger(&lm_tt, &lock_tt, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let br_shift = led_tt
+        .payload
+        .correlated_yield_shifts
+        .get("pdg-br:w_to_lnu")
+        .expect("expected pdg-br:w_to_lnu correlated shift across eras");
+    assert_eq!(br_shift.samples, vec!["TT_22", "TT_22EE"]);
+    // PDG w_to_lnu = 3 * 0.1086 = 0.3258 with +/- 0.0027 abs unc (0.0027 / 0.3258 ~= 0.8287%),
+    // scaled linearly by 2x for BR^2 -> 2 * (0.0027 / 0.3258) ~= 1.6575%.
+    let (_, w_br) = reg.resolve_br("pdg-br:w_to_lnu").unwrap();
+    let (_, w_br_unc) = w_br.evaluate(&BTreeMap::new()).unwrap();
+    let exp_br2_rel = 2.0 * w_br_unc.total().unwrap().up;
+    assert_rel_close("TT 2-era BR^2 up_rel", br_shift.up_rel, exp_br2_rel, 1e-12);
+    assert_rel_close(
+        "TT 2-era BR^2 down_rel",
+        br_shift.down_rel,
+        exp_br2_rel,
+        1e-12,
+    );
+
+    // 4. Two eras of a `TotalRule::Linear` HH process correlate 100% under `<pack>:<slug>/total`!
+    let hh_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "hh-b1-corr"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "HHB1:2026"
+arxiv = "2601.77777"
+[[process]]
+id = "hh"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "HHB1:2026"
+unit = "pb"
+value = 0.03413
+[process.unc]
+kind = "rel_percent"
+total_rule = "linear"
+scale = [21.0, 7.3]
+m_top = [3.0, 3.0]
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(hh_pack).unwrap();
+    let m_hh2 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "HH_22"
+campaign = "Summer22"
+process = "hh-b1-corr:hh"
+[[sample]]
+name = "HH_22EE"
+campaign = "Summer22EE"
+process = "hh-b1-corr:hh"
+"#,
+    )
+    .unwrap();
+    let lock_hh2 = build_lock(&m_hh2, &reg, LockOptions::new()).unwrap().lock;
+    let lm_hh2 = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Summer22]
+lumi = 7.9804
+unit = "inv_fb"
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+[[sample]]
+name = "HH_22"
+sum_gen_weights = 100000.0
+n_events_raw = 100000
+f_neg = 0.0
+[[sample]]
+name = "HH_22EE"
+sum_gen_weights = 200000.0
+n_events_raw = 200000
+f_neg = 0.0
+"#,
+    )
+    .unwrap();
+    let led_hh2 = build_ledger(&lm_hh2, &lock_hh2, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    assert_eq!(
+        led_hh2.payload.correlated_yield_shifts["hh-b1-corr:hh/total"].samples,
+        vec!["HH_22", "HH_22EE"]
+    );
+    let hh2_tot = led_hh2.payload.total_correlated_yield_shift.unwrap();
+    assert_rel_close("HH 2-era Linear down_rel", hh2_tot.down_rel, 0.240, 1e-12);
+    assert_rel_close("HH 2-era Linear up_rel", hh2_tot.up_rel, 0.103, 1e-12);
+}
+
+#[test]
+fn b3_reweight_plan_authentication_and_self_check_rejects_every_forgery() {
+    let reg = bundled_registry().unwrap();
+    let m1 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_Safe"
+dataset = "/TT_Safe/NANOAODSIM"
+process = "lhc-top:ttbar"
+filter_eff = 0.5
+[[sample]]
+name = "TT_Unchanged"
+dataset = "/TT_Unchanged/NANOAODSIM"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "TT_Blocked"
+dataset = "/TT_OldDS/NANOAODSIM"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let m2 = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_Safe"
+dataset = "/TT_Safe/NANOAODSIM"
+process = "lhc-top:ttbar"
+filter_eff = 0.6
+[[sample]]
+name = "TT_Unchanged"
+dataset = "/TT_Unchanged/NANOAODSIM"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "TT_Blocked"
+dataset = "/TT_NewDS/NANOAODSIM"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let l1 = build_lock(&m1, &reg, LockOptions::new()).unwrap().lock;
+    let l2 = build_lock(&m2, &reg, LockOptions::new()).unwrap().lock;
+    let valid_plan = plan_reweight(&l1, &l2, Some(&reg)).unwrap();
+    assert!(valid_plan.verify_hash().is_ok());
+
+    let valid_json = valid_plan.to_json_pretty().unwrap();
+    assert_eq!(
+        ReweightPlan::from_json_str(&valid_json).unwrap(),
+        valid_plan
+    );
+
+    // 1. Tampered `plan_sha256` rejected by `from_json_str` and `verify_hash`.
+    let mut bad_hash = valid_plan.clone();
+    bad_hash.plan_sha256 = "0".repeat(64);
+    assert!(matches!(
+        bad_hash.verify_hash(),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+    let bad_hash_json = serde_json::to_string(&bad_hash).unwrap();
+    assert!(matches!(
+        ReweightPlan::from_json_str(&bad_hash_json),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // 2. Non-64-hex `old_sha256` / uppercase `new_sha256` rejected even when resealed!
+    let mut bad_old_sha = valid_plan.payload.clone();
+    bad_old_sha.old_sha256 = "not-64-hex".into();
+    assert!(matches!(
+        ReweightPlan::from_payload(bad_old_sha),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+    let mut bad_new_sha = valid_plan.payload.clone();
+    bad_new_sha.new_sha256 = "A".repeat(64);
+    assert!(matches!(
+        ReweightPlan::from_payload(bad_new_sha),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // 3. Forged `scale_factor` (1.5 instead of 1.2) rejected even if resealed!
+    let mut forged_sf = valid_plan.payload.clone();
+    forged_sf.entries.get_mut("TT_Safe").unwrap().scale_factor = Some(1.5);
+    assert!(matches!(
+        ReweightPlan::from_payload(forged_sf.clone()),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+    // Also verify `from_json_str` catches it if manually resealed at JSON level.
+    let mut raw_sf_plan = valid_plan.clone();
+    raw_sf_plan.payload = forged_sf;
+    assert!(matches!(
+        raw_sf_plan.verify_hash(),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // 4. `Unchanged` with `scale_factor != 1.0` rejected!
+    let mut bad_unchanged = valid_plan.payload.clone();
+    {
+        let e = bad_unchanged.entries.get_mut("TT_Unchanged").unwrap();
+        e.new_value = Some(e.old_value.unwrap() * 1.05);
+        e.scale_factor = Some(1.05);
+        e.derivation = None;
+    }
+    assert!(matches!(
+        ReweightPlan::from_payload(bad_unchanged),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // 5. Blocked entry flipped to safe without clearing `reasons` OR missing `scale_factor` rejected!
+    let mut flipped_with_reasons = valid_plan.payload.clone();
+    {
+        let e = flipped_with_reasons.entries.get_mut("TT_Blocked").unwrap();
+        e.status = ReweightStatus::Safe;
+        e.must_reskim = false;
+        e.scale_factor = Some(1.0);
+        // reasons still non-empty -> MUST fail!
+    }
+    flipped_with_reasons.blocked_samples.clear();
+    flipped_with_reasons.any_must_reskim = false;
+    assert!(matches!(
+        ReweightPlan::from_payload(flipped_with_reasons),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // 6. `must_reskim = true` with empty `reasons` rejected!
+    let mut blocked_no_reasons = valid_plan.payload.clone();
+    blocked_no_reasons
+        .entries
+        .get_mut("TT_Blocked")
+        .unwrap()
+        .reasons
+        .clear();
+    assert!(matches!(
+        ReweightPlan::from_payload(blocked_no_reasons),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // 7. `must_reskim = true` with non-null `scale_factor` or `derivation` rejected!
+    let mut blocked_with_sf = valid_plan.payload.clone();
+    blocked_with_sf
+        .entries
+        .get_mut("TT_Blocked")
+        .unwrap()
+        .scale_factor = Some(1.0);
+    assert!(matches!(
+        ReweightPlan::from_payload(blocked_with_sf),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+    let mut blocked_with_deriv = valid_plan.payload.clone();
+    blocked_with_deriv
+        .entries
+        .get_mut("TT_Blocked")
+        .unwrap()
+        .derivation = Some(Derivation::Literal {
+        label: "bogus".into(),
+        unit_label: None,
+        value: 1.0,
+        note: None,
+    });
+    assert!(matches!(
+        ReweightPlan::from_payload(blocked_with_deriv),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // 8. Safe entry with tampered `derivation` disagreeing with `scale_factor` rejected!
+    let mut bad_deriv = valid_plan.payload.clone();
+    bad_deriv.entries.get_mut("TT_Safe").unwrap().derivation = Some(Derivation::Literal {
+        label: "forged".into(),
+        unit_label: None,
+        value: 9.99,
+        note: None,
+    });
+    assert!(matches!(
+        ReweightPlan::from_payload(bad_deriv),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+}
+
+#[test]
+fn m1_ledger_lints_xs022_xs023_xs024_era_sqrt_s_and_per_sample_suppress() {
+    let reg = bundled_registry().unwrap();
+    let am = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+campaign = "Summer22EE_typo"
+dataset = "/S1/NANOAODSIM"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "S2"
+campaign = "Summer22EE"
+dataset = "/S2/NANOAODSIM"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&am, &reg, LockOptions::new()).unwrap().lock;
+
+    // 1. Typo'd campaign + `[eras]` + global `lumi` fires XS022 (Deny) -> `build_ledger_checked` fails!
+    //    Unused `[eras.UnusedEra]` fires XS023 (Warn)!
+    //    `sum_gen_weights == n_events_raw` with neither `f_neg` nor `n_eff` fires XS024 (Info)!
+    let lm = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 26.6717
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+sqrt_s_tev = 13.6
+[eras.UnusedEra]
+lumi = 7.9804
+unit = "inv_fb"
+[[sample]]
+name = "S1"
+sum_gen_weights = 100000.0
+n_events_raw = 100000
+f_neg = 0.0
+[[sample]]
+name = "S2"
+sum_gen_weights = 50000.0
+n_events_raw = 50000
+"#,
+    )
+    .unwrap();
+    let out = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new()).unwrap();
+    assert!(
+        out.lint_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == LintRule::EraFallbackToGlobalLumi.code()
+                && d.level == LintLevel::Deny
+                && d.sample.as_deref() == Some("S1")),
+        "expected XS022 Deny on S1, got {:?}",
+        out.lint_report.diagnostics
+    );
+    assert!(
+        out.lint_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == LintRule::UnusedEra.code()
+                && d.level == LintLevel::Warn
+                && d.message.contains("UnusedEra")),
+        "expected XS023 Warn on UnusedEra, got {:?}",
+        out.lint_report.diagnostics
+    );
+    assert!(
+        out.lint_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == LintRule::RawSumWeightsFnegOmitted.code()
+                && d.level == LintLevel::Info
+                && d.sample.as_deref() == Some("S2")),
+        "expected XS024 Info on S2, got {:?}",
+        out.lint_report.diagnostics
+    );
+    // S1 declared `f_neg = 0.0`, so XS024 must NOT fire on S1!
+    assert!(
+        !out.lint_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == LintRule::RawSumWeightsFnegOmitted.code()
+                && d.sample.as_deref() == Some("S1")),
+        "XS024 must not fire when f_neg = 0.0 is declared"
+    );
+
+    // `build_ledger_checked` refuses when denied_count > 0!
+    let checked_err =
+        build_ledger_checked(&lm, &lock, Some(&reg), LedgerOptions::new()).unwrap_err();
+    assert!(
+        matches!(checked_err, XsecError::LintDenied { denied: 1 }),
+        "expected LintDenied {{ denied: 1 }}, got {checked_err:?}"
+    );
+
+    // 2. `EraLumiSpec.sqrt_s_tev` mismatch (13.0 vs locked 13.6) returns Err(InvalidLedger)!
+    let lm_bad_energy = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+sqrt_s_tev = 13.0
+[[sample]]
+name = "S2"
+sum_gen_weights = 50000.0
+n_events_raw = 50000
+f_neg = 0.0
+"#,
+    )
+    .unwrap();
+    let energy_err =
+        build_ledger(&lm_bad_energy, &lock, Some(&reg), LedgerOptions::new()).unwrap_err();
+    assert!(
+        matches!(energy_err, XsecError::InvalidLedger(ref m) if m.contains("sqrt_s")),
+        "expected InvalidLedger on era sqrt_s mismatch, got {energy_err:?}"
+    );
+
+    // 3. Per-sample `[[suppress]]` in `build_ledger`: suppressing ONLY `S1` leaves `S2` denied!
+    let am_two = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "S2"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock_two = build_lock(&am_two, &reg, LockOptions::new()).unwrap().lock;
+    let lm_per_sample_sup = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 26.6717
+[[suppress]]
+rule = "XS020"
+sample = "S1"
+reason = "S1 verified unweighted externally"
+[[sample]]
+name = "S1"
+sum_gen_weights = 100000.0
+n_events_raw = 100000
+f_neg = 0.15
+[[sample]]
+name = "S2"
+sum_gen_weights = 100000.0
+n_events_raw = 100000
+f_neg = 0.15
+"#,
+    )
+    .unwrap();
+    let out_sup = build_ledger(
+        &lm_per_sample_sup,
+        &lock_two,
+        Some(&reg),
+        LedgerOptions::new(),
+    )
+    .unwrap();
+    assert_eq!(out_sup.ledger.payload.suppressed_lints.len(), 1);
+    assert_eq!(out_sup.ledger.payload.suppressed_lints[0].sample, "S1");
+    assert_eq!(out_sup.ledger.payload.suppressed_lints[0].code, "XS020");
+    assert_eq!(out_sup.lint_report.denied_count(), 1);
+    assert!(
+        !out_sup
+            .lint_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "XS020" && d.sample.as_deref() == Some("S1")),
+        "S1 XS020 must be suppressed"
+    );
+    assert!(out_sup
+        .lint_report
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "XS020"
+            && d.sample.as_deref() == Some("S2")
+            && d.level == LintLevel::Deny));
+    assert!(matches!(
+        build_ledger_checked(
+            &lm_per_sample_sup,
+            &lock_two,
+            Some(&reg),
+            LedgerOptions::new()
+        ),
+        Err(XsecError::LintDenied { denied: 1 })
+    ));
+
+    // 4. Per-sample `LintSuppression.sample` in `build_lock`:
+    //    `sample = "S1"` suppresses `S1` (leaving `S2` unsuppressed), while `sample = "OTHER"`
+    //    on `S2` does NOT suppress `S2`!
+    let am_lock_sup = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 200.0, source = "gen", matching = "none" }
+allow_lints = [{ rule = "XS008", sample = "S1", reason = "S1 intentional large k-factor" }]
+[[sample]]
+name = "S2"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 200.0, source = "gen", matching = "none" }
+allow_lints = [{ rule = "XS008", sample = "OTHER", reason = "wrong sample name" }]
+"#,
+    )
+    .unwrap();
+    let lock_sup_out = build_lock(&am_lock_sup, &reg, LockOptions::new()).unwrap();
+    assert_eq!(lock_sup_out.lock.payload.suppressed_lints.len(), 1);
+    assert_eq!(lock_sup_out.lock.payload.suppressed_lints[0].sample, "S1");
+    assert_eq!(lock_sup_out.lock.payload.suppressed_lints[0].code, "XS008");
+    assert!(
+        !lock_sup_out
+            .lint_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "XS008" && d.sample.as_deref() == Some("S1")),
+        "expected S1 XS008 suppressed, got {:?}",
+        lock_sup_out.lint_report.diagnostics
+    );
+    assert!(
+        lock_sup_out
+            .lint_report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "XS008" && d.sample.as_deref() == Some("S2")),
+        "expected S2 XS008 NOT suppressed when allow_lints.sample = OTHER, got {:?}",
+        lock_sup_out.lint_report.diagnostics
+    );
+}
+
+#[test]
+fn m2_and_m3_reweight_identity_model_overrides_separate_registries_and_formatting() {
+    // Two separate registries to test `old_registry` / `new_registry` + `exact_node: false -> true`!
+    let mut reg_old = bundled_registry().unwrap();
+    let mut reg_new = bundled_registry().unwrap();
+
+    let grid_v1 = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "m2-grid"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "M2G:2026"
+arxiv = "2601.88888"
+[[process]]
+id = "sig_a"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "M2G:2026"
+unit = "pb"
+axes = [{ name = "m", unit = "GeV", scale = "linear" }]
+interp = "linear"
+unc = { kind = "rel_percent", total_rule = "quadrature" }
+columns = ["m", "xsec", "scale_down", "scale_up"]
+points = [
+  [100.0, 10.0, 5.0, 5.0],
+  [200.0, 40.0, 5.0, 5.0],
+]
+[[process]]
+id = "sig_b"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "M2G:2026"
+unit = "pb"
+value = 25.0
+"#,
+        |_| None,
+    )
+    .unwrap();
+    // Edition v2 adds exact node `m = 150.0` (22.0 pb) -> flips `exact_node` from `false` to `true`!
+    let grid_v2 = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "m2-grid"
+edition = "2026.02"
+license = "CC0-1.0"
+[[source]]
+key = "M2G:2026"
+arxiv = "2601.88888"
+[[process]]
+id = "sig_a"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "M2G:2026"
+unit = "pb"
+axes = [{ name = "m", unit = "GeV", scale = "linear" }]
+interp = "linear"
+unc = { kind = "rel_percent", total_rule = "quadrature" }
+columns = ["m", "xsec", "scale_down", "scale_up"]
+points = [
+  [100.0, 10.0, 5.0, 5.0],
+  [150.0, 22.0, 5.0, 5.0],
+  [200.0, 40.0, 5.0, 5.0],
+]
+[[process]]
+id = "sig_b"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "M2G:2026"
+unit = "pb"
+value = 25.0
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg_old.mount(grid_v1).unwrap();
+    reg_new.mount(grid_v2).unwrap();
+
+    let m_old = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "NoDS_Changed"
+process = "lhc-top:ttbar"
+filter_eff = 0.5
+[[sample]]
+name = "NoDS_Same"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "Reanchor_NoneToSome"
+dataset = "/Reanchor1/NANOAODSIM"
+generator = { xsec_pb = 900.0, source = "gen", matching = "none" }
+[[sample]]
+name = "Reanchor_SomeToNone"
+dataset = "/Reanchor2/NANOAODSIM"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 900.0, source = "gen", matching = "none" }
+[[sample]]
+name = "ExactNodeFlip"
+dataset = "/ExactFlip/NANOAODSIM"
+process = "m2-grid@2026.01:sig_a"
+params = { m = 150.0 }
+[[sample]]
+name = "SlugSwap"
+dataset = "/SlugSwap/NANOAODSIM"
+process = "m2-grid@2026.01:sig_a"
+params = { m = 100.0 }
+[[sample]]
+name = "ParamShift"
+dataset = "/ParamShift/NANOAODSIM"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.0 }
+"#,
+    )
+    .unwrap();
+    let m_new = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "NoDS_Changed"
+process = "lhc-top:ttbar"
+filter_eff = 0.6
+[[sample]]
+name = "NoDS_Same"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "Reanchor_NoneToSome"
+dataset = "/Reanchor1/NANOAODSIM"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 900.0, source = "gen", matching = "none" }
+[[sample]]
+name = "Reanchor_SomeToNone"
+dataset = "/Reanchor2/NANOAODSIM"
+generator = { xsec_pb = 900.0, source = "gen", matching = "none" }
+[[sample]]
+name = "ExactNodeFlip"
+dataset = "/ExactFlip/NANOAODSIM"
+process = "m2-grid@2026.02:sig_a"
+params = { m = 150.0 }
+[[sample]]
+name = "SlugSwap"
+dataset = "/SlugSwap/NANOAODSIM"
+process = "m2-grid@2026.02:sig_b"
+[[sample]]
+name = "ParamShift"
+dataset = "/ParamShift/NANOAODSIM"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.09 }
+"#,
+    )
+    .unwrap();
+    let l_old = build_lock(&m_old, &reg_old, LockOptions::new())
+        .unwrap()
+        .lock;
+    let l_new = build_lock(&m_new, &reg_new, LockOptions::new())
+        .unwrap()
+        .lock;
+    assert!(!l_old.payload.samples["ExactNodeFlip"].exact_node);
+    assert!(l_new.payload.samples["ExactNodeFlip"].exact_node);
+
+    // 1. Default options (separate old/new registries):
+    let default_plan = plan_reweight_with_options(
+        &l_old,
+        &l_new,
+        Some(&reg_old),
+        Some(&reg_new),
+        &ReweightOptions::new(),
+    )
+    .unwrap();
+
+    // `NoDS_Changed` -> blocked with IdentityUnverifiable; `NoDS_Same` -> Unchanged!
+    assert!(default_plan.payload.entries["NoDS_Changed"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::IdentityUnverifiable { .. })));
+    assert_eq!(
+        default_plan.payload.entries["NoDS_Same"].status,
+        ReweightStatus::Unchanged
+    );
+
+    // Verified-dataset `None -> Some`, `Some -> None`, and `exact_node: false -> true` are ALL Safe with notes!
+    for (sname, note_needle) in [
+        ("Reanchor_NoneToSome", "re-anchored process"),
+        ("Reanchor_SomeToNone", "re-anchored process"),
+        ("ExactNodeFlip", "exact_node"),
+    ] {
+        let e = &default_plan.payload.entries[sname];
+        assert_eq!(
+            e.status,
+            ReweightStatus::Safe,
+            "{sname} must be Safe: {e:?}"
+        );
+        assert!(
+            e.notes.iter().any(|n| n.contains(note_needle)),
+            "{sname}: expected note containing '{note_needle}', got {:?}",
+            e.notes
+        );
+    }
+    // Check exact analytical ratio for ExactNodeFlip: old = exp(0.5*ln(10)+0.5*ln(40)) = 20.0, new = 22.0!
+    assert_rel_close(
+        "ExactNodeFlip ratio 22/20",
+        default_plan.payload.entries["ExactNodeFlip"]
+            .scale_factor
+            .unwrap(),
+        22.0 / 20.0,
+        1e-12,
+    );
+
+    // `SlugSwap` and `ParamShift` are blocked by default with SupportChanged!
+    for sname in ["SlugSwap", "ParamShift"] {
+        let e = &default_plan.payload.entries[sname];
+        assert!(e.must_reskim, "{sname} must be blocked by default");
+        assert!(e
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+    }
+
+    // 2. With explicit overrides (`trust_sample_names` + `allow_anchor_change`): ALL become Safe/Unchanged!
+    let opts = ReweightOptions::new()
+        .with_trust_sample_names(true)
+        .with_allow_anchor_change(BTreeSet::from([
+            "SlugSwap".to_string(),
+            "ParamShift".to_string(),
+        ]));
+    let full_plan =
+        plan_reweight_with_options(&l_old, &l_new, Some(&reg_old), Some(&reg_new), &opts).unwrap();
+    assert!(
+        !full_plan.payload.any_must_reskim,
+        "expected all samples safe with explicit overrides, blocked: {:?}",
+        full_plan.payload.blocked_samples
+    );
+    assert_eq!(
+        full_plan.payload.entries["NoDS_Changed"].acknowledged,
+        vec!["trust_sample_names"]
+    );
+    assert!(full_plan.payload.entries["SlugSwap"]
+        .acknowledged
+        .iter()
+        .any(|a| a.starts_with("allow_anchor_change:")));
+    assert!(full_plan.payload.entries["ParamShift"]
+        .acknowledged
+        .iter()
+        .any(|a| a.starts_with("allow_anchor_change:")));
+    assert_eq!(
+        full_plan.payload.acknowledged,
+        vec![
+            "allow_anchor_change:ParamShift",
+            "allow_anchor_change:SlugSwap",
+            "trust_sample_names",
+        ]
+    );
+
+    // 3. Canonical JSON round-trip preserves `notes` and `acknowledged`, and `format_text()` prints them!
+    let json = full_plan.to_json_pretty().unwrap();
+    let reparsed = ReweightPlan::from_json_str(&json).unwrap();
+    assert_eq!(reparsed, full_plan);
+    let txt = full_plan.format_text();
+    assert!(txt.contains("Acknowledged: [allow_anchor_change:ParamShift, allow_anchor_change:SlugSwap, trust_sample_names]"), "{txt}");
+    assert!(txt.contains("note: re-anchored process"), "{txt}");
+    assert!(txt.contains("note: exact_node"), "{txt}");
+    assert!(txt.contains("acknowledged: trust_sample_names"), "{txt}");
+    assert!(txt.contains("acknowledged: allow_anchor_change:"), "{txt}");
+
+    // 4. Same M2 + M3 checks on `plan_ledger_reweight_with_options`!
+    let lm_old = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "NoDS_Changed"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+f_neg = 0.0
+[[sample]]
+name = "Reanchor_NoneToSome"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+f_neg = 0.0
+[[sample]]
+name = "SlugSwap"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+f_neg = 0.0
+"#,
+    )
+    .unwrap();
+    let lm_new = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "NoDS_Changed"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+f_neg = 0.0
+[[sample]]
+name = "Reanchor_NoneToSome"
+sum_gen_weights = 10500.0
+n_events_raw = 10000
+f_neg = 0.0
+[[sample]]
+name = "SlugSwap"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+f_neg = 0.0
+"#,
+    )
+    .unwrap();
+    let led_old = build_ledger(&lm_old, &l_old, Some(&reg_old), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let led_new = build_ledger(&lm_new, &l_new, Some(&reg_new), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+
+    let lplan_def = plan_ledger_reweight(&led_old, &led_new).unwrap();
+    assert!(lplan_def.payload.entries["NoDS_Changed"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::IdentityUnverifiable { .. })));
+    assert!(lplan_def.payload.entries["Reanchor_NoneToSome"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SumGenWeightsChanged { .. })));
+    assert!(lplan_def.payload.entries["SlugSwap"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+
+    let lplan_ok = plan_ledger_reweight_with_options(
+        &led_old,
+        &led_new,
+        &ReweightOptions::new()
+            .with_trust_sample_names(true)
+            .with_allow_sumw_change(true)
+            .with_allow_anchor_change(BTreeSet::from(["SlugSwap".to_string()])),
+    )
+    .unwrap();
+    assert!(!lplan_ok.payload.any_must_reskim);
+    assert!(lplan_ok.payload.entries["Reanchor_NoneToSome"]
+        .notes
+        .iter()
+        .any(|n| n.contains("re-anchored process")));
+    assert_eq!(
+        lplan_ok.payload.acknowledged,
+        vec![
+            "allow_anchor_change:SlugSwap",
+            "allow_sumw_change",
+            "trust_sample_names",
+        ]
+    );
+}
+
+#[test]
+fn m11_resealed_inconsistent_ledger_rejected_at_load() {
+    let mut reg = bundled_registry().unwrap();
+    let signed_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "m11-signed"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "M11S:2026"
+arxiv = "2601.91111"
+[[process]]
+id = "neg_int"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "M11S:2026"
+unit = "pb"
+signed = true
+value = -2.5
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(signed_pack).unwrap();
+
+    let am = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "NegAbs"
+process = "m11-signed:neg_int"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&am, &reg, LockOptions::new()).unwrap().lock;
+    let lm = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "TT"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+f_neg = 0.0
+[[sample]]
+name = "NegAbs"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+f_neg = 0.0
+signed_norm_policy = "absolute_magnitude"
+"#,
+    )
+    .unwrap();
+    let ledger = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let ok_json = ledger.to_canonical_json().unwrap();
+    assert_eq!(NormLedger::from_json_str(&ok_json).unwrap(), ledger);
+
+    // 1. Forged `expected_yield` (off by 1%) resealed -> MUST fail `from_json_str`!
+    let mut bad_yield = ledger.payload.clone();
+    bad_yield.samples.get_mut("TT").unwrap().expected_yield *= 1.01;
+    bad_yield.total_expected_yield = bad_yield.samples.values().map(|s| s.expected_yield).sum();
+    let forged_yield_json = NormLedger::from_payload(bad_yield)
+        .unwrap()
+        .to_canonical_json()
+        .unwrap();
+    assert!(matches!(
+        NormLedger::from_json_str(&forged_yield_json),
+        Err(XsecError::InvalidLedger(_))
+    ));
+
+    // 2. Forged `lumi_weight` (off by 1%) resealed -> MUST fail `from_json_str`!
+    let mut bad_weight = ledger.payload.clone();
+    let old_w = bad_weight.samples["TT"].lumi_weight.weight();
+    bad_weight.samples.get_mut("TT").unwrap().lumi_weight = LumiWeight::new(old_w * 1.01).unwrap();
+    let forged_weight_json = NormLedger::from_payload(bad_weight)
+        .unwrap()
+        .to_canonical_json()
+        .unwrap();
+    assert!(matches!(
+        NormLedger::from_json_str(&forged_weight_json),
+        Err(XsecError::InvalidLedger(_))
+    ));
+
+    // 3. Forged `total_expected_yield` resealed -> MUST fail `from_json_str`!
+    let mut bad_total = ledger.payload.clone();
+    bad_total.total_expected_yield *= 1.05;
+    let forged_total_json = NormLedger::from_payload(bad_total)
+        .unwrap()
+        .to_canonical_json()
+        .unwrap();
+    assert!(matches!(
+        NormLedger::from_json_str(&forged_total_json),
+        Err(XsecError::InvalidLedger(_))
+    ));
+
+    // 4. Forged negative `expected_yield` under `AbsoluteMagnitude` resealed -> MUST fail `from_json_str`!
+    let mut bad_abs = ledger.payload.clone();
+    bad_abs.samples.get_mut("NegAbs").unwrap().expected_yield *= -1.0;
+    bad_abs.total_expected_yield = bad_abs.samples.values().map(|s| s.expected_yield).sum();
+    let forged_abs_json = NormLedger::from_payload(bad_abs)
+        .unwrap()
+        .to_canonical_json()
+        .unwrap();
+    assert!(matches!(
+        NormLedger::from_json_str(&forged_abs_json),
+        Err(XsecError::InvalidLedger(_))
+    ));
 }
