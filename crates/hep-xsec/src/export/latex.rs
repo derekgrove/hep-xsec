@@ -1,0 +1,1305 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+
+use crate::error::Result;
+use crate::export::bib::bibtex_cite_key;
+use crate::export::json::resolve_off_node_eval;
+use crate::lock::{LockFile, LockedFactors, LockedSample, PackRegistry};
+use crate::unc::AsymRel;
+
+/// Output markup format for [`export_table`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LatexTableFormat {
+    #[default]
+    Latex,
+    Markdown,
+}
+
+/// Grouping dimension for rows in [`export_table`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LatexGroupBy {
+    Era,
+    Process,
+    #[default]
+    None,
+}
+
+/// Cross-section display unit strategy for [`export_table`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LatexUnits {
+    Pb,
+    Fb,
+    /// Automatically choose `fb` when `|sigma| < 1.0 pb`, and `pb` otherwise.
+    #[default]
+    Auto,
+}
+
+/// Configuration for the Analysis Note table exporter ([`export_table`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatexOptions {
+    pub format: LatexTableFormat,
+    pub group_by: LatexGroupBy,
+    pub units: LatexUnits,
+    pub siunitx: bool,
+    pub longtable: bool,
+    pub caption: Option<String>,
+}
+
+impl Default for LatexOptions {
+    fn default() -> Self {
+        Self {
+            format: LatexTableFormat::Latex,
+            group_by: LatexGroupBy::None,
+            units: LatexUnits::Auto,
+            siunitx: false,
+            longtable: false,
+            caption: None,
+        }
+    }
+}
+
+/// Escape LaTeX special characters in plain text (sample names, process IDs, captions, footnotes).
+///
+/// Never call this on `\cite{...}` keys or math-mode expressions.
+pub fn escape_latex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\textbackslash{}"),
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '_' => out.push_str("\\_"),
+            '%' => out.push_str("\\%"),
+            '&' => out.push_str("\\&"),
+            '#' => out.push_str("\\#"),
+            '$' => out.push_str("\\$"),
+            '~' => out.push_str("\\textasciitilde{}"),
+            '^' => out.push_str("\\textasciicircum{}"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Export an Analysis Note table in LaTeX (`booktabs` / optional `longtable` & `siunitx`) or Markdown.
+///
+/// - Stamps `lock.lock_sha256` directly into `\caption{...}` (LaTeX) or the table header (Markdown).
+/// - Rounds cross sections and asymmetric uncertainties consistently (PDG/HEP 2-sig-fig rule).
+/// - Shows optional columns (`Generator \sigma`, `$k$`, `BR`, `Filter eff.`) only when at least one
+///   sample has a non-trivial value.
+/// - Emits explicit numbered footnotes for every overridden sample (`override_reason`) and every
+///   suppressed lint (`lock.payload.suppressed_lints`).
+/// - Guarantees 1-to-1 coverage between every `\cite{...}` key and [`crate::export::export_bibtex`].
+pub fn export_table(lock: &LockFile, opts: &LatexOptions) -> Result<String> {
+    export_table_resolved(lock, None, opts)
+}
+
+/// Like [`export_table`], additionally evaluating deferred off-node grid samples when `registry` is provided.
+pub fn export_table_resolved(
+    lock: &LockFile,
+    registry: Option<&PackRegistry>,
+    opts: &LatexOptions,
+) -> Result<String> {
+    let resolved = prepare_rows(lock, registry)?;
+
+    // Group rows deterministically.
+    let groups = group_rows(&resolved, opts.group_by);
+
+    // Build ordered footnote list matching the exact rendered row order.
+    let mut footnotes: Vec<String> = Vec::new();
+    let mut row_marks: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut matched_sup_indices: BTreeSet<usize> = BTreeSet::new();
+
+    for (_, rows) in &groups {
+        for r in rows {
+            let mut marks = Vec::new();
+            if r.sample.overridden {
+                let reason = r
+                    .sample
+                    .override_reason
+                    .as_deref()
+                    .unwrap_or("explicit cross-section override");
+                let marker = footnote_marker(footnotes.len());
+                footnotes.push(format!("Override for {}: {}", r.sample.name, reason));
+                marks.push(marker);
+            }
+            for (idx, sup) in lock.payload.suppressed_lints.iter().enumerate() {
+                if sup.sample == r.sample.name {
+                    matched_sup_indices.insert(idx);
+                    let marker = footnote_marker(footnotes.len());
+                    footnotes.push(format!(
+                        "Suppressed {} ({}) on {}: {}",
+                        sup.code, sup.rule, sup.sample, sup.reason
+                    ));
+                    marks.push(marker);
+                }
+            }
+            if !marks.is_empty() {
+                row_marks.insert(r.sample.name.clone(), marks);
+            }
+        }
+    }
+    // Never drop any suppressed lint even if its sample name didn't match a rendered row.
+    for (idx, sup) in lock.payload.suppressed_lints.iter().enumerate() {
+        if !matched_sup_indices.contains(&idx) {
+            footnotes.push(format!(
+                "Suppressed {} ({}) on {}: {}",
+                sup.code, sup.rule, sup.sample, sup.reason
+            ));
+        }
+    }
+
+    // Determine conditional columns across all rows.
+    let cols = ColumnFlags {
+        gen_sigma: resolved
+            .iter()
+            .any(|r| r.sample.generator_xsec_pb.is_some()),
+        k_factor: resolved.iter().any(|r| {
+            r.implied_k.is_some()
+                || r.sample.factors.as_ref().is_some_and(|f| {
+                    (f.k_factor - 1.0).abs() > 1e-12 || (f.k_ew - 1.0).abs() > 1e-12
+                })
+        }),
+        br: resolved.iter().any(|r| {
+            r.sample
+                .factors
+                .as_ref()
+                .is_some_and(|f| (f.br - 1.0).abs() > 1e-12)
+        }),
+        filter_eff: resolved.iter().any(|r| {
+            r.sample
+                .factors
+                .as_ref()
+                .is_some_and(|f| (f.filter_eff - 1.0).abs() > 1e-12)
+        }),
+    };
+
+    // Determine display unit strategy (uniform header unit vs per-row unit label).
+    let unit_layout = determine_unit_layout(&resolved, opts.units);
+
+    match opts.format {
+        LatexTableFormat::Latex => Ok(render_latex(
+            lock,
+            &groups,
+            &row_marks,
+            &footnotes,
+            cols,
+            unit_layout,
+            opts,
+        )),
+        LatexTableFormat::Markdown => Ok(render_markdown(
+            lock,
+            &groups,
+            &row_marks,
+            &footnotes,
+            cols,
+            unit_layout,
+            opts,
+        )),
+    }
+}
+
+struct PreparedRow<'a> {
+    sample: &'a LockedSample,
+    xsec_pb: Option<f64>,
+    unc_total: Option<AsymRel>,
+    implied_k: Option<f64>,
+    cite_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ColumnFlags {
+    gen_sigma: bool,
+    k_factor: bool,
+    br: bool,
+    filter_eff: bool,
+}
+
+impl ColumnFlags {
+    fn total_columns(self) -> usize {
+        5 + usize::from(self.gen_sigma)
+            + usize::from(self.k_factor)
+            + usize::from(self.br)
+            + usize::from(self.filter_eff)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowUnit {
+    Pb,
+    Fb,
+}
+
+impl RowUnit {
+    fn scale_from_pb(self) -> f64 {
+        match self {
+            Self::Pb => 1.0,
+            Self::Fb => 1000.0,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pb => "pb",
+            Self::Fb => "fb",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct UnitLayout {
+    header_unit: Option<RowUnit>,
+    mode: LatexUnits,
+}
+
+impl UnitLayout {
+    fn unit_for(&self, xsec_pb: f64) -> RowUnit {
+        match self.mode {
+            LatexUnits::Pb => RowUnit::Pb,
+            LatexUnits::Fb => RowUnit::Fb,
+            LatexUnits::Auto => {
+                if xsec_pb.abs() < 1.0 {
+                    RowUnit::Fb
+                } else {
+                    RowUnit::Pb
+                }
+            }
+        }
+    }
+
+    fn show_per_row_unit(&self) -> bool {
+        self.header_unit.is_none()
+    }
+}
+
+fn determine_unit_layout(rows: &[PreparedRow<'_>], mode: LatexUnits) -> UnitLayout {
+    match mode {
+        LatexUnits::Pb => UnitLayout {
+            header_unit: Some(RowUnit::Pb),
+            mode,
+        },
+        LatexUnits::Fb => UnitLayout {
+            header_unit: Some(RowUnit::Fb),
+            mode,
+        },
+        LatexUnits::Auto => {
+            let mut saw_pb = false;
+            let mut saw_fb = false;
+            for r in rows {
+                if let Some(xs) = r.xsec_pb {
+                    if xs.abs() < 1.0 {
+                        saw_fb = true;
+                    } else {
+                        saw_pb = true;
+                    }
+                }
+            }
+            let header_unit = match (saw_pb, saw_fb) {
+                (true, true) => None,
+                (false, true) => Some(RowUnit::Fb),
+                _ => Some(RowUnit::Pb),
+            };
+            UnitLayout { header_unit, mode }
+        }
+    }
+}
+
+fn prepare_rows<'a>(
+    lock: &'a LockFile,
+    registry: Option<&PackRegistry>,
+) -> Result<Vec<PreparedRow<'a>>> {
+    let mut out = Vec::with_capacity(lock.payload.samples.len());
+    for sample in lock.payload.samples.values() {
+        let (xsec_pb, eval_unc, implied_k) = if let Some(xs) = sample.xsec_pb {
+            (Some(xs), None, sample.implied_k)
+        } else if let Some(reg) = registry {
+            if let Some(eval) = resolve_off_node_eval(sample, reg)? {
+                let xs = eval.xsec.pb();
+                let ik = sample.implied_k.or_else(|| {
+                    sample
+                        .generator_xsec_pb
+                        .filter(|&g| g.is_finite() && g != 0.0)
+                        .map(|g| xs / g)
+                });
+                (Some(xs), Some(eval.unc), ik)
+            } else {
+                (None, None, sample.implied_k)
+            }
+        } else {
+            (None, None, sample.implied_k)
+        };
+
+        let unc_total = match sample.unc.as_ref().or(eval_unc.as_ref()) {
+            Some(u) => Some(u.total()?),
+            None => None,
+        };
+
+        let mut cite_set = BTreeSet::new();
+        for r in &sample.refs {
+            if !r.trim().is_empty() {
+                cite_set.insert(bibtex_cite_key(r));
+            }
+        }
+        let cite_keys: Vec<String> = cite_set.into_iter().collect();
+
+        out.push(PreparedRow {
+            sample,
+            xsec_pb,
+            unc_total,
+            implied_k,
+            cite_keys,
+        });
+    }
+    Ok(out)
+}
+
+fn group_rows<'a, 'b>(
+    rows: &'b [PreparedRow<'a>],
+    group_by: LatexGroupBy,
+) -> Vec<(Option<String>, Vec<&'b PreparedRow<'a>>)> {
+    match group_by {
+        LatexGroupBy::None => vec![(None, rows.iter().collect())],
+        LatexGroupBy::Era => {
+            let mut map: BTreeMap<String, Vec<&'b PreparedRow<'a>>> = BTreeMap::new();
+            for r in rows {
+                let key =
+                    r.sample.campaign.clone().unwrap_or_else(|| {
+                        format!("{} TeV", f64::from(r.sample.sqrt_s_gev) / 1000.0)
+                    });
+                map.entry(key).or_default().push(r);
+            }
+            map.into_iter().map(|(k, v)| (Some(k), v)).collect()
+        }
+        LatexGroupBy::Process => {
+            let mut map: BTreeMap<String, Vec<&'b PreparedRow<'a>>> = BTreeMap::new();
+            for r in rows {
+                let key = r
+                    .sample
+                    .process
+                    .clone()
+                    .unwrap_or_else(|| "Generator-anchored".to_string());
+                map.entry(key).or_default().push(r);
+            }
+            map.into_iter().map(|(k, v)| (Some(k), v)).collect()
+        }
+    }
+}
+
+fn render_latex(
+    lock: &LockFile,
+    groups: &[(Option<String>, Vec<&PreparedRow<'_>>)],
+    row_marks: &BTreeMap<String, Vec<String>>,
+    footnotes: &[String],
+    cols: ColumnFlags,
+    unit_layout: UnitLayout,
+    opts: &LatexOptions,
+) -> String {
+    let mut out = String::new();
+    let caption_text = opts
+        .caption
+        .as_deref()
+        .unwrap_or("Cross sections for simulated samples");
+    let caption_line = format!(
+        "\\caption{{{} (lock SHA-256: \\texttt{{{}}}).}}",
+        escape_latex(caption_text),
+        lock.lock_sha256
+    );
+
+    // Column alignment spec: Sample (l), Process (l), sigma (r), [optional r...], Order (l), Citation (l).
+    let mut col_spec = String::from("llr");
+    if cols.gen_sigma {
+        col_spec.push('r');
+    }
+    if cols.k_factor {
+        col_spec.push('r');
+    }
+    if cols.br {
+        col_spec.push('r');
+    }
+    if cols.filter_eff {
+        col_spec.push('r');
+    }
+    col_spec.push_str("ll");
+
+    let sigma_hdr = match unit_layout.header_unit {
+        Some(u) => format!("$\\sigma$ [{}]", u.label()),
+        None => "$\\sigma$".to_string(),
+    };
+    let gen_hdr = match unit_layout.header_unit {
+        Some(u) => format!("Generator $\\sigma$ [{}]", u.label()),
+        None => "Generator $\\sigma$".to_string(),
+    };
+
+    let mut headers = vec!["Sample".to_string(), "Process".to_string(), sigma_hdr];
+    if cols.gen_sigma {
+        headers.push(gen_hdr);
+    }
+    if cols.k_factor {
+        headers.push("$k$".to_string());
+    }
+    if cols.br {
+        headers.push("BR".to_string());
+    }
+    if cols.filter_eff {
+        headers.push("Filter eff.".to_string());
+    }
+    headers.push("Order".to_string());
+    headers.push("Citation".to_string());
+    let header_row = format!("{} \\\\", headers.join(" & "));
+    let ncols = cols.total_columns();
+
+    if opts.longtable {
+        let _ = writeln!(&mut out, "\\begin{{longtable}}{{{col_spec}}}");
+        let _ = writeln!(&mut out, "{caption_line} \\\\");
+        let _ = writeln!(&mut out, "\\toprule");
+        let _ = writeln!(&mut out, "{header_row}");
+        let _ = writeln!(&mut out, "\\midrule");
+        let _ = writeln!(&mut out, "\\endfirsthead");
+        let _ = writeln!(
+            &mut out,
+            "\\multicolumn{{{ncols}}}{{l}}{{\\textit{{(continued from previous page)}}}} \\\\"
+        );
+        let _ = writeln!(&mut out, "\\toprule");
+        let _ = writeln!(&mut out, "{header_row}");
+        let _ = writeln!(&mut out, "\\midrule");
+        let _ = writeln!(&mut out, "\\endhead");
+        let _ = writeln!(&mut out, "\\midrule");
+        let _ = writeln!(
+            &mut out,
+            "\\multicolumn{{{ncols}}}{{r}}{{\\textit{{Continued on next page}}}} \\\\"
+        );
+        let _ = writeln!(&mut out, "\\endfoot");
+        let _ = writeln!(&mut out, "\\bottomrule");
+        for (idx, note) in footnotes.iter().enumerate() {
+            let mark = footnote_marker(idx);
+            let _ = writeln!(
+                &mut out,
+                "\\multicolumn{{{ncols}}}{{l}}{{\\footnotesize\\textsuperscript{{{mark}}} {}}} \\\\",
+                escape_latex(note)
+            );
+        }
+        let _ = writeln!(&mut out, "\\endlastfoot");
+    } else {
+        let _ = writeln!(&mut out, "\\begin{{table}}[htbp]");
+        let _ = writeln!(&mut out, "\\centering");
+        let _ = writeln!(&mut out, "{caption_line}");
+        let _ = writeln!(&mut out, "\\begin{{tabular}}{{{col_spec}}}");
+        let _ = writeln!(&mut out, "\\toprule");
+        let _ = writeln!(&mut out, "{header_row}");
+        let _ = writeln!(&mut out, "\\midrule");
+    }
+
+    for (g_idx, (group_name, rows)) in groups.iter().enumerate() {
+        if let Some(gname) = group_name {
+            if g_idx > 0 {
+                let _ = writeln!(&mut out, "\\midrule");
+            }
+            let _ = writeln!(
+                &mut out,
+                "\\multicolumn{{{ncols}}}{{l}}{{\\textbf{{{}}}}} \\\\",
+                escape_latex(gname)
+            );
+        }
+        for r in rows {
+            let mut cells = Vec::with_capacity(ncols);
+
+            // Sample name + optional footnote superscripts.
+            let mut name_cell = escape_latex(&r.sample.name);
+            if let Some(marks) = row_marks.get(&r.sample.name) {
+                let _ = write!(&mut name_cell, "\\textsuperscript{{{}}}", marks.join(","));
+            }
+            cells.push(name_cell);
+
+            // Process.
+            let proc_cell = match &r.sample.process {
+                Some(p) => escape_latex(p),
+                None => "--".to_string(),
+            };
+            cells.push(proc_cell);
+
+            // Cross section with consistently rounded uncertainty.
+            let row_unit = r
+                .xsec_pb
+                .map(|xs| unit_layout.unit_for(xs))
+                .unwrap_or(RowUnit::Pb);
+            let xsec_cell = match r.xsec_pb {
+                Some(xs_pb) => {
+                    let val = xs_pb * row_unit.scale_from_pb();
+                    let formatted = format_xsec_latex(val, r.unc_total, opts.siunitx);
+                    if unit_layout.show_per_row_unit() {
+                        format!("{formatted}\\,{}", row_unit.label())
+                    } else {
+                        formatted
+                    }
+                }
+                None => "--".to_string(),
+            };
+            cells.push(xsec_cell);
+
+            if cols.gen_sigma {
+                let gen_cell = match r.sample.generator_xsec_pb {
+                    Some(g_pb) => {
+                        let g_unit = if r.xsec_pb.is_some() {
+                            row_unit
+                        } else {
+                            unit_layout.unit_for(g_pb)
+                        };
+                        let val = g_pb * g_unit.scale_from_pb();
+                        let num = format_scalar_latex(val, opts.siunitx);
+                        if unit_layout.show_per_row_unit() {
+                            format!("{num}\\,{}", g_unit.label())
+                        } else {
+                            num
+                        }
+                    }
+                    None => "--".to_string(),
+                };
+                cells.push(gen_cell);
+            }
+
+            if cols.k_factor {
+                let k_val = effective_k_value(r.implied_k, r.sample.factors.as_ref());
+                let k_cell = match k_val {
+                    Some(k) => format_factor_latex(k, opts.siunitx),
+                    None => "--".to_string(),
+                };
+                cells.push(k_cell);
+            }
+
+            if cols.br {
+                let br_cell = match &r.sample.factors {
+                    Some(f) if (f.br - 1.0).abs() > 1e-12 => {
+                        format_scalar_latex(f.br, opts.siunitx)
+                    }
+                    Some(_) => format_unity_latex(opts.siunitx),
+                    None => "--".to_string(),
+                };
+                cells.push(br_cell);
+            }
+
+            if cols.filter_eff {
+                let fe_cell = match &r.sample.factors {
+                    Some(f) if (f.filter_eff - 1.0).abs() > 1e-12 => {
+                        format_scalar_latex(f.filter_eff, opts.siunitx)
+                    }
+                    Some(_) => format_unity_latex(opts.siunitx),
+                    None => "--".to_string(),
+                };
+                cells.push(fe_cell);
+            }
+
+            let order_cell = match &r.sample.order {
+                Some(o) => escape_latex(&o.label),
+                None => "--".to_string(),
+            };
+            cells.push(order_cell);
+
+            let cite_cell = if r.cite_keys.is_empty() {
+                "--".to_string()
+            } else {
+                format!("\\cite{{{}}}", r.cite_keys.join(","))
+            };
+            cells.push(cite_cell);
+
+            let _ = writeln!(&mut out, "{} \\\\", cells.join(" & "));
+        }
+    }
+
+    if opts.longtable {
+        let _ = writeln!(&mut out, "\\end{{longtable}}");
+    } else {
+        let _ = writeln!(&mut out, "\\bottomrule");
+        let _ = writeln!(&mut out, "\\end{{tabular}}");
+        if !footnotes.is_empty() {
+            let _ = writeln!(&mut out, "\\begin{{flushleft}}");
+            let _ = writeln!(&mut out, "\\footnotesize");
+            for (idx, note) in footnotes.iter().enumerate() {
+                let mark = footnote_marker(idx);
+                let _ = writeln!(
+                    &mut out,
+                    "\\textsuperscript{{{mark}}} {} \\\\",
+                    escape_latex(note)
+                );
+            }
+            let _ = writeln!(&mut out, "\\end{{flushleft}}");
+        }
+        let _ = writeln!(&mut out, "\\end{{table}}");
+    }
+
+    out
+}
+
+fn render_markdown(
+    lock: &LockFile,
+    groups: &[(Option<String>, Vec<&PreparedRow<'_>>)],
+    row_marks: &BTreeMap<String, Vec<String>>,
+    footnotes: &[String],
+    cols: ColumnFlags,
+    unit_layout: UnitLayout,
+    opts: &LatexOptions,
+) -> String {
+    let mut out = String::new();
+    let caption_text = opts
+        .caption
+        .as_deref()
+        .unwrap_or("Cross sections for simulated samples");
+    let _ = writeln!(
+        &mut out,
+        "**{caption_text}** (lock SHA-256: `{}`)\n",
+        lock.lock_sha256
+    );
+
+    let sigma_hdr = match unit_layout.header_unit {
+        Some(u) => format!("sigma [{}]", u.label()),
+        None => "sigma".to_string(),
+    };
+    let gen_hdr = match unit_layout.header_unit {
+        Some(u) => format!("Generator sigma [{}]", u.label()),
+        None => "Generator sigma".to_string(),
+    };
+
+    let mut headers = vec!["Sample".to_string(), "Process".to_string(), sigma_hdr];
+    let mut aligns = vec!["---", "---", "---:"];
+    if cols.gen_sigma {
+        headers.push(gen_hdr);
+        aligns.push("---:");
+    }
+    if cols.k_factor {
+        headers.push("k".to_string());
+        aligns.push("---:");
+    }
+    if cols.br {
+        headers.push("BR".to_string());
+        aligns.push("---:");
+    }
+    if cols.filter_eff {
+        headers.push("Filter eff.".to_string());
+        aligns.push("---:");
+    }
+    headers.push("Order".to_string());
+    aligns.push("---");
+    headers.push("Citation".to_string());
+    aligns.push("---");
+
+    let ncols = headers.len();
+    let _ = writeln!(&mut out, "| {} |", headers.join(" | "));
+    let _ = writeln!(&mut out, "| {} |", aligns.join(" | "));
+
+    for (group_name, rows) in groups {
+        if let Some(gname) = group_name {
+            let mut gcells = vec![format!("**{}**", escape_md(gname))];
+            gcells.resize(ncols, String::new());
+            let _ = writeln!(&mut out, "| {} |", gcells.join(" | "));
+        }
+        for r in rows {
+            let mut cells = Vec::with_capacity(ncols);
+
+            let mut name_cell = escape_md(&r.sample.name);
+            if let Some(marks) = row_marks.get(&r.sample.name) {
+                let _ = write!(&mut name_cell, "<sup>{}</sup>", marks.join(","));
+            }
+            cells.push(name_cell);
+
+            let proc_cell = match &r.sample.process {
+                Some(p) => escape_md(p),
+                None => "-".to_string(),
+            };
+            cells.push(proc_cell);
+
+            let row_unit = r
+                .xsec_pb
+                .map(|xs| unit_layout.unit_for(xs))
+                .unwrap_or(RowUnit::Pb);
+            let xsec_cell = match r.xsec_pb {
+                Some(xs_pb) => {
+                    let val = xs_pb * row_unit.scale_from_pb();
+                    let formatted = format_xsec_markdown(val, r.unc_total);
+                    if unit_layout.show_per_row_unit() {
+                        format!("{formatted} {}", row_unit.label())
+                    } else {
+                        formatted
+                    }
+                }
+                None => "-".to_string(),
+            };
+            cells.push(xsec_cell);
+
+            if cols.gen_sigma {
+                let gen_cell = match r.sample.generator_xsec_pb {
+                    Some(g_pb) => {
+                        let g_unit = if r.xsec_pb.is_some() {
+                            row_unit
+                        } else {
+                            unit_layout.unit_for(g_pb)
+                        };
+                        let val = g_pb * g_unit.scale_from_pb();
+                        let num = format_sig_figs(val, 4);
+                        if unit_layout.show_per_row_unit() {
+                            format!("{num} {}", g_unit.label())
+                        } else {
+                            num
+                        }
+                    }
+                    None => "-".to_string(),
+                };
+                cells.push(gen_cell);
+            }
+
+            if cols.k_factor {
+                let k_val = effective_k_value(r.implied_k, r.sample.factors.as_ref());
+                let k_cell = match k_val {
+                    Some(k) => format!("{k:.3}"),
+                    None => "-".to_string(),
+                };
+                cells.push(k_cell);
+            }
+
+            if cols.br {
+                let br_cell = match &r.sample.factors {
+                    Some(f) if (f.br - 1.0).abs() > 1e-12 => format_sig_figs(f.br, 4),
+                    Some(_) => "1".to_string(),
+                    None => "-".to_string(),
+                };
+                cells.push(br_cell);
+            }
+
+            if cols.filter_eff {
+                let fe_cell = match &r.sample.factors {
+                    Some(f) if (f.filter_eff - 1.0).abs() > 1e-12 => {
+                        format_sig_figs(f.filter_eff, 4)
+                    }
+                    Some(_) => "1".to_string(),
+                    None => "-".to_string(),
+                };
+                cells.push(fe_cell);
+            }
+
+            let order_cell = match &r.sample.order {
+                Some(o) => escape_md(&o.label),
+                None => "-".to_string(),
+            };
+            cells.push(order_cell);
+
+            let cite_cell = if r.cite_keys.is_empty() {
+                "-".to_string()
+            } else {
+                format!("[{}]", r.cite_keys.join(", "))
+            };
+            cells.push(cite_cell);
+
+            let _ = writeln!(&mut out, "| {} |", cells.join(" | "));
+        }
+    }
+
+    if !footnotes.is_empty() {
+        out.push('\n');
+        for (idx, note) in footnotes.iter().enumerate() {
+            let mark = footnote_marker(idx);
+            let _ = writeln!(&mut out, "<sup>{mark}</sup> {}  ", escape_md(note));
+        }
+    }
+
+    out
+}
+
+fn effective_k_value(implied_k: Option<f64>, factors: Option<&LockedFactors>) -> Option<f64> {
+    if let Some(ik) = implied_k {
+        return Some(ik);
+    }
+    factors.and_then(|f| {
+        let prod = f.k_factor * f.k_ew;
+        if (prod - 1.0).abs() > 1e-12 {
+            Some(prod)
+        } else {
+            None
+        }
+    })
+}
+
+/// Consistently rounded representation of `val (+up / -down)`.
+struct RoundedValue {
+    central: String,
+    up: Option<String>,
+    down: Option<String>,
+    sci_exp: Option<i32>,
+}
+
+/// Round `(val, abs_up, abs_down)` using the HEP/PDG 2-significant-digit uncertainty convention:
+/// round the smaller positive uncertainty to 2 significant digits and format the central value
+/// and both uncertainty bounds to that exact same decimal place.
+fn round_consistent(val: f64, unc: Option<AsymRel>) -> RoundedValue {
+    let Some(rel) = unc else {
+        return round_plain(val);
+    };
+    let abs_up = val.abs() * rel.up;
+    let abs_dn = val.abs() * rel.down;
+    if (!abs_up.is_finite() || !abs_dn.is_finite()) || (abs_up == 0.0 && abs_dn == 0.0) {
+        return round_plain(val);
+    }
+
+    let u_min = match (abs_up > 0.0, abs_dn > 0.0) {
+        (true, true) => abs_up.min(abs_dn),
+        (true, false) => abs_up,
+        (false, true) => abs_dn,
+        (false, false) => return round_plain(val),
+    };
+
+    let use_sci = (val.abs() > 0.0 && (val.abs() >= 1.0e6 || val.abs() < 1.0e-3)) || u_min < 1.0e-4;
+    let (sci_exp, scale) = if use_sci {
+        let p = libm::floor(libm::log10(val.abs().max(u_min))) as i32;
+        (Some(p), libm::pow(10.0, f64::from(-p)))
+    } else {
+        (None, 1.0)
+    };
+
+    let s_val = val * scale;
+    let s_up = abs_up * scale;
+    let s_dn = abs_dn * scale;
+    let s_umin = u_min * scale;
+
+    let u_exp = libm::floor(libm::log10(s_umin)) as i32;
+    let step_exp = u_exp - 1;
+    let decimals = if step_exp < 0 {
+        (-step_exp).min(6) as usize
+    } else {
+        0
+    };
+    let eff_step_exp = if step_exp < -6 { -6 } else { step_exp };
+    let step = libm::pow(10.0, f64::from(eff_step_exp));
+
+    let r_val = normalize_zero(round_to_step(s_val, step));
+    let r_up = normalize_zero(round_to_step(s_up, step));
+    let r_dn = normalize_zero(round_to_step(s_dn, step));
+
+    RoundedValue {
+        central: format!("{r_val:.decimals$}"),
+        up: Some(format!("{r_up:.decimals$}")),
+        down: Some(format!("{r_dn:.decimals$}")),
+        sci_exp,
+    }
+}
+
+fn round_plain(val: f64) -> RoundedValue {
+    if !val.is_finite() {
+        return RoundedValue {
+            central: format!("{val}"),
+            up: None,
+            down: None,
+            sci_exp: None,
+        };
+    }
+    if val == 0.0 {
+        return RoundedValue {
+            central: "0".to_string(),
+            up: None,
+            down: None,
+            sci_exp: None,
+        };
+    }
+    let abs = val.abs();
+    if !(1.0e-3..1.0e6).contains(&abs) {
+        let p = libm::floor(libm::log10(abs)) as i32;
+        let mant = val * libm::pow(10.0, f64::from(-p));
+        return RoundedValue {
+            central: format!("{mant:.3}"),
+            up: None,
+            down: None,
+            sci_exp: Some(p),
+        };
+    }
+    RoundedValue {
+        central: format_sig_figs(val, 4),
+        up: None,
+        down: None,
+        sci_exp: None,
+    }
+}
+
+fn format_xsec_latex(val: f64, unc: Option<AsymRel>, siunitx: bool) -> String {
+    let rv = round_consistent(val, unc);
+    match (rv.up, rv.down, rv.sci_exp) {
+        (Some(up), Some(dn), None) if up == dn => {
+            if siunitx {
+                format!("\\num{{{} \\pm {}}}", rv.central, up)
+            } else {
+                format!("${} \\pm {}$", rv.central, up)
+            }
+        }
+        (Some(up), Some(dn), Some(p)) if up == dn => {
+            if siunitx {
+                format!("\\num{{{} \\pm {} e{p}}}", rv.central, up)
+            } else {
+                format!("$({} \\pm {}) \\times 10^{{{p}}}$", rv.central, up)
+            }
+        }
+        (Some(up), Some(dn), None) => {
+            if siunitx {
+                format!(
+                    "$\\num{{{}}}^{{+\\num{{{}}}}}_{{-\\num{{{}}}}}$",
+                    rv.central, up, dn
+                )
+            } else {
+                format!("${}^{{+{}}}_{{-{}}}$", rv.central, up, dn)
+            }
+        }
+        (Some(up), Some(dn), Some(p)) => {
+            if siunitx {
+                format!(
+                    "$(\\num{{{}}}^{{+\\num{{{}}}}}_{{-\\num{{{}}}}}) \\times 10^{{{p}}}$",
+                    rv.central, up, dn
+                )
+            } else {
+                format!(
+                    "$({}^{{+{}}}_{{-{}}}) \\times 10^{{{p}}}$",
+                    rv.central, up, dn
+                )
+            }
+        }
+        (_, _, Some(p)) => {
+            if siunitx {
+                format!("\\num{{{}e{p}}}", rv.central)
+            } else {
+                format!("${} \\times 10^{{{p}}}$", rv.central)
+            }
+        }
+        (_, _, None) => {
+            if siunitx {
+                format!("\\num{{{}}}", rv.central)
+            } else {
+                format!("${}$", rv.central)
+            }
+        }
+    }
+}
+
+fn format_xsec_markdown(val: f64, unc: Option<AsymRel>) -> String {
+    let rv = round_consistent(val, unc);
+    match (rv.up, rv.down, rv.sci_exp) {
+        (Some(up), Some(dn), None) if up == dn => format!("{} +/- {}", rv.central, up),
+        (Some(up), Some(dn), Some(p)) if up == dn => {
+            format!("({} +/- {}) x 10^{p}", rv.central, up)
+        }
+        (Some(up), Some(dn), None) => format!("{} +{up} / -{dn}", rv.central),
+        (Some(up), Some(dn), Some(p)) => format!("({} +{up} / -{dn}) x 10^{p}", rv.central),
+        (_, _, Some(p)) => format!("{} x 10^{p}", rv.central),
+        (_, _, None) => rv.central,
+    }
+}
+
+fn format_scalar_latex(val: f64, siunitx: bool) -> String {
+    let rv = round_plain(val);
+    match rv.sci_exp {
+        Some(p) if siunitx => format!("\\num{{{}e{p}}}", rv.central),
+        Some(p) => format!("${} \\times 10^{{{p}}}$", rv.central),
+        None if siunitx => format!("\\num{{{}}}", rv.central),
+        None => format!("${}$", rv.central),
+    }
+}
+
+fn format_factor_latex(val: f64, siunitx: bool) -> String {
+    if siunitx {
+        format!("\\num{{{val:.3}}}")
+    } else {
+        format!("${val:.3}$")
+    }
+}
+
+fn format_unity_latex(siunitx: bool) -> String {
+    if siunitx {
+        "\\num{1}".to_string()
+    } else {
+        "$1$".to_string()
+    }
+}
+
+fn format_sig_figs(val: f64, sig_figs: i32) -> String {
+    if !val.is_finite() {
+        return format!("{val}");
+    }
+    if val == 0.0 {
+        return "0".to_string();
+    }
+    let exp = libm::floor(libm::log10(val.abs())) as i32;
+    let decimals = (sig_figs - 1 - exp).clamp(0, 6) as usize;
+    let step = libm::pow(10.0, f64::from(exp - (sig_figs - 1)));
+    let rounded = normalize_zero(round_to_step(val, step));
+    format!("{rounded:.decimals$}")
+}
+
+fn round_to_step(val: f64, step: f64) -> f64 {
+    if step <= 0.0 || !step.is_finite() {
+        return val;
+    }
+    libm::round(val / step) * step
+}
+
+fn normalize_zero(v: f64) -> f64 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+/// Convert zero-based footnote index to alphabetical marker (`a`, `b`, ..., `z`, `aa`, ...).
+fn footnote_marker(mut idx: usize) -> String {
+    let mut chars = Vec::new();
+    loop {
+        let rem = (idx % 26) as u8;
+        chars.push((b'a' + rem) as char);
+        if idx < 26 {
+            break;
+        }
+        idx = idx / 26 - 1;
+    }
+    chars.into_iter().rev().collect()
+}
+
+fn escape_md(s: &str) -> String {
+    s.replace('|', "\\|").replace('\n', " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::bib::{cited_keys, export_bibtex};
+    use crate::lock::{build_lock, LockOptions, LockPayload, LockedFactors};
+    use crate::process::{Order, QcdOrder};
+    use crate::sample::AnalysisManifest;
+    use crate::unc::{TheoryUnc, TotalRule};
+
+    #[test]
+    fn escape_latex_handles_all_special_characters() {
+        let raw = r"TT_to_2L2Nu & 50% #1 $x$ ~a ^b {c}\d";
+        let esc = escape_latex(raw);
+        assert_eq!(
+            esc,
+            r"TT\_to\_2L2Nu \& 50\% \#1 \$x\$ \textasciitilde{}a \textasciicircum{}b \{c\}\textbackslash{}d"
+        );
+    }
+
+    #[test]
+    fn consistent_asymmetric_and_symmetric_rounding() {
+        // Asymmetric: 52.17 with +5.6% (+2.92) / -7.4% (-3.86) -> 2 sig figs on 2.92 -> 1 decimal place.
+        let asym = format_xsec_latex(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()), false);
+        assert_eq!(asym, "$52.2^{+2.9}_{-3.9}$");
+
+        // Symmetric: 923.6 with +/- 4.37 -> 2 sig figs -> 1 decimal place.
+        let sym = format_xsec_latex(
+            923.6,
+            Some(AsymRel::symmetric(4.37 / 923.6).unwrap()),
+            false,
+        );
+        assert_eq!(sym, "$923.6 \\pm 4.4$");
+
+        // siunitx mode for asymmetric and symmetric.
+        let asym_si = format_xsec_latex(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()), true);
+        assert_eq!(asym_si, "$\\num{52.2}^{+\\num{2.9}}_{-\\num{3.9}}$");
+        let sym_si =
+            format_xsec_latex(923.6, Some(AsymRel::symmetric(4.37 / 923.6).unwrap()), true);
+        assert_eq!(sym_si, "\\num{923.6 \\pm 4.4}");
+
+        // Markdown formatting.
+        let asym_md = format_xsec_markdown(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()));
+        assert_eq!(asym_md, "52.2 +2.9 / -3.9");
+        let sym_md = format_xsec_markdown(923.6, Some(AsymRel::symmetric(4.37 / 923.6).unwrap()));
+        assert_eq!(sym_md, "923.6 +/- 4.4");
+    }
+
+    #[test]
+    fn conditional_columns_omitted_when_trivial_and_shown_when_nontrivial() {
+        let make_simple_lock = |with_extras: bool| {
+            let mut samples = BTreeMap::new();
+            samples.insert(
+                "TT_22EE".to_string(),
+                LockedSample {
+                    name: "TT_22EE".into(),
+                    dataset: None,
+                    campaign: Some("Summer22EE".into()),
+                    sqrt_s_gev: 13600,
+                    process: Some("lhc-top:ttbar@2022.07".into()),
+                    order: Some(Order {
+                        qcd: Some(QcdOrder::Nnlo),
+                        resum: None,
+                        ew: None,
+                        approx: false,
+                        label: "NNLO+NNLL".into(),
+                    }),
+                    exact_node: true,
+                    params: BTreeMap::new(),
+                    xsec_pb: Some(923.6),
+                    generator_xsec_pb: if with_extras { Some(830.0) } else { None },
+                    factors: Some(LockedFactors {
+                        anchor_pb: 923.6,
+                        br: if with_extras { 0.1086 } else { 1.0 },
+                        filter_eff: if with_extras { 0.543 } else { 1.0 },
+                        multiplicity: 1.0,
+                        k_factor: 1.0,
+                        k_ew: 1.0,
+                    }),
+                    implied_k: if with_extras { Some(1.113) } else { None },
+                    unc: Some(
+                        TheoryUnc::new(
+                            TotalRule::Given,
+                            Some(AsymRel::new(0.05, 0.04).unwrap()),
+                            BTreeMap::new(),
+                        )
+                        .unwrap(),
+                    ),
+                    overridden: false,
+                    override_reason: None,
+                    refs: vec!["Czakon:2013goa".into()],
+                },
+            );
+            LockFile::from_payload(LockPayload {
+                schema: "xsec-lock/0".into(),
+                packs: BTreeMap::new(),
+                samples,
+                sources: BTreeMap::new(),
+                suppressed_lints: Vec::new(),
+            })
+            .unwrap()
+        };
+
+        let plain_tex = export_table(&make_simple_lock(false), &LatexOptions::default()).unwrap();
+        assert!(!plain_tex.contains("Generator $\\sigma$"));
+        assert!(!plain_tex.contains(" & $k$ & "));
+        assert!(!plain_tex.contains(" & BR & "));
+        assert!(!plain_tex.contains("Filter eff."));
+
+        let rich_tex = export_table(&make_simple_lock(true), &LatexOptions::default()).unwrap();
+        assert!(rich_tex.contains("Generator $\\sigma$"));
+        assert!(rich_tex.contains("$k$"));
+        assert!(rich_tex.contains("BR"));
+        assert!(rich_tex.contains("Filter eff."));
+    }
+
+    #[cfg(feature = "bundled-packs")]
+    #[test]
+    fn flagship_table_stamps_sha_footnotes_grouping_and_matches_bibtex_1_to_1() {
+        let reg = crate::bundled_registry().unwrap();
+        let manifest = AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TT_2L2Nu_22EE"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
+
+[[sample]]
+name = "WpH_125_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg:wph"
+params = { m_h = 125.0 }
+allow_lints = [{ rule = "XS010", reason = "Signal sample without GenXSec log yet" }]
+
+[[override]]
+sample = "TT_2L2Nu_22EE"
+set = { xsec_pb = 100.0 }
+reason = "ARC requested fixed NNLO+NNLL anchor"
+source = "ARC Review Note"
+"#,
+        )
+        .unwrap();
+
+        let res = build_lock(&manifest, &reg, LockOptions::default()).unwrap();
+        let lock = &res.lock;
+
+        // Test LaTeX with grouping by era, auto units (mixed pb + fb!), siunitx, and longtable.
+        let opts = LatexOptions {
+            format: LatexTableFormat::Latex,
+            group_by: LatexGroupBy::Era,
+            units: LatexUnits::Auto,
+            siunitx: true,
+            longtable: true,
+            caption: Some("Run 3 signal & background samples (100% checked)".into()),
+        };
+        let tex = export_table(lock, &opts).unwrap();
+
+        // 1. Caption stamped with full lock_sha256 and escaped '&' and '%'.
+        assert!(tex.contains(&lock.lock_sha256));
+        assert!(tex.contains("signal \\& background samples (100\\% checked)"));
+        // 2. longtable + siunitx present.
+        assert!(tex.contains("\\begin{longtable}"));
+        assert!(tex.contains("\\endlastfoot"));
+        assert!(tex.contains("\\num{"));
+        // 3. Era grouping headers present.
+        assert!(tex.contains("\\textbf{Summer22}"));
+        assert!(tex.contains("\\textbf{Summer22EE}"));
+        // 4. Auto units: TT is 100 pb (pb), WpH is 0.8889 pb (< 1 pb -> fb!).
+        assert!(tex.contains("\\,pb"));
+        assert!(tex.contains("\\,fb"));
+        // 5. Escaped underscores in sample names, NOT inside \cite{...}.
+        assert!(tex.contains("TT\\_2L2Nu\\_22EE"));
+        assert!(tex.contains("WpH\\_125\\_22"));
+        // 6. Both override reason and suppressed lint appear as explicit footnotes!
+        assert!(tex.contains("ARC requested fixed NNLO+NNLL anchor"));
+        assert!(tex.contains("XS010"));
+        assert!(tex.contains("Signal sample without GenXSec log yet"));
+        assert!(tex.contains("\\textsuperscript{a}"));
+        assert!(tex.contains("\\textsuperscript{b}"));
+
+        // 7. Verify EVERY \cite{...} key in the LaTeX output matches export_bibtex(lock) 1-to-1!
+        let mut tex_cite_keys = BTreeSet::new();
+        let mut rest = tex.as_str();
+        while let Some(pos) = rest.find("\\cite{") {
+            let after = &rest[pos + 6..];
+            let end = after.find('}').expect("closing brace for \\cite");
+            for key in after[..end].split(',') {
+                tex_cite_keys.insert(key.trim().to_string());
+            }
+            rest = &after[end + 1..];
+        }
+        assert!(!tex_cite_keys.is_empty());
+        assert_eq!(tex_cite_keys, cited_keys(lock));
+
+        let bib = export_bibtex(lock);
+        for key in &tex_cite_keys {
+            assert!(
+                bib.contains(&format!("{{{key},")),
+                "BibTeX missing key '{key}' referenced in LaTeX table!\nBibTeX:\n{bib}"
+            );
+        }
+
+        // 8. Test Markdown output + process grouping + fb units.
+        let md_opts = LatexOptions {
+            format: LatexTableFormat::Markdown,
+            group_by: LatexGroupBy::Process,
+            units: LatexUnits::Fb,
+            siunitx: false,
+            longtable: false,
+            caption: None,
+        };
+        let md = export_table(lock, &md_opts).unwrap();
+        assert!(md.contains(&lock.lock_sha256));
+        assert!(md.contains("sigma [fb]"));
+        assert!(md.contains("**lhc-top:ttbar@2022.07**"));
+        assert!(md.contains("<sup>a</sup>"));
+        assert!(md.contains("ARC requested fixed NNLO+NNLL anchor"));
+        assert!(md.contains("[ARC_Review_Note, Czakon:2013goa, PDG:2024]"));
+
+        // 9. Scientific notation check for ultra-small and ultra-large values.
+        let sci_tex = format_xsec_latex(1.234e-5, Some(AsymRel::new(0.15, 0.12).unwrap()), false);
+        assert!(sci_tex.contains("\\times 10^{-5}"));
+
+        // 10. Era grouping falls back to sqrt_s when campaign is absent.
+        let mut fallback_lock = lock.clone();
+        for s in fallback_lock.payload.samples.values_mut() {
+            s.campaign = None;
+        }
+        let fb_tex = export_table(
+            &fallback_lock,
+            &LatexOptions {
+                group_by: LatexGroupBy::Era,
+                ..LatexOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(fb_tex.contains("\\textbf{13.6 TeV}"));
+    }
+}

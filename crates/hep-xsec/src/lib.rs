@@ -2,6 +2,7 @@
 //! Offline-first, typed particle physics cross-section lookup, validation, interpolation,
 //! and deterministic lockfile engine.
 
+pub mod diff;
 pub mod error;
 pub mod export;
 pub mod glob;
