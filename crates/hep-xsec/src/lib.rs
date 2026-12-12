@@ -1,6 +1,95 @@
 #![forbid(unsafe_code)]
 //! Offline-first, typed particle physics cross-section lookup, validation, interpolation,
 //! and deterministic lockfile engine.
+//!
+//! `hep-xsec` enforces a three-format pipeline (`xsec-pack/0` -> `xsec-analysis/0` ->
+//! `xsec-lock/0` / `xsec-export/0`) with zero `unsafe` code, zero runtime network calls,
+//! full `wasm32-unknown-unknown` library compatibility, and 100% primary-paper provenance
+//! across all bundled `CC-BY-4.0` reference packs.
+//!
+//! # Examples
+//!
+//! ## 1. Typed lookup & asymmetric Combine / `pyhf` uncertainty conversion
+//!
+//! ```
+//! # fn main() -> hep_xsec::Result<()> {
+//! # #[cfg(feature = "bundled-packs")]
+//! # {
+//! use std::collections::BTreeMap;
+//! use hep_xsec::{bundled_registry, SqrtSGeV};
+//!
+//! let reg = bundled_registry()?;
+//! let e13p6 = SqrtSGeV::from_tev(13.6)?;
+//!
+//! // Scalar lookup: LHCTopWG NNLO+NNLL ttbar at 13.6 TeV (923.6 pb).
+//! let tt = reg.lookup("lhc-top:ttbar", e13p6, &BTreeMap::new())?;
+//! assert!((tt.eval.xsec.pb() - 923.6).abs() < 1e-12);
+//! let (k_down, k_up) = tt.eval.unc.to_combine_lnn()?;
+//! assert!(k_down < 1.0 && k_up > 1.0);
+//!
+//! // Parameterized Higgs lookup: `m_h` is strictly required (no silent default).
+//! let params = BTreeMap::from([("m_h".to_string(), 125.09)]);
+//! let ggf = reg.lookup("lhc-higgs-wg:ggf", e13p6, &params)?;
+//! assert!(ggf.eval.exact_node);
+//! assert!((ggf.eval.xsec.pb() - 52.17).abs() < 1e-12);
+//! # }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## 2. Deterministic lockfile compilation & Analysis Note LaTeX / BibTeX export
+//!
+//! ```
+//! # fn main() -> hep_xsec::Result<()> {
+//! # #[cfg(feature = "bundled-packs")]
+//! # {
+//! use hep_xsec::export::{export_bibtex, export_table, LatexOptions};
+//! use hep_xsec::{build_lock, bundled_registry, AnalysisManifest, LockOptions};
+//!
+//! let reg = bundled_registry()?;
+//! let manifest = AnalysisManifest::from_toml_str(r#"
+//! schema = "xsec-analysis/0"
+//! [defaults]
+//! sqrt_s_tev = 13.6
+//!
+//! [[sample]]
+//! name = "TTto2L2Nu_22EE"
+//! campaign = "Summer22EE"
+//! process = "lhc-top:ttbar"
+//! br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+//! generator = { xsec_pb = 97.5, source = "GenXSecAnalyzer", matching = "none" }
+//! "#)?;
+//!
+//! let res = build_lock(&manifest, &reg, LockOptions::default())?;
+//! assert_eq!(res.lint_report.denied_count(), 0);
+//!
+//! let tex = export_table(&res.lock, &LatexOptions::default())?;
+//! let bib = export_bibtex(&res.lock);
+//! assert!(tex.contains(&res.lock.lock_sha256));
+//! assert!(bib.contains("@article{Czakon:2013goa,"));
+//! # }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! ## 3. Zero-migration flat table sanity check (`hep-xsec check`)
+//!
+//! ```
+//! # fn main() -> hep_xsec::Result<()> {
+//! use hep_xsec::import::{check_table_str, TableFormat};
+//!
+//! // Catches a classic 1000x HT-binned typo (4729 pb between 55.15 and 0.8673 pb) with no manifest:
+//! let csv = "\
+//! sample,xsec_pb
+//! QCDB_HT-1000to1500,55.15
+//! QCDB_HT-1500to2000,4729
+//! QCDB_HT-2000to9999,0.8673
+//! ";
+//! let report = check_table_str(csv, TableFormat::Csv)?;
+//! assert!(report.findings.iter().any(|f| f.code == "XS013"));
+//! # Ok(())
+//! # }
+//! ```
 
 pub mod diff;
 pub mod error;

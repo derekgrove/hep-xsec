@@ -181,30 +181,44 @@ from the curated, open-licensed (`CC-BY-4.0` / `CC0-1.0`) physics reference pack
 - **LHCTopWG four-top (`lhc-top@2022.07:tttt`):** Adopts the LHCTopWG `FourTopReferenceCrossSections` recommendation from van Beekveld et al., `JHEP 10 (2025) 209` (`arXiv:2505.10381`, SCOAP3 `CC-BY-4.0`, Table 1, `mu_0 = Q/2`): `10.16 fb (+15.7% / -14.8%)` at 13 TeV and `12.00 fb (+15.8% / -14.9%)` at 13.6 TeV.
 - **Mixed input-scheme testability (`XS016`):** `lhc-top:ttw` explicitly records its published input scheme (`NNPDF3.1-luxqed`, `m_top = 173.2 GeV`, `arXiv:2306.16311` Table I), distinct from the `PDF4LHC21_40_pdfas` / `m_top = 172.5 GeV` scheme of `ttbar`, single-top, and `ttz`.
 
-## 5. Independent Verification Commands
+## 5. Public Verification & Credibility Test Suites
+
+In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships four standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:
+
+| Test Suite | Audit Coverage |
+| :--- | :--- |
+| `public_provenance_audit.rs` | 100% `CC-BY-4.0`/`CC0-1.0` licenses, parseable primary BibTeX + DOI/arXiv, explicit `pdf`/`m_top` inputs, 1-to-1 bit-exact (`to_bits()`) golden provenance matching, Analysis Note LaTeX `\caption` SHA-256 stamping, override & suppressed-lint footnotes, 1-to-1 `\cite{...}` <-> `.bib` resolution, and clean JSON/CSV exports. |
+| `public_physics_verification.rs` | PDG W/Z/tau/`ttbar` BR closure & `+4.7%` LO `1/9` vs. `0.1086` bias proof, LHCHWG `W+H + W-H = WH` correlated linear scale sums, `~+10%` Pauli identical-fermion interference in `H -> 4e` vs `H -> 2e2mu`, YR4 smoothness/monotonicity & strict `m_h` enforcement, colored + EWKino PCHIP accuracy (`< 1%`), N-D `OutOfSupport` guards, and full importer round-trips (`pmg`, `genxsec`, `xsdb`, `susy-wg`). |
+| `public_bug_regressions.rs` | Hall-of-Fame LHC bug regression gallery: `1000x` HT-binned typos (`check_table_str` + `XS008`/`XS011`/`XS013`), `1,647x` missing Higgs BRs, `2x–10x` matched LHE `XSECUP` (`XS009`), double-counting matrix (`XS003`), stale/unused overrides (`XS006`/`XS007`), campaign prefix collisions, mixed PDF/`m_top` (`XS016`), asymmetric HH `lnN` non-symmetrization, canonical hash & `must_reskim`, plus `XS012`/`XS014`/`XS017`/`XS018`. |
+| `public_repo_hygiene.rs` | `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails in public assets, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` library modules. |
+
+## 6. Independent Verification Commands
 
 Any physicist or Analysis Review Committee (ARC) referee can independently reproduce every check offline with zero network access:
 
 ```bash
-# 1. Verify SPDX licenses, BibTeX sources, alias uniqueness, 1-to-1 golden
+# 1. Run the 4 flagship public verification & credibility suites (~0.1 s):
+cargo test --offline -p hep-xsec --test 'public_*'
+
+# 2. Verify SPDX licenses, BibTeX sources, alias uniqueness, 1-to-1 golden
 #    bit-exact printed digits, and < 1.5 MB uncompressed data budget:
 cargo run --offline -p xtask -- verify-packs
 
-# 2. Verify Draft 2020-12 JSON Schemas in schemas/ match the codebase:
+# 3. Verify Draft 2020-12 JSON Schemas in schemas/ match the codebase:
 cargo run --offline -p xtask -- generate-schemas --check
 
-# 3. Regenerate this verification & provenance report:
+# 4. Regenerate this verification & provenance report:
 cargo run --offline -p xtask -- verification-report
 
-# 4. Run all public verification test suites (Phase-0 invariants, golden
-#    provenance audit, physics cross-checks, end-to-end workflows,
-#    double-counting matrix, witness checks, uncertainty algebra, strict schema):
+# 5. Run the complete workspace test suite (unit tests, Phase-0 invariants,
+#    all 4 public audit suites, xtask checks, and runnable Rust doctests):
 cargo test --offline --workspace --all-targets
+cargo test --offline --doc --workspace
 
-# 5. Verify canonical lock determinism even under serde_json/preserve_order:
+# 6. Verify canonical lock determinism even under serde_json/preserve_order:
 cargo test --offline -p hep-xsec --features test-preserve-order
 
-# 6. Enforce formatting and zero compiler/clippy warnings:
+# 7. Enforce formatting and zero compiler/clippy warnings:
 cargo fmt --all -- --check
 cargo clippy --offline --workspace --all-targets --all-features -- -D warnings
 ```

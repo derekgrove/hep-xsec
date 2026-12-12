@@ -1,0 +1,377 @@
+//! # Public Repository Hygiene, Licensing & Architecture Purity Suite
+//!
+//! Offline automated guardrails verifying that the public `hep-xsec` repository upholds every
+//! open-source, licensing, footprint, privacy, memory-safety, and `wasm32` purity guarantee:
+//!
+//! 1. **Licenses & Attributions:** `LICENSES/{MIT,Apache-2.0,CC-BY-4.0}.txt` and `NOTICE` exist,
+//!    are non-empty, and `NOTICE` explicitly attributes PDG, LHCHWG, and LHCTopWG.
+//! 2. **Data Footprint Cap:** total uncompressed bytes under `crates/hep-xsec-data/{packs,provenance}`
+//!    stay strictly below `1.5 MB` (`1,500,000` bytes).
+//! 3. **Public Hygiene & Zero Internal Leakage:** scans fixtures, bundled packs, provenance
+//!    ledgers, schemas, and public docs (strictly skipping `docs/internal/` and `target/`) to
+//!    prove zero CMS-internal paths/strings (`/store/mc/`, `mcm_`, `cms-internal`) and zero
+//!    private outreach email addresses, while ensuring `.gitignore` protects `docs/internal/`.
+//! 4. **Memory Safety (`#![forbid(unsafe_code)]`):** verifies every Rust crate root enforces
+//!    `#![forbid(unsafe_code)]` and zero `unsafe` blocks/items exist anywhere under `crates/`,
+//!    `xtask/`, or `python/src/`.
+//! 5. **`wasm32` Library Purity:** verifies zero `std::fs`, `std::time::SystemTime`, or
+//!    `std::net` usage anywhere inside `crates/hep-xsec/src/` library modules (excluding `src/bin/`).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Hard uncompressed footprint cap for `crates/hep-xsec-data/{packs,provenance}`.
+const MAX_DATA_BYTES: u64 = 1_500_000;
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates/ directory")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn collect_files_skipping(dir: &Path, skip_dirs: &[&str]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !dir.exists() {
+        return out;
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()))
+        .map(|r| r.unwrap().path())
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        if path.is_dir() {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if skip_dirs.contains(&name) {
+                continue;
+            }
+            out.extend(collect_files_skipping(&path, skip_dirs));
+        } else if path.is_file() {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Detect email addresses like `user@domain.tld` (with >= 2 ASCII letters in the TLD) while
+/// ignoring pack editions (`lhc-top@2022.07`, `lhc-higgs-wg@yr4`), BibTeX (`@article{`), and
+/// generator names (`aMC@NLO`).
+fn find_email_like_token(text: &str) -> Option<String> {
+    for raw_tok in text.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '"' | '\'' | '`'
+            )
+        });
+        let Some((local, domain)) = tok.split_once('@') else {
+            continue;
+        };
+        if local.is_empty() || domain.is_empty() || domain.contains('@') {
+            continue;
+        }
+        // Ignore URLs with userinfo or paths like `https://...`
+        if local.contains("://") || domain.contains('/') {
+            continue;
+        }
+        let local_ok = local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'));
+        if !local_ok {
+            continue;
+        }
+        let Some((host, tld)) = domain.rsplit_once('.') else {
+            continue;
+        };
+        let host_ok = !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
+        let tld_ok = tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic());
+        if host_ok && tld_ok {
+            return Some(tok.to_string());
+        }
+    }
+    None
+}
+
+/// Strip single-line `//` comments and quoted string literals from a Rust line before scanning for
+/// `unsafe` tokens, preventing false positives on doc comments or error messages.
+fn strip_line_comment_and_strings(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if !in_str && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            break;
+        }
+        if bytes[i] == b'"' {
+            if in_str {
+                // Count preceding backslashes to handle escaped quotes.
+                let mut bs = 0;
+                let mut j = i;
+                while j > 0 && bytes[j - 1] == b'\\' {
+                    bs += 1;
+                    j -= 1;
+                }
+                if bs % 2 == 0 {
+                    in_str = false;
+                }
+            } else {
+                in_str = true;
+            }
+            out.push(' ');
+            i += 1;
+            continue;
+        }
+        if !in_str {
+            out.push(bytes[i] as char);
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn licenses_and_notice_exist_and_attribute_primary_working_groups() {
+    let root = workspace_root();
+
+    for rel in [
+        "LICENSES/MIT.txt",
+        "LICENSES/Apache-2.0.txt",
+        "LICENSES/CC-BY-4.0.txt",
+    ] {
+        let p = root.join(rel);
+        assert!(p.is_file(), "required license file missing: {rel}");
+        let content = fs::read_to_string(&p).unwrap();
+        assert!(
+            content.trim().len() > 200,
+            "license file {rel} looks unexpectedly empty or truncated"
+        );
+    }
+
+    let notice_path = root.join("NOTICE");
+    assert!(notice_path.is_file(), "NOTICE file must exist at repo root");
+    let notice = fs::read_to_string(&notice_path).unwrap();
+    assert!(!notice.trim().is_empty(), "NOTICE must be non-empty");
+    assert!(
+        notice.contains("Particle Data Group") && notice.contains("PDG"),
+        "NOTICE must attribute Particle Data Group (PDG)"
+    );
+    assert!(
+        notice.contains("LHC Higgs") && notice.contains("LHCHWG"),
+        "NOTICE must attribute LHC Higgs Working Group (LHCHWG)"
+    );
+    assert!(
+        notice.contains("LHC Top") && notice.contains("LHCTopWG"),
+        "NOTICE must attribute LHC Top Working Group (LHCTopWG)"
+    );
+}
+
+#[test]
+fn hep_xsec_data_uncompressed_footprint_stays_under_1_5_mb() {
+    let root = workspace_root();
+    let data_root = root.join("crates/hep-xsec-data");
+    let mut total_bytes = 0u64;
+
+    for sub in ["packs", "provenance"] {
+        let dir = data_root.join(sub);
+        assert!(dir.is_dir(), "expected directory {}", dir.display());
+        for file in collect_files_skipping(&dir, &["target"]) {
+            total_bytes += fs::metadata(&file).unwrap().len();
+        }
+    }
+
+    assert!(total_bytes > 0, "bundled data footprint must be non-zero");
+    assert!(
+        total_bytes < MAX_DATA_BYTES,
+        "crates/hep-xsec-data uncompressed packs + provenance footprint ({total_bytes} bytes) exceeds 1.5 MB ({MAX_DATA_BYTES} bytes) cap"
+    );
+}
+
+#[test]
+fn public_fixtures_packs_provenance_and_docs_contain_zero_internal_strings_or_private_emails() {
+    let root = workspace_root();
+
+    // 1. `.gitignore` MUST keep `docs/internal/` untracked.
+    let gitignore = fs::read_to_string(root.join(".gitignore")).expect(".gitignore must exist");
+    assert!(
+        gitignore.lines().any(|l| l.trim() == "docs/internal/"),
+        ".gitignore must explicitly ignore 'docs/internal/'"
+    );
+
+    // 2. Scan all public fixtures, packs, provenance ledgers, schemas, and public docs
+    //    (STRICTLY skipping `docs/internal/` and `target/`).
+    let mut files_to_scan: Vec<PathBuf> = Vec::new();
+    for rel_dir in [
+        "crates/hep-xsec/tests/fixtures",
+        "crates/hep-xsec-data/packs",
+        "crates/hep-xsec-data/provenance",
+        "docs",
+        "schemas",
+    ] {
+        files_to_scan.extend(collect_files_skipping(
+            &root.join(rel_dir),
+            &["internal", "target"],
+        ));
+    }
+    for rel_file in ["README.md", "NOTICE"] {
+        let p = root.join(rel_file);
+        if p.is_file() {
+            files_to_scan.push(p);
+        }
+    }
+
+    assert!(
+        !files_to_scan.is_empty(),
+        "expected public files to scan for repo hygiene"
+    );
+
+    // Construct forbidden tokens cleanly so this test file itself stays hygiene-clean.
+    let forbidden_literals = [
+        concat!("/store", "/mc/"),
+        concat!("mcm", "_"),
+        concat!("cms-", "internal"),
+    ];
+
+    for path in files_to_scan {
+        let rel = path.strip_prefix(&root).unwrap_or(&path);
+        // Double-check we never scan anything under `docs/internal/`.
+        assert!(
+            !rel.starts_with("docs/internal"),
+            "hygiene scanner must skip docs/internal/"
+        );
+
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", rel.display()));
+        let lower = content.to_ascii_lowercase();
+
+        for needle in forbidden_literals {
+            assert!(
+                !lower.contains(needle),
+                "forbidden internal string '{needle}' found in public asset {}",
+                rel.display()
+            );
+        }
+
+        if let Some(email) = find_email_like_token(&content) {
+            panic!(
+                "unexpected email address '{email}' found in public asset {}",
+                rel.display()
+            );
+        }
+    }
+}
+
+/// Return true if `haystack` contains `needle` starting at an identifier word boundary
+/// (i.e. not immediately preceded by an ASCII alphanumeric character or `_`).
+fn contains_at_word_boundary(haystack: &str, needle: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut offset = 0usize;
+    while let Some(rel) = haystack[offset..].find(needle) {
+        let start = offset + rel;
+        let preceded_by_ident =
+            start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        if !preceded_by_ident {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+#[test]
+fn zero_unsafe_code_across_all_rust_crates_xtask_and_python_bindings() {
+    let root = workspace_root();
+
+    // Every workspace crate root (and CLI binary) must declare `#![forbid(unsafe_code)]`.
+    for crate_root in [
+        "crates/hep-xsec/src/lib.rs",
+        "crates/hep-xsec/src/bin/hep-xsec.rs",
+        "crates/hep-xsec-data/src/lib.rs",
+        "xtask/src/main.rs",
+    ] {
+        let content = fs::read_to_string(root.join(crate_root)).unwrap();
+        assert!(
+            content.contains("#![forbid(unsafe_code)]"),
+            "{crate_root} must declare #![forbid(unsafe_code)]"
+        );
+    }
+
+    // Scan every `.rs` file under `crates/`, `xtask/`, and `python/src/` for any unsafe construct.
+    let forbidden_patterns = [
+        concat!("un", "safe {"),
+        concat!("un", "safe\t{"),
+        concat!("un", "safe fn "),
+        concat!("un", "safe trait "),
+        concat!("un", "safe impl "),
+        concat!("un", "safe extern "),
+        concat!("allow(un", "safe_code)"),
+    ];
+
+    let mut rs_files = Vec::new();
+    for dir in ["crates", "xtask", "python/src"] {
+        for f in collect_files_skipping(&root.join(dir), &["target"]) {
+            if f.extension().and_then(|e| e.to_str()) == Some("rs") {
+                rs_files.push(f);
+            }
+        }
+    }
+    assert!(!rs_files.is_empty());
+
+    for path in rs_files {
+        let rel = path.strip_prefix(&root).unwrap_or(&path);
+        let content = fs::read_to_string(&path).unwrap();
+        for (idx, line) in content.lines().enumerate() {
+            let code = strip_line_comment_and_strings(line);
+            for pat in forbidden_patterns {
+                assert!(
+                    !contains_at_word_boundary(&code, pat),
+                    "forbidden unsafe construct '{pat}' found at {}:{}",
+                    rel.display(),
+                    idx + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn hep_xsec_library_modules_contain_zero_fs_wallclock_or_network_calls() {
+    let root = workspace_root();
+    let lib_src = root.join("crates/hep-xsec/src");
+
+    // Collect every library `.rs` file under `crates/hep-xsec/src/`, strictly excluding `src/bin/`.
+    let lib_files: Vec<PathBuf> = collect_files_skipping(&lib_src, &["bin", "target"])
+        .into_iter()
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("rs"))
+        .collect();
+    assert!(!lib_files.is_empty());
+
+    let forbidden_std = [
+        concat!("std::", "fs"),
+        concat!("std::time::", "SystemTime"),
+        concat!("std::", "net"),
+    ];
+
+    for path in lib_files {
+        let rel = path.strip_prefix(&root).unwrap_or(&path);
+        let content = fs::read_to_string(&path).unwrap();
+        for (idx, line) in content.lines().enumerate() {
+            let code = strip_line_comment_and_strings(line);
+            for pat in forbidden_std {
+                assert!(
+                    !code.contains(pat),
+                    "non-wasm32 host API '{pat}' found in library module {}:{}",
+                    rel.display(),
+                    idx + 1
+                );
+            }
+        }
+    }
+}
