@@ -16,19 +16,20 @@ use crate::export::{
     build_combine_from_ledger, build_combine_from_lock, export_bibtex, export_combine_datacard,
     export_combine_json, export_correctionlib_ledger, export_correctionlib_lock,
     export_correctionlib_reweight, export_csv, export_csv_resolved, export_fig_lock,
-    export_fig_process_curve, export_json, export_json_resolved, export_table,
-    export_table_resolved, CombineOptions, FigOptions, LatexGroupBy, LatexOptions, LatexRounding,
-    LatexTableFormat, LatexUnits,
+    export_fig_process_curve, export_json, export_json_resolved, export_ledger_csv,
+    export_ledger_json, export_table_resolved, CombineOptions, FigOptions, LatexGroupBy,
+    LatexOptions, LatexRounding, LatexTableFormat, LatexUnits,
 };
 use crate::import::{
-    audit_table_against_lock_resolved, check_table_str, import_susy_wg_json_with_meta,
-    parse_xsdb_json, GenXSecReport, ImportMeta, PmgDatabase, SusyWgFormat, TableFormat,
+    audit_table_against_lock_full, check_table_str, import_susy_wg_json_with_meta, parse_xsdb_json,
+    GenXSecReport, ImportMeta, PmgDatabase, SusyWgFormat, TableFormat,
 };
 use crate::provenance::SourceKind;
 use crate::{
-    build_ledger, build_lock, plan_ledger_reweight, plan_reweight, AnalysisManifest, ExplainReport,
-    LedgerManifest, LedgerOptions, LintLevel, LockFile, LockOptions, MatchingScheme, NormLedger,
-    Pack, PackRegistry, ReweightPlan, SqrtSGeV, TotalRule, XsecError, XsecUnit,
+    build_ledger, build_lock, plan_ledger_reweight_with_options, plan_reweight_with_options,
+    AnalysisManifest, ExplainReport, LedgerManifest, LedgerOptions, LintLevel, LockFile,
+    LockOptions, MatchingScheme, NormLedger, Pack, PackRegistry, ReweightOptions, ReweightPlan,
+    SqrtSGeV, TotalRule, XsecError, XsecUnit,
 };
 
 /// Crate semantic version compiled into this CLI.
@@ -485,13 +486,13 @@ fn print_explain_usage(io: &mut CliIo<'_>) -> CliResult {
     io.out_line("  hep-xsec explain <pack:slug|pack@edition:slug> --sqrt-s <TeV> [--param k=v ...] [--format text|latex|json] [--pack <path> ...]")?;
     io.out_line("  hep-xsec explain <pack:br_id|pack@edition:br_id> [--param k=v ...] [--format text|latex|json] [--pack <path> ...]")?;
     io.out_line(
-        "  hep-xsec explain <lock.json> <sample|--sample <name>|--all> [--format text|latex|json] [--pack <path> ...]",
+        "  hep-xsec explain <lock.json> <sample|--sample <name>|--all> [--format text|latex|json] [--pack <path> ...] [--offline]",
     )?;
     io.out_line(
-        "  hep-xsec explain <ledger.json> --lock <lock.json> <sample|--sample <name>|--all> [--yield] [--format text|latex|json] [--pack <path> ...]",
+        "  hep-xsec explain <ledger.json> --lock <lock.json> <sample|--sample <name>|--all> [--yield] [--format text|latex|json] [--pack <path> ...] [--offline]",
     )?;
     io.out_line(
-        "  hep-xsec explain <reweight.json> <sample|--sample <name>|--all> [--old-lock <old.json>] [--new-lock <new.json>] [--format text|latex|json] [--pack <path> ...]",
+        "  hep-xsec explain <reweight.json> <sample|--sample <name>|--all> [--old-lock <old.json>] [--new-lock <new.json>] [--format text|latex|json] [--pack <path> ...] [--offline]",
     )
 }
 
@@ -506,6 +507,7 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let mut fmt = ExplainFormat::Text;
     let mut pack_paths: Vec<PathBuf> = Vec::new();
     let mut all = false;
+    let mut offline = false;
     let mut sample_flag: Option<String> = None;
     let mut lock_flag: Option<PathBuf> = None;
     let mut explain_yield = false;
@@ -563,6 +565,9 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         } else if args[i] == "--all" {
             all = true;
             i += 1;
+        } else if args[i] == "--offline" {
+            offline = true;
+            i += 1;
         } else if matches!(args[i].as_str(), "-h" | "--help") {
             return print_explain_usage(io);
         } else if args[i].starts_with('-') {
@@ -594,6 +599,12 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         || (!pos[0].contains(':') && pos[0].to_ascii_lowercase().ends_with(".json"));
 
     if !is_file_target {
+        if offline {
+            return Err(
+                "--offline is only valid when explaining a lockfile, ledger, or reweight plan"
+                    .into(),
+            );
+        }
         let target = &pos[0];
         let reg = build_registry(&pack_paths)?;
         let report = if let Some(e_tev) = sqrt_s_tev {
@@ -651,7 +662,7 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             )?;
             let ledger = NormLedger::from_json_str(&raw)?;
             let lock = read_lock_file(lock_path)?;
-            let reg = resolve_lock_explain_registry(&lock, &pack_paths)?;
+            let reg = resolve_lock_explain_registry(&lock, &pack_paths, offline)?;
             if all {
                 let mut reports = Vec::with_capacity(ledger.payload.samples.len());
                 for name in ledger.payload.samples.keys() {
@@ -702,6 +713,7 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 old_lock.as_ref(),
                 new_lock.as_ref(),
                 &pack_paths,
+                offline,
             )?;
             if all {
                 let mut reports = Vec::with_capacity(plan.payload.entries.len());
@@ -762,7 +774,7 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 .into());
             }
             let lock = LockFile::from_json_str(&raw)?;
-            let reg = resolve_lock_explain_registry(&lock, &pack_paths)?;
+            let reg = resolve_lock_explain_registry(&lock, &pack_paths, offline)?;
             if all {
                 let mut reports = Vec::with_capacity(lock.payload.samples.len());
                 for sample in lock.payload.samples.values() {
@@ -788,45 +800,54 @@ fn resolve_reweight_explain_registry(
     old_lock: Option<&LockFile>,
     new_lock: Option<&LockFile>,
     pack_paths: &[PathBuf],
+    offline: bool,
 ) -> CliResult<Option<PackRegistry>> {
-    if !pack_paths.is_empty() {
-        return Ok(Some(build_registry(pack_paths)?));
+    if offline {
+        return Ok(None);
     }
-    let bundled = build_registry(&[])?;
-    let all_present = old_lock
+    if old_lock.is_none() && new_lock.is_none() && pack_paths.is_empty() {
+        return Ok(None);
+    }
+    let reg = build_registry(pack_paths)?;
+    for pack_ed in old_lock
         .into_iter()
         .chain(new_lock)
         .flat_map(|lock| lock.payload.packs.keys())
-        .all(|pack_ed| {
-            pack_ed
-                .split_once('@')
-                .is_some_and(|(id, ed)| bundled.get_pack(id, ed).is_some())
-        });
-    if all_present {
-        Ok(Some(bundled))
-    } else {
-        Ok(None)
+    {
+        let mounted = pack_ed
+            .split_once('@')
+            .is_some_and(|(id, ed)| reg.get_pack(id, ed).is_some());
+        if !mounted {
+            return Err(format!(
+                "pinned pack '{pack_ed}' is not mounted; pass --pack <path> or explicit --offline for lock-only mode"
+            )
+            .into());
+        }
     }
+    Ok(Some(reg))
 }
 
 fn resolve_lock_explain_registry(
     lock: &LockFile,
     pack_paths: &[PathBuf],
+    offline: bool,
 ) -> CliResult<Option<PackRegistry>> {
-    if !pack_paths.is_empty() {
-        return Ok(Some(build_registry(pack_paths)?));
+    if offline {
+        return Ok(None);
     }
-    let bundled = build_registry(&[])?;
-    let all_present = lock.payload.packs.keys().all(|pack_ed| {
-        pack_ed
+    let reg = build_registry(pack_paths)?;
+    for pack_ed in lock.payload.packs.keys() {
+        let mounted = pack_ed
             .split_once('@')
-            .is_some_and(|(id, ed)| bundled.get_pack(id, ed).is_some())
-    });
-    if all_present {
-        Ok(Some(bundled))
-    } else {
-        Ok(None)
+            .is_some_and(|(id, ed)| reg.get_pack(id, ed).is_some());
+        if !mounted {
+            return Err(format!(
+                "pinned pack '{pack_ed}' is not mounted; pass --pack <path> or explicit --offline for lock-only mode"
+            )
+            .into());
+        }
     }
+    Ok(Some(reg))
 }
 
 fn render_single_explain(
@@ -1477,7 +1498,7 @@ fn cmd_ledger(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     };
 
     let lock = read_lock_file(&lock_path)?;
-    let reg = resolve_lock_explain_registry(&lock, &pack_paths)?;
+    let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
     let opts = LedgerOptions { strict };
 
     let result = build_ledger(&manifest, &lock, reg.as_ref(), opts)?;
@@ -1547,15 +1568,21 @@ fn print_lint_report_stderr(report: &crate::LintReport, io: &mut CliIo<'_>) {
 // ============================================================================
 
 fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
-    const USAGE: &str = "Usage: hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--format text|json|csv|correctionlib] [--allow-partial] [-o <out>]";
+    const USAGE: &str = "Usage: hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--format text|json|csv|correctionlib] [--allow-partial] [--allow-anchor-change <sample> ...] [--trust-sample-names] [--allow-sumw-change] [--report-only] [-o <out>]";
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         return io.out_line(USAGE);
     }
 
     let mut pos: Vec<PathBuf> = Vec::new();
     let mut pack_paths: Vec<PathBuf> = Vec::new();
+    let mut old_pack_paths: Vec<PathBuf> = Vec::new();
+    let mut new_pack_paths: Vec<PathBuf> = Vec::new();
     let mut format = "text".to_string();
     let mut allow_partial = false;
+    let mut allow_anchor_change: BTreeSet<String> = BTreeSet::new();
+    let mut trust_sample_names = false;
+    let mut allow_sumw_change = false;
+    let mut report_only = false;
     let mut out_path: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -1574,11 +1601,29 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         } else if let Some((val, step)) = take_flag_value(args, i, "--pack")? {
             pack_paths.push(PathBuf::from(val));
             i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--old-pack")? {
+            old_pack_paths.push(PathBuf::from(val));
+            i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--new-pack")? {
+            new_pack_paths.push(PathBuf::from(val));
+            i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--allow-anchor-change")? {
+            allow_anchor_change.insert(val.to_string());
+            i += step;
         } else if let Some((val, step)) = take_flag_value_any(args, i, &["-o", "--output"])? {
             out_path = Some(PathBuf::from(val));
             i += step;
         } else if args[i] == "--allow-partial" {
             allow_partial = true;
+            i += 1;
+        } else if args[i] == "--trust-sample-names" {
+            trust_sample_names = true;
+            i += 1;
+        } else if args[i] == "--allow-sumw-change" {
+            allow_sumw_change = true;
+            i += 1;
+        } else if args[i] == "--report-only" {
+            report_only = true;
             i += 1;
         } else if matches!(args[i].as_str(), "-h" | "--help") {
             return io.out_line(USAGE);
@@ -1601,18 +1646,33 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 
     let old_schema = peek_json_schema(&old_raw);
     let new_schema = peek_json_schema(&new_raw);
+    let rw_opts = ReweightOptions::new()
+        .with_allow_anchor_change(allow_anchor_change)
+        .with_trust_sample_names(trust_sample_names)
+        .with_allow_sumw_change(allow_sumw_change);
 
     let plan = match (old_schema.as_deref(), new_schema.as_deref()) {
         (Some("xsec-lock/0"), Some("xsec-lock/0")) => {
             let old_lock = LockFile::from_json_str(&old_raw)?;
             let new_lock = LockFile::from_json_str(&new_raw)?;
-            let reg = resolve_lock_registry_if_needed(&[&old_lock, &new_lock], &pack_paths)?;
-            plan_reweight(&old_lock, &new_lock, reg.as_ref())?
+            let mut all_old_packs = pack_paths.clone();
+            all_old_packs.extend(old_pack_paths.iter().cloned());
+            let mut all_new_packs = pack_paths.clone();
+            all_new_packs.extend(new_pack_paths.iter().cloned());
+            let old_reg = resolve_lock_registry_if_needed(&[&old_lock], &all_old_packs)?;
+            let new_reg = resolve_lock_registry_if_needed(&[&new_lock], &all_new_packs)?;
+            plan_reweight_with_options(
+                &old_lock,
+                &new_lock,
+                old_reg.as_ref(),
+                new_reg.as_ref(),
+                &rw_opts,
+            )?
         }
         (Some("xsec-ledger/0"), Some("xsec-ledger/0")) => {
             let old_ledger = NormLedger::from_json_str(&old_raw)?;
             let new_ledger = NormLedger::from_json_str(&new_raw)?;
-            plan_ledger_reweight(&old_ledger, &new_ledger)?
+            plan_ledger_reweight_with_options(&old_ledger, &new_ledger, &rw_opts)?
         }
         (Some(a), Some(b)) if a != b => {
             return Err(format!(
@@ -1648,10 +1708,21 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             if !out_text.ends_with('\n') {
                 out_text.push('\n');
             }
-            write_output_file(p, &out_text)
+            write_output_file(p, &out_text)?;
         }
-        _ => write_trailing_newline(&content, io),
+        _ => write_trailing_newline(&content, io)?,
     }
+
+    if matches!(format.as_str(), "text" | "json") && plan.payload.any_must_reskim && !report_only {
+        io.err_fmtln(format_args!(
+            "error: reweight blocked for {} sample(s) requiring reskim: {:?} (pass --report-only to exit 0 with this report)",
+            plan.payload.blocked_samples.len(),
+            plan.payload.blocked_samples
+        ));
+        return Err(CliError::Exit(2));
+    }
+
+    Ok(())
 }
 
 // ============================================================================
@@ -1723,7 +1794,28 @@ fn cmd_diff(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 fn print_export_usage(io: &mut CliIo<'_>) -> CliResult {
     io.out_line("Usage:")?;
     io.out_line("  hep-xsec export <lock_or_ledger.json> --format json|csv|correctionlib|combine|combine-datacard|fig [--pack <path> ...] [--bin-name <ch>] [--signal <name> ...] [--datacard] [--allow-partial] [-o <path>]")?;
-    io.out_line("  hep-xsec export --format fig --process <proc> --sqrt-s <TeV> [--param k=v ...] [--scan-axis <axis>] [--unit pb|fb|nb|mb] [--experiment <name>] [--status <text>] [--log-x] [--no-log-y] [--no-split-components] [--title <text>] [--lumi-label <text>] [--pack <path> ...] [-o <path>]")
+    io.out_line("  hep-xsec export --format fig --process <proc> --sqrt-s <TeV> [--param k=v ...] [--scan-axis <axis>] [--unit pb|fb|nb|mb] [--experiment <name>] [--status <text>] [--log-x] [--no-log-y] [--no-split-components] [--x-range <min:max>] [--y-range <min:max>] [--ratio-pad] [--title <text>] [--lumi-label <text>] [--pack <path> ...] [-o <path>]")
+}
+
+fn parse_axis_range(flag: &str, raw: &str) -> CliResult<(f64, f64)> {
+    let Some((lo_s, hi_s)) = raw.split_once(':') else {
+        return Err(format!("invalid {flag} value '{raw}' (expected <min:max>)").into());
+    };
+    if hi_s.contains(':') {
+        return Err(format!("invalid {flag} value '{raw}' (expected <min:max>)").into());
+    }
+    let lo: f64 = lo_s
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid minimum '{lo_s}' for {flag}"))?;
+    let hi: f64 = hi_s
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid maximum '{hi_s}' for {flag}"))?;
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        return Err(format!("invalid {flag} range '{raw}': requires finite min < max").into());
+    }
+    Ok((lo, hi))
 }
 
 fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
@@ -1748,6 +1840,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let mut params: BTreeMap<String, f64> = BTreeMap::new();
     let mut scan_axis: Option<String> = None;
     let mut fig_opts = FigOptions::default();
+    let mut used_fig_flags: Vec<&'static str> = Vec::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -1774,12 +1867,14 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             i += 1;
         } else if let Some((val, step)) = take_flag_value(args, i, "--process")? {
             process_query = Some(val.to_string());
+            used_fig_flags.push("--process");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--sqrt-s")? {
             sqrt_s_tev = Some(
                 val.parse()
                     .map_err(|_| format!("invalid --sqrt-s value '{val}'"))?,
             );
+            used_fig_flags.push("--sqrt-s");
             i += step;
         } else if let Some((kv, step)) = take_flag_value(args, i, "--param")? {
             let (k, v) = kv
@@ -1789,36 +1884,61 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 .parse()
                 .map_err(|_| format!("invalid numeric value '{v}' for --param '{k}'"))?;
             params.insert(k.to_string(), parsed);
+            used_fig_flags.push("--param");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--scan-axis")? {
             scan_axis = Some(val.to_string());
+            used_fig_flags.push("--scan-axis");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--unit")? {
             fig_opts = fig_opts.with_unit(parse_xsec_unit(val)?);
+            used_fig_flags.push("--unit");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--experiment")? {
             fig_opts = fig_opts.with_experiment(val);
+            used_fig_flags.push("--experiment");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--status")? {
             fig_opts = fig_opts.with_status(val);
+            used_fig_flags.push("--status");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--title")? {
             fig_opts = fig_opts.with_title(val);
+            used_fig_flags.push("--title");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--lumi-label")? {
             fig_opts = fig_opts.with_lumi_label(val);
+            used_fig_flags.push("--lumi-label");
             i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--x-range")? {
+            let (lo, hi) = parse_axis_range("--x-range", val)?;
+            fig_opts = fig_opts.with_x_range(lo, hi);
+            used_fig_flags.push("--x-range");
+            i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--y-range")? {
+            let (lo, hi) = parse_axis_range("--y-range", val)?;
+            fig_opts = fig_opts.with_y_range(lo, hi);
+            used_fig_flags.push("--y-range");
+            i += step;
+        } else if args[i] == "--ratio-pad" {
+            fig_opts = fig_opts.with_ratio_pad(true);
+            used_fig_flags.push("--ratio-pad");
+            i += 1;
         } else if args[i] == "--log-x" {
             fig_opts.log_x = true;
+            used_fig_flags.push("--log-x");
             i += 1;
         } else if args[i] == "--log-y" {
             fig_opts = fig_opts.with_log_y(true);
+            used_fig_flags.push("--log-y");
             i += 1;
         } else if args[i] == "--no-log-y" {
             fig_opts = fig_opts.with_log_y(false);
+            used_fig_flags.push("--no-log-y");
             i += 1;
         } else if args[i] == "--no-split-components" {
             fig_opts = fig_opts.with_split_components(false);
+            used_fig_flags.push("--no-split-components");
             i += 1;
         } else if matches!(args[i].as_str(), "-h" | "--help") {
             return print_export_usage(io);
@@ -1834,6 +1954,14 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 
     let fmt = format
         .ok_or("missing required --format json|csv|correctionlib|combine|combine-datacard|fig")?;
+
+    if fmt != "fig" && !used_fig_flags.is_empty() {
+        return Err(format!(
+            "fig-only option(s) {} are only valid with '--format fig'",
+            used_fig_flags.join(", ")
+        )
+        .into());
+    }
 
     let mut cb_opts = CombineOptions::new();
     if let Some(ch) = bin_name {
@@ -1876,27 +2004,30 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         let schema = peek_json_schema(&raw);
 
         match fmt.as_str() {
-            "json" => {
-                if matches!(
-                    schema.as_deref(),
-                    Some("xsec-ledger/0") | Some("xsec-reweight/0")
-                ) {
-                    return Err(format!(
-                        "--format json requires an 'xsec-lock/0' lockfile (got '{}')",
-                        schema.as_deref().unwrap_or("unknown")
-                    )
-                    .into());
+            "json" => match schema.as_deref() {
+                Some("xsec-ledger/0") => {
+                    let ledger = NormLedger::from_json_str(&raw)?;
+                    export_ledger_json(&ledger)?
                 }
-                let lock = LockFile::from_json_str(&raw)?;
-                let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
-                match &reg {
-                    Some(r) => export_json_resolved(&lock, r)?,
-                    None => export_json(&lock)?,
+                Some("xsec-reweight/0") => {
+                    return Err(
+                        "--format json requires an 'xsec-lock/0' lockfile or 'xsec-ledger/0' ledger (got 'xsec-reweight/0')"
+                            .into(),
+                    );
                 }
-            }
+                _ => {
+                    let lock = LockFile::from_json_str(&raw)?;
+                    let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
+                    match &reg {
+                        Some(r) => export_json_resolved(&lock, r)?,
+                        None => export_json(&lock)?,
+                    }
+                }
+            },
             "csv" => match schema.as_deref() {
                 Some("xsec-ledger/0") => {
-                    return Err("--format csv requires an 'xsec-lock/0' lockfile or 'xsec-reweight/0' plan (got 'xsec-ledger/0')".into());
+                    let ledger = NormLedger::from_json_str(&raw)?;
+                    export_ledger_csv(&ledger)?
                 }
                 Some("xsec-reweight/0") => {
                     let plan = ReweightPlan::from_json_str(&raw)?;
@@ -1928,6 +2059,13 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             },
             "combine" | "combine-datacard" | "datacard" => {
                 let emit_datacard = datacard_flag || fmt != "combine";
+                if emit_datacard && cb_opts.signal_processes.is_empty() {
+                    return Err(XsecError::ExportError(
+                        "Combine datacard export requires at least one explicit signal process (pass --signal <name>)"
+                            .to_string(),
+                    )
+                    .into());
+                }
                 let cb = match schema.as_deref() {
                     Some("xsec-ledger/0") => {
                         let ledger = NormLedger::from_json_str(&raw)?;
@@ -1976,7 +2114,13 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     };
 
     match out_path {
-        Some(ref p) if p.as_os_str() != "-" => write_output_file(p, &content),
+        Some(ref p) if p.as_os_str() != "-" => {
+            let mut out_text = content;
+            if !out_text.ends_with('\n') {
+                out_text.push('\n');
+            }
+            write_output_file(p, &out_text)
+        }
         _ => write_trailing_newline(&content, io),
     }
 }
@@ -1986,7 +2130,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 // ============================================================================
 
 fn cmd_table(args: &[String], io: &mut CliIo<'_>) -> CliResult {
-    const USAGE: &str = "Usage: hep-xsec table <xsec.lock.json> --format latex|markdown [--group-by era|process|none] [--units pb|fb|auto] [--rounding sigfig|pdg] [--siunitx] [--longtable] [--provenance-appendix] [--caption <text>] [--bib <refs.bib>] [-o <path>] [--pack <path> ...]";
+    const USAGE: &str = "Usage: hep-xsec table <xsec.lock.json> --format latex|markdown [--group-by era|process|none] [--units pb|fb|auto] [--rounding sigfig|pdg] [--siunitx] [--longtable] [--provenance-appendix] [--caption <text>] [--bib <refs.bib>] [-o <path>] [--pack <path> ...] [--offline]";
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         return io.out_line(USAGE);
     }
@@ -1996,6 +2140,7 @@ fn cmd_table(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let mut bib_path: Option<PathBuf> = None;
     let mut out_path: Option<PathBuf> = None;
     let mut pack_paths: Vec<PathBuf> = Vec::new();
+    let mut offline = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -2056,6 +2201,9 @@ fn cmd_table(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         } else if args[i] == "--provenance-appendix" {
             opts = opts.with_provenance_appendix(true);
             i += 1;
+        } else if args[i] == "--offline" {
+            offline = true;
+            i += 1;
         } else if let Some((val, step)) = take_flag_value(args, i, "--caption")? {
             opts.caption = Some(val.to_string());
             i += step;
@@ -2083,17 +2231,8 @@ fn cmd_table(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let lock_path = lock_path.ok_or("usage: hep-xsec table <xsec.lock.json> [options...]")?;
     let lock = read_lock_file(&lock_path)?;
 
-    let has_off_node = lock
-        .payload
-        .samples
-        .values()
-        .any(|s| !s.exact_node && s.xsec_pb.is_none());
-    let rendered = if has_off_node || !pack_paths.is_empty() || opts.provenance_appendix {
-        let reg = resolve_lock_explain_registry(&lock, &pack_paths)?;
-        export_table_resolved(&lock, reg.as_ref(), &opts)?
-    } else {
-        export_table(&lock, &opts)?
-    };
+    let reg = resolve_lock_explain_registry(&lock, &pack_paths, offline)?;
+    let rendered = export_table_resolved(&lock, reg.as_ref(), &opts)?;
 
     match out_path {
         Some(ref path) if path.as_os_str() != "-" => write_output_file(path, &rendered)?,
@@ -2735,7 +2874,7 @@ fn cmd_check(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 }
 
 fn cmd_audit(args: &[String], io: &mut CliIo<'_>) -> CliResult {
-    const USAGE: &str = "Usage: hep-xsec audit <table.csv|json> --against <xsec.lock.json> [--pack <path> ...] [--format auto|csv|json] [--rel-tol <f64>] [--json]";
+    const USAGE: &str = "Usage: hep-xsec audit <table.csv|json> --against <xsec.lock.json> [--pack <path> ...] [--format auto|csv|json] [--rel-tol <f64>] [--unc-tol <f64>] [--json]";
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         return io.out_line(USAGE);
     }
@@ -2745,6 +2884,7 @@ fn cmd_audit(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let mut pack_paths: Vec<PathBuf> = Vec::new();
     let mut format = "auto".to_string();
     let mut rel_tol = 1e-4_f64;
+    let mut unc_tol = 0.01_f64;
     let mut as_json = false;
 
     let mut i = 0;
@@ -2770,6 +2910,11 @@ fn cmd_audit(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 .parse()
                 .map_err(|_| format!("invalid --rel-tol value '{val}'"))?;
             i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--unc-tol")? {
+            unc_tol = val
+                .parse()
+                .map_err(|_| format!("invalid --unc-tol value '{val}'"))?;
+            i += step;
         } else if args[i] == "--json" {
             as_json = true;
             i += 1;
@@ -2785,6 +2930,15 @@ fn cmd_audit(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         }
     }
 
+    if !unc_tol.is_finite() || unc_tol < 0.0 {
+        return Err(XsecError::InvalidValue {
+            field: "unc_rel_tol",
+            value: unc_tol,
+            reason: "must be finite and >= 0",
+        }
+        .into());
+    }
+
     let table_path =
         table_path.ok_or("usage: hep-xsec audit <table.csv|json> --against <xsec.lock.json>")?;
     let lock_path = lock_path.ok_or("missing required --against <xsec.lock.json>")?;
@@ -2793,7 +2947,8 @@ fn cmd_audit(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let lock = read_lock_file(&lock_path)?;
     let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
     let fmt = parse_table_format(&format)?;
-    let report = audit_table_against_lock_resolved(&raw, fmt, &lock, reg.as_ref(), rel_tol)?;
+    let report =
+        audit_table_against_lock_full(&raw, fmt, &lock, reg.as_ref(), rel_tol, Some(unc_tol))?;
     if as_json {
         io.out_line(&report.to_json_pretty()?)?;
     } else {
@@ -3026,7 +3181,7 @@ fn print_usage(io: &mut CliIo<'_>) -> CliResult {
         "  hep-xsec explain <process|br> [--sqrt-s <TeV>] [--param k=v ...] [--format text|latex|json] [--pack <path> ...]",
     )?;
     io.out_line(
-        "  hep-xsec explain <lock|ledger|reweight.json> <sample|--sample <name>|--all> [--lock <lock.json>] [--yield] [--old-lock <old.json>] [--new-lock <new.json>] [--format text|latex|json] [--pack <path> ...]",
+        "  hep-xsec explain <lock|ledger|reweight.json> <sample|--sample <name>|--all> [--lock <lock.json>] [--yield] [--old-lock <old.json>] [--new-lock <new.json>] [--format text|latex|json] [--pack <path> ...] [--offline]",
     )?;
     io.out_line("  hep-xsec about [--json] [--pack <path> ...]")?;
     io.out_line(
@@ -3036,20 +3191,20 @@ fn print_usage(io: &mut CliIo<'_>) -> CliResult {
         "  hep-xsec ledger <ledger.toml|json> --lock <xsec.lock.json> [--pack <path> ...] [--strict] [--canonical] [-o <ledger.lock.json>|-] [--json-report <lint.json>]",
     )?;
     io.out_line(
-        "  hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--format text|json|csv|correctionlib] [--allow-partial] [-o <path>]",
+        "  hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--format text|json|csv|correctionlib] [--allow-partial] [--allow-anchor-change <sample> ...] [--trust-sample-names] [--allow-sumw-change] [--report-only] [-o <path>]",
     )?;
     io.out_line(
         "  hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json] [--exit-code]",
     )?;
     io.out_line(
-        "  hep-xsec export <lock_or_ledger.json> --format json|csv|correctionlib|combine|combine-datacard|fig [--pack <path> ...] [--process <proc> --sqrt-s <TeV> ...] [--bin-name <ch>] [--signal <name> ...] [-o <path>]",
+        "  hep-xsec export <lock_or_ledger.json> --format json|csv|correctionlib|combine|combine-datacard|fig [--pack <path> ...] [--process <proc> --sqrt-s <TeV> ...] [--x-range <min:max>] [--y-range <min:max>] [--ratio-pad] [--bin-name <ch>] [--signal <name> ...] [-o <path>]",
     )?;
-    io.out_line("  hep-xsec table <xsec.lock.json> --format latex|markdown [--group-by era|process|none] [--units pb|fb|auto] [--rounding sigfig|pdg] [--siunitx] [--longtable] [--provenance-appendix] [--caption <text>] [--bib <refs.bib>] [-o <path>] [--pack <path> ...]")?;
+    io.out_line("  hep-xsec table <xsec.lock.json> --format latex|markdown [--group-by era|process|none] [--units pb|fb|auto] [--rounding sigfig|pdg] [--siunitx] [--longtable] [--provenance-appendix] [--caption <text>] [--bib <refs.bib>] [-o <path>] [--pack <path> ...] [--offline]")?;
     io.out_line(
         "  hep-xsec import <pmg|genxsec|xsdb|susy-wg> <path> [--sqrt-s <TeV>] [-o <pack.toml>] [--license <spdx>] [options...]",
     )?;
     io.out_line("  hep-xsec check <table.csv|json> [--format auto|csv|json] [--json]")?;
-    io.out_line("  hep-xsec audit <table.csv|json> --against <xsec.lock.json> [--pack <path> ...] [--format auto|csv|json] [--rel-tol <f64>] [--json]")?;
+    io.out_line("  hep-xsec audit <table.csv|json> --against <xsec.lock.json> [--pack <path> ...] [--format auto|csv|json] [--rel-tol <f64>] [--unc-tol <f64>] [--json]")?;
     io.out_line("")?;
     io.out_line("Options:")?;
     io.out_line("  -h, --help      Print help information")?;
@@ -3993,21 +4148,379 @@ n_events_raw = 1000
         assert_eq!(rc_fig, 1);
         assert!(err_fig.contains("--format fig --process <id>"), "{err_fig}");
 
-        // MINOR-6c: `table -o -` writes cleanly to stdout (matching lock/ledger/reweight/export).
-        let (rc_tbl_plain, tbl_plain, err_tbl_plain) =
+        // B2: `table` and `explain` refuse missing pinned custom pack unless `--pack` or `--offline` is passed.
+        let (rc_tbl_missing, _, err_tbl_missing) =
             run_captured(&["table", lockfile.to_str().unwrap(), "--format", "markdown"]);
+        assert_eq!(rc_tbl_missing, 1);
+        assert!(
+            err_tbl_missing.contains("cli-custom@2026.01") && err_tbl_missing.contains("--offline"),
+            "{err_tbl_missing}"
+        );
+        let (rc_exp_missing, _, err_exp_missing) =
+            run_captured(&["explain", lockfile.to_str().unwrap(), "Sig"]);
+        assert_eq!(rc_exp_missing, 1);
+        assert!(
+            err_exp_missing.contains("cli-custom@2026.01") && err_exp_missing.contains("--offline"),
+            "{err_exp_missing}"
+        );
+        let (rc_exp_offline, exp_off_out, err_exp_offline) =
+            run_captured(&["explain", lockfile.to_str().unwrap(), "Sig", "--offline"]);
+        assert_eq!(rc_exp_offline, 0, "{err_exp_offline}");
+        assert!(exp_off_out.contains("Sig"), "{exp_off_out}");
+
+        // MINOR-6c: `table -o -` writes cleanly to stdout (matching lock/ledger/reweight/export).
+        let (rc_tbl_plain, tbl_plain, err_tbl_plain) = run_captured(&[
+            "table",
+            lockfile.to_str().unwrap(),
+            "--format",
+            "markdown",
+            "--offline",
+        ]);
         assert_eq!(rc_tbl_plain, 0, "{err_tbl_plain}");
         let (rc_tbl_dash, tbl_dash, err_tbl_dash) = run_captured(&[
             "table",
             lockfile.to_str().unwrap(),
             "--format",
             "markdown",
+            "--offline",
             "-o",
             "-",
         ]);
         assert_eq!(rc_tbl_dash, 0, "{err_tbl_dash}");
         assert_eq!(tbl_dash, tbl_plain);
         assert!(tbl_dash.contains("Sig"), "{tbl_dash}");
+
+        // Also succeeds with `--pack` instead of `--offline`.
+        let (rc_tbl_pack, tbl_pack, err_tbl_pack) = run_captured(&[
+            "table",
+            lockfile.to_str().unwrap(),
+            "--format",
+            "markdown",
+            "--pack",
+            custom_pack.to_str().unwrap(),
+        ]);
+        assert_eq!(rc_tbl_pack, 0, "{err_tbl_pack}");
+        assert_eq!(tbl_pack, tbl_plain);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "bundled-packs")]
+    #[test]
+    fn cli_pretag_hardening_b2_b3_m2_m3_m7_m14_and_minors() {
+        let base = env::temp_dir().join(format!(
+            "hep-xsec-cli-pretag-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        let m1 = base.join("v1.toml");
+        let m2 = base.join("v2_safe.toml");
+        let m3 = base.join("v3_reskim.toml");
+        let l1 = base.join("v1.lock.json");
+        let l2 = base.join("v2.lock.json");
+        let l3 = base.join("v3.lock.json");
+
+        fs::write(
+            &m1,
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_2L"
+dataset = "/TTto2L2Nu/NANOAODSIM"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
+[[sample]]
+name = "ggF_125"
+dataset = "/GluGluH/NANOAODSIM"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.09 }
+generator = { xsec_pb = 52.0, source = "genxsec", matching = "none" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            &m2,
+            format!(
+                "{}\n[[override]]\nsample = \"TT_2L\"\nset = {{ xsec_pb = 100.0 }}\nreason = \"Calib\"\nsource = \"Bench:2026\"\n",
+                fs::read_to_string(&m1).unwrap()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &m3,
+            fs::read_to_string(&m1)
+                .unwrap()
+                .replace("/TTto2L2Nu/NANOAODSIM", "/TTto2L2Nu_v2/NANOAODSIM"),
+        )
+        .unwrap();
+
+        for (m, l) in [(&m1, &l1), (&m2, &l2), (&m3, &l3)] {
+            let (rc, _, err) =
+                run_captured(&["lock", m.to_str().unwrap(), "-o", l.to_str().unwrap()]);
+            assert_eq!(rc, 0, "{err}");
+        }
+
+        // Build ledger for ledger csv/json exports and combine-datacard guard.
+        let lock1 = read_lock_file(&l1).unwrap();
+        let led_in = base.join("ledger.toml");
+        let led_out = base.join("ledger.lock.json");
+        fs::write(
+            &led_in,
+            format!(
+                r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+lumi = 10.0
+lumi_unit = "inv_fb"
+[[sample]]
+name = "TT_2L"
+sum_gen_weights = 100000.0
+n_events_raw = 100000
+[[sample]]
+name = "ggF_125"
+sum_gen_weights = 50000.0
+n_events_raw = 50000
+"#,
+                lock1.lock_sha256
+            ),
+        )
+        .unwrap();
+        let (rc, _, err) = run_captured(&[
+            "ledger",
+            led_in.to_str().unwrap(),
+            "--lock",
+            l1.to_str().unwrap(),
+            "-o",
+            led_out.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+
+        // CLI minor: export <ledger.json> --format csv and --format json
+        let (rc, led_csv, err) =
+            run_captured(&["export", led_out.to_str().unwrap(), "--format", "csv"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(
+            led_csv.contains("TT_2L") && led_csv.contains("ggF_125"),
+            "{led_csv}"
+        );
+
+        let (rc, led_json, err) =
+            run_captured(&["export", led_out.to_str().unwrap(), "--format", "json"]);
+        assert_eq!(rc, 0, "{err}");
+        let led_json_val: serde_json::Value = serde_json::from_str(&led_json).unwrap();
+        assert!(led_json_val.is_object());
+
+        // CLI minor: export -o <path> writes trailing newline matching stdout
+        let exp_out_file = base.join("lock_export.json");
+        let (rc, exp_stdout, err) =
+            run_captured(&["export", l1.to_str().unwrap(), "--format", "json"]);
+        assert_eq!(rc, 0, "{err}");
+        let (rc, _, err) = run_captured(&[
+            "export",
+            l1.to_str().unwrap(),
+            "--format",
+            "json",
+            "-o",
+            exp_out_file.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        let exp_file_text = fs::read_to_string(&exp_out_file).unwrap();
+        assert!(exp_file_text.ends_with('\n'));
+        assert_eq!(exp_file_text, exp_stdout);
+
+        // M7: combine-datacard requires non-empty --signal
+        let (rc, _, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine-datacard",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--signal"), "{err}");
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine",
+            "--datacard",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--signal"), "{err}");
+
+        let (rc, card_out, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine-datacard",
+            "--signal",
+            "ggF_125",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(card_out.contains("ggF_125"), "{card_out}");
+
+        // CLI minor: fig options --x-range, --y-range, --ratio-pad accepted for --format fig and rejected for != fig
+        let (rc, fig_out, err) = run_captured(&[
+            "export",
+            "--format",
+            "fig",
+            "--process",
+            "lhc-higgs-wg:ggf",
+            "--sqrt-s",
+            "13.6",
+            "--x-range",
+            "120:130",
+            "--y-range",
+            "10:100",
+            "--ratio-pad",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(serde_json::from_str::<serde_json::Value>(&fig_out).is_ok());
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            l1.to_str().unwrap(),
+            "--format",
+            "json",
+            "--x-range",
+            "120:130",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--format fig"), "{err}");
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            l1.to_str().unwrap(),
+            "--format",
+            "csv",
+            "--ratio-pad",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--format fig"), "{err}");
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            l1.to_str().unwrap(),
+            "--format",
+            "json",
+            "--unit",
+            "fb",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--format fig"), "{err}");
+
+        // M2/M3: reweight exits 2 when any_must_reskim on text|json unless --report-only; still prints output!
+        let (rc, blocked_txt, blocked_err) = run_captured(&[
+            "reweight",
+            l1.to_str().unwrap(),
+            l3.to_str().unwrap(),
+            "--format",
+            "text",
+        ]);
+        assert_eq!(rc, 2);
+        assert!(blocked_txt.contains("MUST RESKIM"), "{blocked_txt}");
+        assert!(blocked_err.contains("--report-only"), "{blocked_err}");
+
+        let (rc, blocked_json, _) = run_captured(&[
+            "reweight",
+            l1.to_str().unwrap(),
+            l3.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        assert_eq!(rc, 2);
+        let bj: serde_json::Value = serde_json::from_str(&blocked_json).unwrap();
+        assert_eq!(bj["payload"]["any_must_reskim"], true);
+
+        let (rc, rep_only_txt, rep_only_err) = run_captured(&[
+            "reweight",
+            l1.to_str().unwrap(),
+            l3.to_str().unwrap(),
+            "--format",
+            "text",
+            "--report-only",
+        ]);
+        assert_eq!(rc, 0, "{rep_only_err}");
+        assert!(rep_only_txt.contains("MUST RESKIM"), "{rep_only_txt}");
+
+        // B3: tampered reweight plan rejected by export & explain
+        let rw_path = base.join("safe.reweight.json");
+        let (rc, _, err) = run_captured(&[
+            "reweight",
+            l1.to_str().unwrap(),
+            l2.to_str().unwrap(),
+            "--format",
+            "json",
+            "-o",
+            rw_path.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+
+        let mut rw_val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&rw_path).unwrap()).unwrap();
+        rw_val["payload"]["entries"]["TT_2L"]["scale_factor"] = serde_json::json!(999.0);
+        let tampered_rw = base.join("tampered.reweight.json");
+        fs::write(&tampered_rw, serde_json::to_string_pretty(&rw_val).unwrap()).unwrap();
+
+        assert_ne!(
+            run_captured(&["export", tampered_rw.to_str().unwrap(), "--format", "csv"]).0,
+            0
+        );
+        assert_ne!(
+            run_captured(&[
+                "export",
+                tampered_rw.to_str().unwrap(),
+                "--format",
+                "correctionlib",
+            ])
+            .0,
+            0
+        );
+        assert_ne!(
+            run_captured(&["explain", tampered_rw.to_str().unwrap(), "TT_2L"]).0,
+            0
+        );
+
+        // M14: audit accepts --unc-tol and rejects negative --unc-tol
+        let audit_csv = base.join("audit.csv");
+        fs::write(
+            &audit_csv,
+            format!(
+                "name,xsec_pb\nTT_2L,{}\nggF_125,{}\n",
+                lock1.payload.samples["TT_2L"].xsec_pb.unwrap(),
+                lock1.payload.samples["ggF_125"].xsec_pb.unwrap()
+            ),
+        )
+        .unwrap();
+        let (rc, _, err) = run_captured(&[
+            "audit",
+            audit_csv.to_str().unwrap(),
+            "--against",
+            l1.to_str().unwrap(),
+            "--unc-tol",
+            "0.05",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+
+        let (rc, _, _) = run_captured(&[
+            "audit",
+            audit_csv.to_str().unwrap(),
+            "--against",
+            l1.to_str().unwrap(),
+            "--unc-tol",
+            "-0.1",
+        ]);
+        assert_eq!(rc, 1);
 
         let _ = fs::remove_dir_all(&base);
     }

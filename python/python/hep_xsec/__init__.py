@@ -4,8 +4,21 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    overload,
+)
 
 from ._hep_xsec import (
     AsymRel,
@@ -15,6 +28,7 @@ from ._hep_xsec import (
     ExportError,
     InvalidLedgerError,
     InvalidLockError,
+    InvalidReweightPlanError,
     InvalidUncertaintyError,
     InvalidValueError,
     LedgerLockMismatchError,
@@ -34,11 +48,13 @@ from ._hep_xsec import (
     ReweightEntry,
     ReweightPlan,
     SuppressedLint,
+    TableAuditError,
     TheoryUnc,
     UncComponent,
     UnknownBranchingRatioError,
     UnknownProcessError,
     XsecError,
+    XsecLintWarning,
     YieldShift,
     __version__,
     about as _rust_about,
@@ -172,6 +188,18 @@ def _raise_if_denied(report: LintReport) -> None:
     )
 
 
+def _emit_lint_warnings(report: LintReport, *, stacklevel: int = 3) -> None:
+    """Emit :class:`XsecLintWarning` for each ``warn``-level diagnostic in ``report``."""
+    for diag in report.diagnostics:
+        if diag.level == "warn":
+            sample_tag = f" [{diag.sample}]" if diag.sample else ""
+            warnings.warn(
+                f"{diag.code} ({diag.rule}){sample_tag}: {diag.message}",
+                XsecLintWarning,
+                stacklevel=stacklevel,
+            )
+
+
 def load_pack(path: PathOrStr) -> Pack:
     """Load an `xsec-pack/0` TOML or JSON file, automatically resolving sibling CSV tables."""
     return Pack.from_file(Path(path))
@@ -183,19 +211,27 @@ def lock(
     packs: PacksArg = None,
     strict: bool = False,
     check: bool = True,
+    manifest_dir: Optional[PathOrStr] = None,
+    warn_lints: bool = True,
 ) -> Tuple[Catalog, LintReport]:
     """Compile an `xsec-analysis/0` manifest (file path or TOML string) into `(Catalog, LintReport)`.
 
     Args:
         manifest_path_or_str: Path to an `xsec.toml` manifest, or raw TOML string. When a file
             path is provided, any `overlays = [...]` declared in the manifest are resolved
-            relative to the manifest's parent directory and mounted before locking.
+            relative to the manifest's parent directory (or `manifest_dir` if specified) and
+            mounted before locking. Inline TOML manifests declaring `overlays = [...]` require
+            an explicit `manifest_dir`.
         packs: Optional `PackRegistry` to use directly, or one or more `Pack` objects / pack file
             paths to mount on top of the bundled reference packs.
         strict: If `True`, promote all `warn` lint diagnostics to `deny`.
         check: If `True` (default), raise :class:`LintDeniedError` whenever
             ``report.denied_count > 0``. Pass ``check=False`` to opt out and inspect
             ``(catalog, report)`` directly.
+        manifest_dir: Optional base directory used to resolve `overlays = [...]` declared in an
+            inline TOML manifest (or to override the parent directory of a file manifest).
+        warn_lints: If `True` (default), emit :class:`XsecLintWarning` for each ``warn``-level
+            lint diagnostic.
 
     Returns:
         A `(Catalog, LintReport)` tuple.
@@ -203,19 +239,25 @@ def lock(
     manifest_toml, manifest_path = _read_path_or_text_with_origin(
         manifest_path_or_str, param_name="manifest_path_or_str"
     )
-    manifest_dir: Optional[Path] = (
-        manifest_path.parent if manifest_path is not None else None
-    )
+    resolved_manifest_dir: Optional[Path]
+    if manifest_dir is not None:
+        resolved_manifest_dir = Path(manifest_dir)
+    elif manifest_path is not None:
+        resolved_manifest_dir = manifest_path.parent
+    else:
+        resolved_manifest_dir = None
     registry = _resolve_registry(packs)
 
     cat, report = _lock_manifest(
         manifest_toml,
         registry=registry,
         strict=strict,
-        manifest_dir=manifest_dir,
+        manifest_dir=resolved_manifest_dir,
     )
     if check:
         _raise_if_denied(report)
+    if warn_lints:
+        _emit_lint_warnings(report)
     return cat, report
 
 
@@ -226,6 +268,7 @@ def build_ledger(
     packs: PacksArg = None,
     strict: bool = False,
     check: bool = True,
+    warn_lints: bool = True,
 ) -> Tuple[NormLedger, LintReport]:
     """Compile an `xsec-ledger/0` manifest against a verified lockfile into `(NormLedger, LintReport)`.
 
@@ -235,6 +278,8 @@ def build_ledger(
         packs: Optional `PackRegistry`, `Pack`, or pack path(s) mounted on top of bundled packs.
         strict: If `True`, promote all `warn` lint diagnostics to `deny`.
         check: If `True` (default), raise :class:`LintDeniedError` when ``report.denied_count > 0``.
+        warn_lints: If `True` (default), emit :class:`XsecLintWarning` for each ``warn``-level
+            lint diagnostic.
 
     Returns:
         A `(NormLedger, LintReport)` tuple.
@@ -257,6 +302,8 @@ def build_ledger(
     )
     if check:
         _raise_if_denied(report)
+    if warn_lints:
+        _emit_lint_warnings(report)
     return compiled, report
 
 
@@ -267,6 +314,7 @@ def ledger(
     packs: PacksArg = None,
     strict: bool = False,
     check: bool = True,
+    warn_lints: bool = True,
 ) -> Tuple[NormLedger, LintReport]:
     """Alias for :func:`build_ledger`."""
     return build_ledger(
@@ -275,6 +323,7 @@ def ledger(
         packs=packs,
         strict=strict,
         check=check,
+        warn_lints=warn_lints,
     )
 
 
@@ -283,14 +332,40 @@ def reweight(
     new: Union[Catalog, NormLedger, PathOrStr],
     *,
     packs: PacksArg = None,
+    registry: Optional[PackRegistry] = None,
+    old_registry: Optional[PackRegistry] = None,
+    new_registry: Optional[PackRegistry] = None,
+    allow_anchor_change: Optional[Iterable[str]] = None,
+    trust_sample_names: bool = False,
+    allow_sumw_change: bool = False,
 ) -> ReweightPlan:
     """Plan safe reweighting between two pinned `Catalog` lockfiles or two `NormLedger` snapshots."""
-    registry = _resolve_registry(packs)
+    if registry is not None and packs is not None:
+        raise InvalidValueError("cannot specify both 'packs' and 'registry' in reweight()")
+    shared_registry = registry if registry is not None else _resolve_registry(packs)
+    anchor_list = (
+        list(allow_anchor_change) if allow_anchor_change is not None else None
+    )
 
     if isinstance(old, Catalog) and isinstance(new, Catalog):
-        return _plan_reweight_locks(old, new, registry=registry)
+        return _plan_reweight_locks(
+            old,
+            new,
+            registry=shared_registry,
+            old_registry=old_registry,
+            new_registry=new_registry,
+            allow_anchor_change=anchor_list,
+            trust_sample_names=trust_sample_names,
+            allow_sumw_change=allow_sumw_change,
+        )
     if isinstance(old, NormLedger) and isinstance(new, NormLedger):
-        return _plan_reweight_ledgers(old, new)
+        return _plan_reweight_ledgers(
+            old,
+            new,
+            allow_anchor_change=anchor_list,
+            trust_sample_names=trust_sample_names,
+            allow_sumw_change=allow_sumw_change,
+        )
     if isinstance(old, (Catalog, NormLedger)) and isinstance(
         new, (Catalog, NormLedger)
     ):
@@ -336,11 +411,75 @@ def reweight(
         )
 
     if isinstance(old_obj, Catalog) and isinstance(new_obj, Catalog):
-        return _plan_reweight_locks(old_obj, new_obj, registry=registry)
+        return _plan_reweight_locks(
+            old_obj,
+            new_obj,
+            registry=shared_registry,
+            old_registry=old_registry,
+            new_registry=new_registry,
+            allow_anchor_change=anchor_list,
+            trust_sample_names=trust_sample_names,
+            allow_sumw_change=allow_sumw_change,
+        )
     if isinstance(old_obj, NormLedger) and isinstance(new_obj, NormLedger):
-        return _plan_reweight_ledgers(old_obj, new_obj)
+        return _plan_reweight_ledgers(
+            old_obj,
+            new_obj,
+            allow_anchor_change=anchor_list,
+            trust_sample_names=trust_sample_names,
+            allow_sumw_change=allow_sumw_change,
+        )
     raise InvalidValueError(
         "cannot reweight across mismatched schemas (both inputs must be 'xsec-lock/0' or both 'xsec-ledger/0')"
+    )
+
+
+def plan_reweight(
+    old: Union[Catalog, NormLedger, PathOrStr],
+    new: Union[Catalog, NormLedger, PathOrStr],
+    *,
+    packs: PacksArg = None,
+    registry: Optional[PackRegistry] = None,
+    old_registry: Optional[PackRegistry] = None,
+    new_registry: Optional[PackRegistry] = None,
+    allow_anchor_change: Optional[Iterable[str]] = None,
+    trust_sample_names: bool = False,
+    allow_sumw_change: bool = False,
+) -> ReweightPlan:
+    """Alias for :func:`reweight`."""
+    return reweight(
+        old,
+        new,
+        packs=packs,
+        registry=registry,
+        old_registry=old_registry,
+        new_registry=new_registry,
+        allow_anchor_change=allow_anchor_change,
+        trust_sample_names=trust_sample_names,
+        allow_sumw_change=allow_sumw_change,
+    )
+
+
+def plan_ledger_reweight(
+    old: Union[NormLedger, PathOrStr],
+    new: Union[NormLedger, PathOrStr],
+    *,
+    allow_anchor_change: Optional[Iterable[str]] = None,
+    trust_sample_names: bool = False,
+    allow_sumw_change: bool = False,
+) -> ReweightPlan:
+    """Plan safe event-weight reweighting between two pinned `NormLedger` snapshots."""
+    old_led = old if isinstance(old, NormLedger) else NormLedger.from_file(Path(old))
+    new_led = new if isinstance(new, NormLedger) else NormLedger.from_file(Path(new))
+    anchor_list = (
+        list(allow_anchor_change) if allow_anchor_change is not None else None
+    )
+    return _plan_reweight_ledgers(
+        old_led,
+        new_led,
+        allow_anchor_change=anchor_list,
+        trust_sample_names=trust_sample_names,
+        allow_sumw_change=allow_sumw_change,
     )
 
 
@@ -415,6 +554,26 @@ def export_combine(
     )
 
 
+def export_combine_datacard(
+    target: Union[Catalog, NormLedger, PathOrStr],
+    *,
+    packs: PacksArg = None,
+    bin_name: str = "ch1",
+    signal_processes: Optional[Sequence[str]] = None,
+) -> str:
+    """Export a `Catalog`, `NormLedger`, or JSON file path to a CMS Combine datacard.
+
+    Requires non-empty ``signal_processes`` (raises :class:`ExportError` if omitted or empty).
+    """
+    return export_combine(
+        target,
+        packs=packs,
+        datacard=True,
+        bin_name=bin_name,
+        signal_processes=signal_processes,
+    )
+
+
 def export_fig(
     target_or_process: Union[Catalog, PathOrStr],
     *,
@@ -429,6 +588,9 @@ def export_fig(
     scan_axis: Optional[str] = None,
     title: Optional[str] = None,
     lumi_label: Optional[str] = None,
+    x_range: Optional[Tuple[float, float]] = None,
+    y_range: Optional[Tuple[float, float]] = None,
+    ratio_pad: bool = False,
     **params: float,
 ) -> str:
     """Export a `hep-fig` `curve1d` JSON spec from a `Catalog`, lockfile path, or parameterized process."""
@@ -448,6 +610,9 @@ def export_fig(
             split_components=split_components,
             title=title,
             lumi_label=lumi_label,
+            x_range=x_range,
+            y_range=y_range,
+            ratio_pad=ratio_pad,
         )
     is_lock_path = isinstance(target_or_process, os.PathLike)
     if not is_lock_path and isinstance(target_or_process, str):
@@ -472,6 +637,9 @@ def export_fig(
             split_components=split_components,
             title=title,
             lumi_label=lumi_label,
+            x_range=x_range,
+            y_range=y_range,
+            ratio_pad=ratio_pad,
         )
     if isinstance(target_or_process, str):
         if sqrt_s is None:
@@ -491,6 +659,9 @@ def export_fig(
             scan_axis=scan_axis,
             title=title,
             lumi_label=lumi_label,
+            x_range=x_range,
+            y_range=y_range,
+            ratio_pad=ratio_pad,
             **params,
         )
     raise TypeError(
@@ -650,16 +821,43 @@ def about(*, packs: PacksArg = None) -> Dict[str, Any]:
     return _rust_about(registry=registry)
 
 
+@overload
 def diff(
     old: Union[Catalog, PathOrStr],
     new: Union[Catalog, PathOrStr],
     *,
     format: str = "text",
-) -> str:
-    """Diff two `xsec-lock/0` catalogs or lockfile paths (`text`, `markdown`, or `json`)."""
+    return_changed: Literal[False] = False,
+) -> str: ...
+
+
+@overload
+def diff(
+    old: Union[Catalog, PathOrStr],
+    new: Union[Catalog, PathOrStr],
+    *,
+    format: str = "text",
+    return_changed: Literal[True],
+) -> Tuple[str, bool]: ...
+
+
+def diff(
+    old: Union[Catalog, PathOrStr],
+    new: Union[Catalog, PathOrStr],
+    *,
+    format: str = "text",
+    return_changed: bool = False,
+) -> Union[str, Tuple[str, bool]]:
+    """Diff two `xsec-lock/0` catalogs or lockfile paths (`text`, `markdown`, or `json`).
+
+    When ``return_changed=True``, returns ``(rendered_diff, changed)`` where ``changed`` is
+    ``True`` whenever the two lockfiles differ.
+    """
     old_cat = old if isinstance(old, Catalog) else Catalog.from_lock(Path(old))
     new_cat = new if isinstance(new, Catalog) else Catalog.from_lock(Path(new))
-    return _rust_diff(old_cat, new_cat, format=format)
+    if return_changed:
+        return _rust_diff(old_cat, new_cat, format=format, return_changed=True)
+    return _rust_diff(old_cat, new_cat, format=format, return_changed=False)
 
 
 def _check_table_with_status(
@@ -668,6 +866,7 @@ def _check_table_with_status(
     format: str = "auto",
     against: Optional[Union[Catalog, PathOrStr]] = None,
     rel_tol: float = 1e-4,
+    unc_rel_tol: float = 0.01,
     as_json: bool = False,
     packs: PacksArg = None,
 ) -> Tuple[str, bool]:
@@ -686,6 +885,7 @@ def _check_table_with_status(
         format=format,
         against=against_cat,
         rel_tol=rel_tol,
+        unc_rel_tol=unc_rel_tol,
         as_json=as_json,
         registry=registry,
     )
@@ -697,19 +897,53 @@ def check_table(
     format: str = "auto",
     against: Optional[Union[Catalog, PathOrStr]] = None,
     rel_tol: float = 1e-4,
+    unc_rel_tol: float = 0.01,
     as_json: bool = False,
     packs: PacksArg = None,
+    raise_on_failure: bool = True,
 ) -> str:
-    """Validate an existing CSV/JSON cross-section table (and optionally audit against a lock)."""
-    rendered, _ = _check_table_with_status(
+    """Validate an existing CSV/JSON cross-section table (and optionally audit against a lock).
+
+    When ``raise_on_failure=True`` (default), raises :class:`TableAuditError` (carrying the
+    rendered report on ``err.report``) if error-level findings or audit mismatches are found.
+    Pass ``raise_on_failure=False`` to return the rendered report string unconditionally.
+    """
+    rendered, failed = _check_table_with_status(
         table_path_or_str,
         format=format,
         against=against,
         rel_tol=rel_tol,
+        unc_rel_tol=unc_rel_tol,
         as_json=as_json,
         packs=packs,
     )
+    if raise_on_failure and failed:
+        raise TableAuditError(rendered, report=rendered)
     return rendered
+
+
+def audit_table(
+    table_path_or_str: PathOrStr,
+    against: Union[Catalog, PathOrStr],
+    *,
+    format: str = "auto",
+    rel_tol: float = 1e-4,
+    unc_rel_tol: float = 0.01,
+    as_json: bool = False,
+    packs: PacksArg = None,
+    raise_on_failure: bool = True,
+) -> str:
+    """Audit a CSV/JSON cross-section table against a verified `xsec-lock/0` catalog."""
+    return check_table(
+        table_path_or_str,
+        format=format,
+        against=against,
+        rel_tol=rel_tol,
+        unc_rel_tol=unc_rel_tol,
+        as_json=as_json,
+        packs=packs,
+        raise_on_failure=raise_on_failure,
+    )
 
 
 __all__ = [
@@ -720,6 +954,7 @@ __all__ = [
     "ExportError",
     "InvalidLedgerError",
     "InvalidLockError",
+    "InvalidReweightPlanError",
     "InvalidUncertaintyError",
     "InvalidValueError",
     "LedgerLockMismatchError",
@@ -739,26 +974,32 @@ __all__ = [
     "ReweightEntry",
     "ReweightPlan",
     "SuppressedLint",
+    "TableAuditError",
     "TheoryUnc",
     "UncComponent",
     "UnknownBranchingRatioError",
     "UnknownProcessError",
     "XsecError",
+    "XsecLintWarning",
     "YieldShift",
     "__version__",
     "about",
+    "audit_table",
     "build_ledger",
     "check_table",
     "diff",
     "explain_br",
     "explain_process",
     "export_combine",
+    "export_combine_datacard",
     "export_correctionlib",
     "export_fig",
     "ledger",
     "load_pack",
     "lock",
     "lookup",
+    "plan_ledger_reweight",
+    "plan_reweight",
     "reweight",
     "sum_processes",
     "table",

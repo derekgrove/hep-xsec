@@ -14,9 +14,11 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import warnings
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import hep_xsec as hx
 
@@ -356,9 +358,26 @@ generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
             self.assertEqual(res_rw.returncode, 0, res_rw.stderr)
             self.assertTrue(rw_out.is_file())
 
-            for fmt in ("correctionlib", "combine", "combine-datacard"):
+            for fmt in ("correctionlib", "combine", "csv", "json"):
                 r = self._run_cli("export", str(led_out), "--format", fmt)
                 self.assertEqual(r.returncode, 0, f"{fmt}: {r.stderr}")
+
+            # M7: combine-datacard requires explicit --signal
+            r_card_missing = self._run_cli(
+                "export", str(led_out), "--format", "combine-datacard"
+            )
+            self.assertEqual(r_card_missing.returncode, 1)
+            self.assertIn("--signal", r_card_missing.stderr)
+
+            r_card_ok = self._run_cli(
+                "export",
+                str(led_out),
+                "--format",
+                "combine-datacard",
+                "--signal",
+                "ggF_125",
+            )
+            self.assertEqual(r_card_ok.returncode, 0, r_card_ok.stderr)
 
             r_fig = self._run_cli(
                 "export", "--format", "fig", "--process", "lhc-higgs-wg:ggf", "--sqrt-s", "13.6"
@@ -792,6 +811,439 @@ n_events_raw = 1000
             self.assertEqual(r_tbl.stdout, r_tbl_plain.stdout)
             self.assertIn("TT\\_2L", r_tbl.stdout)
             self.assertFalse((root / "-").exists())
+
+
+class TestPreTagV02Hardening(unittest.TestCase):
+    def _run_cli(
+        self, *args: str, cwd: Optional[Path] = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = None
+        if cwd is not None and os.environ.get("PYTHONPATH"):
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.pathsep.join(
+                str(Path(p).resolve()) if p else p
+                for p in env["PYTHONPATH"].split(os.pathsep)
+            )
+        return subprocess.run(
+            [sys.executable, "-m", "hep_xsec", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(cwd) if cwd is not None else None,
+            env=env,
+        )
+
+    def test_b3_reweight_authentication_exception_taxonomy_and_keyerror_lookups(
+        self,
+    ) -> None:
+        from hep_xsec import _hep_xsec as ext
+
+        # Malformed JSON raises specific subclasses (never bare XsecError).
+        with self.assertRaises(hx.InvalidLockError):
+            hx.Catalog.from_lock_json("{not valid json")
+        with self.assertRaises(hx.InvalidLedgerError):
+            hx.NormLedger.from_json("{not valid json")
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            hx.ReweightPlan.from_json("{not valid json")
+
+        cat1, _ = hx.lock(MANIFEST_V1)
+        cat2, _ = hx.lock(MANIFEST_V2_SAFE)
+        cat3, _ = hx.lock(MANIFEST_V3_RESKIM)
+        led, _ = hx.ledger(_ledger_toml(cat1.lock_sha256), cat1)
+        plan_safe = hx.reweight(cat1, cat2)
+        plan_blocked = hx.reweight(cat1, cat3)
+
+        # New properties exposed on ReweightPlan and ReweightEntry.
+        self.assertEqual(len(plan_safe.plan_sha256), 64)
+        self.assertEqual(plan_safe.acknowledged, [])
+        self.assertEqual(plan_safe["TT_2L"].notes, [])
+        self.assertEqual(plan_safe["TT_2L"].acknowledged, [])
+        self.assertEqual(plan_safe.entry("TT_2L"), plan_safe["TT_2L"])
+        self.assertEqual(led.sample("TT_2L"), led["TT_2L"])
+        self.assertIn("TT_2L", led.export_csv())
+        self.assertIn("TT_2L", led.export_json())
+
+        # Missing sample lookups map to Python KeyError consistently across Catalog, NormLedger, ReweightPlan.
+        with self.assertRaises(KeyError):
+            led.sample("DoesNotExist")
+        with self.assertRaises(KeyError):
+            led.explain("DoesNotExist", cat1)
+        with self.assertRaises(KeyError):
+            led.explain_yield("DoesNotExist", cat1)
+        with self.assertRaises(KeyError):
+            plan_safe.entry("DoesNotExist")
+        with self.assertRaises(KeyError):
+            plan_safe.explain("DoesNotExist", old_lock=cat1, new_lock=cat2)
+
+        # Tampered ReweightPlan JSON & pickle rejected with InvalidReweightPlanError.
+        plan_dict = json.loads(plan_safe.to_json())
+
+        bad_hash = json.loads(json.dumps(plan_dict))
+        bad_hash["plan_sha256"] = "0" * 64
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            hx.ReweightPlan.from_json(json.dumps(bad_hash))
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            ext._unpickle("ReweightPlan", json.dumps(bad_hash))
+
+        bad_sf = json.loads(json.dumps(plan_dict))
+        bad_sf["payload"]["entries"]["TT_2L"]["scale_factor"] = 123.456
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            hx.ReweightPlan.from_json(json.dumps(bad_sf))
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            ext._unpickle("ReweightPlan", json.dumps(bad_sf))
+
+        blocked_dict = json.loads(plan_blocked.to_json())
+        flipped = json.loads(json.dumps(blocked_dict))
+        flipped["payload"]["entries"]["TT_2L"]["status"] = "safe"
+        flipped["payload"]["entries"]["TT_2L"]["must_reskim"] = False
+        flipped["payload"]["entries"]["TT_2L"]["scale_factor"] = 1.0
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            hx.ReweightPlan.from_json(json.dumps(flipped))
+
+        # Tampered ReweightEntry pickle (altered scale_factor or flipped blocked->safe) rejected.
+        _, (_, safe_entry_json) = plan_safe["TT_2L"].__reduce__()
+        safe_entry_dict = json.loads(safe_entry_json)
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            ext._unpickle(
+                "ReweightEntry",
+                json.dumps(dict(safe_entry_dict, scale_factor=999.0)),
+            )
+
+        _, (_, blocked_entry_json) = plan_blocked["TT_2L"].__reduce__()
+        blocked_entry_dict = json.loads(blocked_entry_json)
+        with self.assertRaises(hx.InvalidReweightPlanError):
+            ext._unpickle(
+                "ReweightEntry",
+                json.dumps(
+                    dict(
+                        blocked_entry_dict,
+                        status="safe",
+                        must_reskim=False,
+                        scale_factor=1.0,
+                    )
+                ),
+            )
+
+    def test_m2_m3_m7_m8_m9_m14_python_ergonomics_and_guards(self) -> None:
+        cat1, _ = hx.lock(MANIFEST_V1)
+        cat2, _ = hx.lock(MANIFEST_V2_SAFE)
+        led1, _ = hx.ledger(_ledger_toml(cat1.lock_sha256, lumi_fb=34.65), cat1)
+        led2, _ = hx.ledger(_ledger_toml(cat1.lock_sha256, lumi_fb=69.30), cat1)
+
+        # M2/M3: plan_reweight, reweight, plan_ledger_reweight accept new options & separate registries.
+        reg_old = hx.PackRegistry.bundled()
+        reg_new = hx.PackRegistry.bundled()
+        p_lock = hx.plan_reweight(
+            cat1,
+            cat2,
+            old_registry=reg_old,
+            new_registry=reg_new,
+            allow_anchor_change=["TT_2L"],
+            trust_sample_names=True,
+            allow_sumw_change=False,
+        )
+        self.assertEqual(p_lock.kind, "lock_xsec")
+        self.assertFalse(p_lock.any_must_reskim)
+
+        p_same_reg = hx.reweight(cat1, cat2, old_registry=reg_old, new_registry=reg_old)
+        p_shared_reg = hx.reweight(cat1, cat2, registry=reg_old)
+        self.assertEqual(p_same_reg, p_shared_reg)
+        self.assertAlmostEqual(
+            p_lock["TT_2L"].scale_factor,  # type: ignore[arg-type]
+            p_same_reg["TT_2L"].scale_factor,  # type: ignore[arg-type]
+            places=12,
+        )
+
+        p_led = hx.plan_ledger_reweight(
+            led1,
+            led2,
+            allow_anchor_change=[],
+            trust_sample_names=False,
+            allow_sumw_change=True,
+        )
+        self.assertEqual(p_led.kind, "ledger_weight")
+        self.assertAlmostEqual(p_led["TT_2L"].scale_factor, 2.0, places=10)  # type: ignore[arg-type]
+
+        # M7: Combine datacard export requires non-empty signal_processes.
+        for fn in (
+            lambda: cat1.export_combine(datacard=True),
+            lambda: cat1.export_combine(datacard=True, signal_processes=[]),
+            lambda: led1.export_combine(datacard=True),
+            lambda: led1.export_combine(datacard=True, signal_processes=[]),
+            lambda: hx.export_combine(led1, datacard=True),
+            lambda: hx.export_combine_datacard(led1),
+            lambda: hx.export_combine_datacard(led1, signal_processes=[]),
+        ):
+            with self.assertRaises(hx.ExportError):
+                fn()
+
+        card = hx.export_combine_datacard(
+            led1, bin_name="sr_1", signal_processes=["ggF_125"]
+        )
+        self.assertIn("ggF_125", card)
+        self.assertIn("sr_1", card)
+
+        # M8: Inline manifest declaring overlays requires manifest_dir!
+        inline_overlay_manifest = """\
+schema = "xsec-analysis/0"
+overlays = ["custom_exact.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Sig"
+process = "custom-exact:sig"
+generator = { xsec_pb = 12.5, source = "genxsec", matching = "none" }
+"""
+        with self.assertRaises(hx.InvalidValueError) as ov_ctx:
+            hx.lock(inline_overlay_manifest)
+        self.assertIn("manifest_dir", str(ov_ctx.exception))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "custom_exact.toml").write_text(
+                CUSTOM_EXACT_PACK_TOML, encoding="utf-8"
+            )
+            cat_ov, rep_ov = hx.lock(inline_overlay_manifest, manifest_dir=root)
+            self.assertEqual(rep_ov.denied_count, 0)
+            self.assertAlmostEqual(cat_ov["Sig"].pb, 12.5, places=12)  # type: ignore[arg-type]
+
+            # Traversal in inline overlay with manifest_dir is still rejected!
+            trav_inline = inline_overlay_manifest.replace(
+                "custom_exact.toml", "../escape.toml"
+            )
+            with self.assertRaises(hx.InvalidValueError):
+                hx.lock(trav_inline, manifest_dir=root)
+
+        # M9: diff return_changed=True/False
+        d_same_str = hx.diff(cat1, cat1)
+        self.assertIsInstance(d_same_str, str)
+        d_same_rep, same_changed = hx.diff(cat1, cat1, return_changed=True)
+        self.assertEqual(d_same_rep, d_same_str)
+        self.assertFalse(same_changed)
+
+        d_diff_rep, diff_changed = hx.diff(cat1, cat2, return_changed=True)
+        self.assertTrue(diff_changed)
+        self.assertIn("TT_2L", d_diff_rep)
+
+        # M9 & M14: audit_table / check_table raise TableAuditError by default, accept unc_rel_tol
+        good_csv = (
+            "name,xsec_pb\n"
+            f"TT_2L,{cat1['TT_2L'].pb}\n"
+            f"ggF_125,{cat1['ggF_125'].pb}\n"
+        )
+        ok_rep = hx.audit_table(good_csv, cat1, unc_rel_tol=0.02)
+        self.assertIn("MATCH", ok_rep)
+
+        with self.assertRaises(hx.InvalidValueError):
+            hx.audit_table(good_csv, cat1, unc_rel_tol=-0.01)
+
+        bad_csv = "name,xsec_pb\nTT_2L,9999.0\n"
+        with self.assertRaises(hx.TableAuditError) as ta_ctx:
+            hx.audit_table(bad_csv, cat1, as_json=True)
+        self.assertIn("drift", ta_ctx.exception.report)
+        # TableAuditError round-trips through pickle!
+        for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+            rt_err = pickle.loads(pickle.dumps(ta_ctx.exception, protocol=proto))
+            self.assertIsInstance(rt_err, hx.TableAuditError)
+            self.assertEqual(rt_err.report, ta_ctx.exception.report)
+
+        optout_rep = hx.audit_table(
+            bad_csv, cat1, as_json=True, raise_on_failure=False
+        )
+        self.assertEqual(optout_rep, ta_ctx.exception.report)
+
+        # M9: XsecLintWarning emitted on warn-level lints during lock() and ledger() unless warn_lints=False
+        warn_lock_manifest = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "NoWitnessTT"
+process = "lhc-top:ttbar"
+"""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            hx.lock(warn_lock_manifest, strict=False)
+        lint_warns = [w for w in caught if issubclass(w.category, hx.XsecLintWarning)]
+        self.assertGreaterEqual(len(lint_warns), 1)
+        self.assertTrue(any("XS010" in str(w.message) for w in lint_warns))
+
+        with warnings.catch_warnings(record=True) as caught_off:
+            warnings.simplefilter("always")
+            hx.lock(warn_lock_manifest, strict=False, warn_lints=False)
+        lint_warns_off = [
+            w for w in caught_off if issubclass(w.category, hx.XsecLintWarning)
+        ]
+        self.assertEqual(lint_warns_off, [])
+
+        # Ledger warn-level lint (XS020 / XS021): trigger f_neg high negative-weight warning!
+        warn_ledger_toml = f"""\
+schema = "xsec-ledger/0"
+lock_sha256 = "{cat1.lock_sha256}"
+lumi = 10.0
+lumi_unit = "inv_fb"
+[[sample]]
+name = "TT_2L"
+sum_gen_weights = 50000.0
+n_events_raw = 200000
+f_neg = 0.38
+"""
+        with warnings.catch_warnings(record=True) as caught_led:
+            warnings.simplefilter("always")
+            _, led_rep = hx.ledger(warn_ledger_toml, cat1, strict=False)
+        if any(d.level == "warn" for d in led_rep.diagnostics):
+            led_warns = [
+                w for w in caught_led if issubclass(w.category, hx.XsecLintWarning)
+            ]
+            self.assertGreaterEqual(len(led_warns), 1)
+
+            with warnings.catch_warnings(record=True) as caught_led_off:
+                warnings.simplefilter("always")
+                hx.ledger(warn_ledger_toml, cat1, strict=False, warn_lints=False)
+            self.assertEqual(
+                [w for w in caught_led_off if issubclass(w.category, hx.XsecLintWarning)],
+                [],
+            )
+
+        # Fig options x_range, y_range, ratio_pad
+        fig_spec = json.loads(
+            hx.export_fig(
+                "lhc-higgs-wg:ggf",
+                sqrt_s=13.6,
+                x_range=(120.0, 130.0),
+                y_range=(10.0, 100.0),
+                ratio_pad=True,
+            )
+        )
+        self.assertIsInstance(fig_spec, dict)
+        with self.assertRaises(hx.InvalidValueError):
+            hx.export_fig(
+                "lhc-higgs-wg:ggf", sqrt_s=13.6, x_range=(130.0, 120.0)
+            )
+
+    def test_m10_pack_registry_multithreaded_concurrent_mount_and_lookup(self) -> None:
+        """Verify PackRegistry handles concurrent mount() and lookup() across 10 threads (GIL & 3.14t)."""
+        reg = hx.PackRegistry.bundled()
+        n_threads = 10
+        barrier = threading.Barrier(n_threads)
+        errors: List[BaseException] = []
+        errors_lock = threading.Lock()
+
+        packs = [
+            hx.Pack.from_toml_str(
+                f"""\
+schema  = "xsec-pack/0"
+id      = "mt-pack-{idx}"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "MT:{idx}"
+
+[[process]]
+id         = "sig"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = {{ qcd = "lo", label = "LO" }}
+source     = "MT:{idx}"
+unit       = "pb"
+value      = {float(idx + 1) * 10.0}
+"""
+            )
+            for idx in range(n_threads)
+        ]
+
+        def worker(idx: int) -> None:
+            try:
+                barrier.wait()
+                for _ in range(10):
+                    r_tt = reg.lookup("lhc-top:ttbar", sqrt_s=13.6)
+                    assert r_tt.pb == 923.6
+                reg.mount(packs[idx])
+                for _ in range(15):
+                    r_own = reg.lookup(f"mt-pack-{idx}:sig", sqrt_s=13.6)
+                    assert abs(r_own.pb - float(idx + 1) * 10.0) < 1e-12
+                    _ = len(reg)
+                    _ = reg.packs()
+            except BaseException as exc:  # noqa: BLE001
+                with errors_lock:
+                    errors.append(exc)
+
+        threads = [
+            threading.Thread(target=worker, args=(idx,)) for idx in range(n_threads)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(errors, [], f"concurrent PackRegistry errors: {errors!r}")
+        for idx in range(n_threads):
+            r = reg.lookup(f"mt-pack-{idx}:sig", sqrt_s=13.6)
+            self.assertAlmostEqual(r.pb, float(idx + 1) * 10.0, places=12)
+
+    def test_cli_b2_offline_and_m2_reskim_exit_code_2(self) -> None:
+        custom_pack = hx.Pack.from_toml_str(CUSTOM_EXACT_PACK_TOML)
+        manifest_custom = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Sig"
+process = "custom-exact:sig"
+generator = { xsec_pb = 12.5, source = "genxsec", matching = "none" }
+"""
+        cat_custom, _ = hx.lock(manifest_custom, packs=[custom_pack])
+        cat1, _ = hx.lock(MANIFEST_V1)
+        cat3, _ = hx.lock(MANIFEST_V3_RESKIM)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            l_custom = root / "custom.lock.json"
+            p_custom = root / "custom.toml"
+            l1 = root / "v1.lock.json"
+            l3 = root / "v3.lock.json"
+            l_custom.write_text(cat_custom.to_canonical_json(), encoding="utf-8")
+            p_custom.write_text(CUSTOM_EXACT_PACK_TOML, encoding="utf-8")
+            l1.write_text(cat1.to_canonical_json(), encoding="utf-8")
+            l3.write_text(cat3.to_canonical_json(), encoding="utf-8")
+
+            # B2: explain & table fail without --pack or --offline, succeed with either.
+            r_exp_fail = self._run_cli("explain", str(l_custom), "Sig")
+            self.assertEqual(r_exp_fail.returncode, 1)
+            self.assertIn("--offline", r_exp_fail.stderr)
+
+            r_exp_off = self._run_cli("explain", str(l_custom), "Sig", "--offline")
+            self.assertEqual(r_exp_off.returncode, 0, r_exp_off.stderr)
+
+            r_tbl_fail = self._run_cli("table", str(l_custom), "--format", "markdown")
+            self.assertEqual(r_tbl_fail.returncode, 1)
+            self.assertIn("--offline", r_tbl_fail.stderr)
+
+            r_tbl_off = self._run_cli(
+                "table", str(l_custom), "--format", "markdown", "--offline"
+            )
+            self.assertEqual(r_tbl_off.returncode, 0, r_tbl_off.stderr)
+
+            r_tbl_pack = self._run_cli(
+                "table",
+                str(l_custom),
+                "--format",
+                "markdown",
+                "--pack",
+                str(p_custom),
+            )
+            self.assertEqual(r_tbl_pack.returncode, 0, r_tbl_pack.stderr)
+
+            # M2: reweight exits 2 on must_reskim for text/json unless --report-only.
+            r_rw_blocked = self._run_cli("reweight", str(l1), str(l3))
+            self.assertEqual(r_rw_blocked.returncode, 2)
+            self.assertIn("MUST RESKIM", r_rw_blocked.stdout)
+            self.assertIn("--report-only", r_rw_blocked.stderr)
+
+            r_rw_report = self._run_cli("reweight", str(l1), str(l3), "--report-only")
+            self.assertEqual(r_rw_report.returncode, 0, r_rw_report.stderr)
+            self.assertIn("MUST RESKIM", r_rw_report.stdout)
 
 
 if __name__ == "__main__":

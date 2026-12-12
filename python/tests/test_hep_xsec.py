@@ -892,18 +892,29 @@ generator = { xsec_pb = 0.11, source = "genxsec", matching = "none" }
         exact_pb = cat["TTto2L2Nu_22EE"].pb
         assert exact_pb is not None
         drifted_pb = exact_pb * (1.0 + 5e-4)
-        audit_payload = json.loads(
+        with self.assertRaises(hx.TableAuditError) as audit_exc:
             hx.check_table(
                 f"name,xsec_pb\nTTto2L2Nu_22EE,{drifted_pb}\n",
                 against=cat,
                 as_json=True,
             )
-        )
+        audit_payload = json.loads(audit_exc.exception.report)
         self.assertAlmostEqual(audit_payload["rel_tol"], 1e-4, places=15)
         tt_row = next(
             r for r in audit_payload["rows"] if r["name"] == "TTto2L2Nu_22EE"
         )
         self.assertEqual(tt_row["status"], "drift")
+
+        # Opting out via raise_on_failure=False returns the exact same report string directly.
+        audit_optout = json.loads(
+            hx.check_table(
+                f"name,xsec_pb\nTTto2L2Nu_22EE,{drifted_pb}\n",
+                against=cat,
+                as_json=True,
+                raise_on_failure=False,
+            )
+        )
+        self.assertEqual(audit_optout, audit_payload)
 
     def test_get_type_hints_python39_compatible_for_all_public_functions(self) -> None:
         public_funcs = [
@@ -1199,12 +1210,24 @@ class TestCliModule(unittest.TestCase):
                 "QCDB_HT-2000to9999,0.8673\n"
                 "ZeroSample,0.0\n"
             )
-            chk = json.loads(hx.check_table(bad_table, as_json=True))
+            with self.assertRaises(hx.TableAuditError) as chk_exc:
+                hx.check_table(bad_table, as_json=True)
+            chk = json.loads(chk_exc.exception.report)
             codes = {f["code"] for f in chk["findings"]}
             self.assertIn("XS001", codes)
             self.assertIn("XS013", codes)
+            self.assertEqual(
+                json.loads(
+                    hx.check_table(bad_table, as_json=True, raise_on_failure=False)
+                ),
+                chk,
+            )
 
-            audit_table = f"name,xsec_pb\nTTto2L2Nu_22EE,{cat_a['TTto2L2Nu_22EE'].pb}\n"
+            audit_table = (
+                "name,xsec_pb\n"
+                f"TTto2L2Nu_22EE,{cat_a['TTto2L2Nu_22EE'].pb}\n"
+                f"TTtoLNu2Q_22EE,{cat_a['TTtoLNu2Q_22EE'].pb}\n"
+            )
             aud = json.loads(hx.check_table(audit_table, against=cat_a, as_json=True))
             self.assertEqual(aud["lock_sha256"], cat_a.lock_sha256)
 
@@ -1638,14 +1661,17 @@ class TestV02ExceptionsPicklingHashingStubsAndSums(unittest.TestCase):
             hx.InvalidLockError,
             hx.InvalidLedgerError,
             hx.LedgerLockMismatchError,
+            hx.InvalidReweightPlanError,
             hx.ReweightBlockedError,
             hx.ExportError,
             hx.LintDeniedError,
+            hx.TableAuditError,
         ):
             self.assertTrue(issubclass(exc_cls, hx.XsecError), exc_cls.__name__)
             self.assertTrue(issubclass(exc_cls, ValueError), exc_cls.__name__)
 
         self.assertTrue(issubclass(hx.LedgerLockMismatchError, hx.InvalidLedgerError))
+        self.assertTrue(issubclass(hx.XsecLintWarning, UserWarning))
 
         # Verify actual Rust errors raise the exact specific subclasses.
         with self.assertRaises(hx.UnknownProcessError) as ctx_proc:
