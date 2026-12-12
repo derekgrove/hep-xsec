@@ -150,6 +150,11 @@ impl RectilinearGrid {
         self.cells.iter().all(Option::is_some)
     }
 
+    /// Sorted tabulated node coordinates along each grid axis.
+    pub fn axis_nodes(&self) -> &[Vec<f64>] {
+        &self.axis_nodes
+    }
+
     pub fn eval(&self, process_name: &str, params: &BTreeMap<String, f64>) -> Result<EvalResult> {
         let ctx = GridEvalContext::standalone(process_name);
         self.eval_with_context(&ctx, params)
@@ -417,6 +422,46 @@ impl DiscreteGrid {
     pub fn eval(&self, process_name: &str, params: &BTreeMap<String, f64>) -> Result<EvalResult> {
         let ctx = GridEvalContext::standalone(process_name);
         self.eval_with_context(&ctx, params)
+    }
+
+    /// Return the sorted tabulated node coordinates along `axis_idx` for all discrete entries
+    /// matching `fixed_params` on every other axis.
+    pub fn slice_nodes_for_axis(
+        &self,
+        process_name: &str,
+        axis_idx: usize,
+        fixed_params: &BTreeMap<String, f64>,
+    ) -> Result<Vec<f64>> {
+        if axis_idx >= self.axes.len() {
+            return Err(XsecError::ExportError(format!(
+                "axis index {axis_idx} out of range for discrete grid '{process_name}'"
+            )));
+        }
+        let mut expected_fixed: Vec<(usize, AxisKey)> = Vec::with_capacity(self.axes.len() - 1);
+        for (d, ax) in self.axes.iter().enumerate() {
+            if d == axis_idx {
+                continue;
+            }
+            let Some(&v) = fixed_params.get(&ax.name) else {
+                return Err(XsecError::MissingParameter {
+                    process: process_name.to_string(),
+                    param: ax.name.clone(),
+                });
+            };
+            expected_fixed.push((d, AxisKey::try_from_f64(v)?));
+        }
+        let mut xs = Vec::new();
+        for key in self.entries.keys() {
+            if expected_fixed.iter().all(|&(d, ak)| key[d] == ak) {
+                let x = key[axis_idx].value();
+                if xs.last().is_none_or(|&prev| prev != x) {
+                    xs.push(x);
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        xs.dedup();
+        Ok(xs)
     }
 
     pub(crate) fn eval_with_context(

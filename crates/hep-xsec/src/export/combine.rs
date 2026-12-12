@@ -1,13 +1,20 @@
 //! Adapter emitting asymmetric `lnN` nuisances, rate tables, `pyhf` `normsys` payloads,
 //! and correlated systematic groups for `hep-combine`, CMS Combine, and `pyhf`.
+//!
+//! Asymmetric uncertainties are never symmetrized: every effect uses exact `(1 - down, 1 + up)`
+//! kappas via [`crate::unc::AsymRel::to_combine_lnn`] and [`crate::unc::AsymRel::to_pyhf_normsys`],
+//! and datacards always write explicit `kappa_down/kappa_up` whenever `(1 / kappa_up - kappa_down).abs() > 1e-9`
+//! to prevent Combine's reciprocal single-number convention from distorting symmetric percentage errors.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
+use crate::export::json::resolve_off_node_sample;
 use crate::ledger::NormLedger;
 use crate::lock::{LockFile, PackRegistry};
-use crate::unc::PyhfNormSys;
+use crate::unc::{AsymRel, PyhfNormSys, TheoryUnc, TotalRule};
 
 /// Configuration for [`build_combine_from_lock`], [`build_combine_from_ledger`], and
 /// [`export_combine_datacard`].
@@ -83,33 +90,809 @@ pub struct CombineExport {
     pub refs: Vec<String>,
 }
 
-pub fn build_combine_from_lock(
-    _lock: &LockFile,
-    _registry: Option<&PackRegistry>,
-    _opts: &CombineOptions,
+/// Sanitize a string into a valid Combine identifier matching `[A-Za-z0-9_]+`.
+fn sanitize_combine_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "xsec".to_string()
+    } else {
+        out
+    }
+}
+
+fn correlated_nuisance_name(tag: &str) -> String {
+    let clean = sanitize_combine_ident(tag);
+    if clean.starts_with("xsec_") {
+        clean
+    } else {
+        format!("xsec_{clean}")
+    }
+}
+
+fn sample_nuisance_name(sample: &str, comp: &str) -> String {
+    format!(
+        "xsec_{}_{}",
+        sanitize_combine_ident(sample),
+        sanitize_combine_ident(comp)
+    )
+}
+
+fn group_name_for_component(component_kind: &str) -> String {
+    match component_kind {
+        "scale" => "theory_scale".to_string(),
+        "pdf" => "theory_pdf".to_string(),
+        "alphas" => "theory_alphas".to_string(),
+        "pdf_alphas" => "theory_pdf_alphas".to_string(),
+        "m_top" | "mtop" => "theory_mtop".to_string(),
+        other => format!("theory_{}", sanitize_combine_ident(other)),
+    }
+}
+
+struct NuisanceAccum {
+    correlation_tag: Option<String>,
+    component_kinds: BTreeSet<String>,
+    /// Accumulated `(down, up)` relative magnitudes per sample (linearly combined if the same
+    /// correlation tag appears on two components within the same sample).
+    rel_effects: BTreeMap<String, (f64, f64)>,
+}
+
+struct SampleCombineInput<'a> {
+    name: &'a str,
+    rate: f64,
+    unc: Option<&'a TheoryUnc>,
+    refs: &'a [String],
+}
+
+fn build_combine_core(
+    lock_sha256: String,
+    ledger_sha256: Option<String>,
+    rates_kind: &str,
+    samples: &[SampleCombineInput<'_>],
+    opts: &CombineOptions,
 ) -> Result<CombineExport> {
-    Err(XsecError::ExportError(
-        "build_combine_from_lock not yet implemented".to_string(),
-    ))
+    if samples.is_empty() {
+        return Err(XsecError::ExportError(
+            "cannot build Combine export with zero samples".to_string(),
+        ));
+    }
+
+    let mut rates = BTreeMap::new();
+    let mut ref_set = BTreeSet::new();
+    let mut accums: BTreeMap<String, NuisanceAccum> = BTreeMap::new();
+
+    for s in samples {
+        if !s.rate.is_finite() || s.rate <= 0.0 {
+            return Err(XsecError::ExportError(format!(
+                "sample '{}' has non-positive or non-finite rate {} ({rates_kind}); Combine lnN requires strictly positive rates",
+                s.name, s.rate
+            )));
+        }
+        rates.insert(s.name.to_string(), s.rate);
+        for r in s.refs {
+            let trimmed = r.trim();
+            if !trimmed.is_empty() {
+                ref_set.insert(trimmed.to_string());
+            }
+        }
+
+        let Some(unc) = s.unc else {
+            continue;
+        };
+        unc.validate()?;
+
+        if !unc.components.is_empty() {
+            for (comp_name, comp) in &unc.components {
+                if comp.down == 0.0 && comp.up == 0.0 {
+                    continue;
+                }
+                // Validate individually first so down >= 1.0 immediately reports a crisp error.
+                let _ = comp.asym_rel().to_combine_lnn()?;
+
+                let (mut nuis_name, corr_tag) = if opts.use_correlation_tags {
+                    if let Some(tag) = &comp.correlation {
+                        (correlated_nuisance_name(tag), Some(tag.clone()))
+                    } else {
+                        (sample_nuisance_name(s.name, comp_name), None)
+                    }
+                } else {
+                    (sample_nuisance_name(s.name, comp_name), None)
+                };
+
+                // Avoid accidental name clash between an untagged per-sample nuisance and a
+                // correlated nuisance (or vice versa).
+                if let Some(existing) = accums.get(&nuis_name) {
+                    if existing.correlation_tag != corr_tag {
+                        let base = nuis_name.clone();
+                        let mut suffix = 2usize;
+                        loop {
+                            let cand = format!("{base}_{suffix}");
+                            if !accums.contains_key(&cand) {
+                                nuis_name = cand;
+                                break;
+                            }
+                            suffix += 1;
+                        }
+                    }
+                }
+
+                let entry = accums.entry(nuis_name).or_insert_with(|| NuisanceAccum {
+                    correlation_tag: corr_tag,
+                    component_kinds: BTreeSet::new(),
+                    rel_effects: BTreeMap::new(),
+                });
+                entry.component_kinds.insert(comp_name.clone());
+                entry
+                    .rel_effects
+                    .entry(s.name.to_string())
+                    .and_modify(|(d, u)| {
+                        // Two components sharing the exact same correlation tag on the same
+                        // sample are 100% correlated and add linearly.
+                        *d += comp.down;
+                        *u += comp.up;
+                    })
+                    .or_insert((comp.down, comp.up));
+            }
+        } else if unc.total_rule == TotalRule::Given && opts.include_total_fallback {
+            let tot = unc.total()?;
+            if tot.down > 0.0 || tot.up > 0.0 {
+                let _ = tot.to_combine_lnn()?;
+                let mut nuis_name = sample_nuisance_name(s.name, "total");
+                if accums.contains_key(&nuis_name) {
+                    let base = nuis_name.clone();
+                    let mut suffix = 2usize;
+                    while accums.contains_key(&nuis_name) {
+                        nuis_name = format!("{base}_{suffix}");
+                        suffix += 1;
+                    }
+                }
+                let mut kinds = BTreeSet::new();
+                kinds.insert("total".to_string());
+                let mut rels = BTreeMap::new();
+                rels.insert(s.name.to_string(), (tot.down, tot.up));
+                accums.insert(
+                    nuis_name,
+                    NuisanceAccum {
+                        correlation_tag: None,
+                        component_kinds: kinds,
+                        rel_effects: rels,
+                    },
+                );
+            }
+        }
+    }
+
+    let mut nuisances = Vec::with_capacity(accums.len());
+    let mut group_sets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for (name, acc) in accums {
+        let component_kind = if acc.component_kinds.len() == 1 {
+            acc.component_kinds.into_iter().next().unwrap()
+        } else if acc.component_kinds.contains("pdf_alphas")
+            && acc
+                .component_kinds
+                .iter()
+                .all(|k| matches!(k.as_str(), "pdf" | "alphas" | "pdf_alphas"))
+        {
+            "pdf_alphas".to_string()
+        } else {
+            acc.component_kinds
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "other".to_string())
+        };
+
+        let mut effects = BTreeMap::new();
+        let mut pyhf_normsys = BTreeMap::new();
+        for (sample_name, (dn, up)) in acc.rel_effects {
+            let rel = AsymRel::new(dn, up)?;
+            let lnn = rel.to_combine_lnn()?;
+            let normsys = rel.to_pyhf_normsys()?;
+            effects.insert(sample_name.clone(), lnn);
+            pyhf_normsys.insert(sample_name, normsys);
+        }
+
+        let kind_group = group_name_for_component(&component_kind);
+        group_sets
+            .entry(kind_group)
+            .or_default()
+            .insert(name.clone());
+        group_sets
+            .entry("theory_xsec".to_string())
+            .or_default()
+            .insert(name.clone());
+
+        nuisances.push(CombineNuisance {
+            name,
+            distribution: "lnN".to_string(),
+            correlation_tag: acc.correlation_tag,
+            component_kind,
+            effects,
+            pyhf_normsys,
+        });
+    }
+
+    let groups: BTreeMap<String, Vec<String>> = group_sets
+        .into_iter()
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(k, members)| (k, members.into_iter().collect()))
+        .collect();
+
+    Ok(CombineExport {
+        schema: "xsec-combine/0".to_string(),
+        lock_sha256,
+        ledger_sha256,
+        rates_kind: rates_kind.to_string(),
+        rates,
+        nuisances,
+        groups,
+        refs: ref_set.into_iter().collect(),
+    })
+}
+
+pub fn build_combine_from_lock(
+    lock: &LockFile,
+    registry: Option<&PackRegistry>,
+    opts: &CombineOptions,
+) -> Result<CombineExport> {
+    if let Some(reg) = registry {
+        lock.verify_lock_packs(reg)?;
+    }
+
+    let mut owned: Vec<(String, f64, Option<TheoryUnc>, Vec<String>)> =
+        Vec::with_capacity(lock.payload.samples.len());
+
+    for (name, sample) in &lock.payload.samples {
+        let (xsec_pb, unc) = if let Some(xs) = sample.xsec_pb {
+            (xs, sample.unc.clone())
+        } else if !sample.overridden {
+            let Some(reg) = registry else {
+                return Err(XsecError::ExportError(format!(
+                    "sample '{name}' is deferred off-node; a PackRegistry is required to evaluate deferred off-node samples for Combine export"
+                )));
+            };
+            let Some(resolved) = resolve_off_node_sample(sample, reg)? else {
+                return Err(XsecError::ExportError(format!(
+                    "deferred sample '{name}' could not be resolved against the provided PackRegistry"
+                )));
+            };
+            (resolved.xsec_pb, sample.unc.clone().or(resolved.unc))
+        } else {
+            return Err(XsecError::ExportError(format!(
+                "overridden sample '{name}' is missing xsec_pb"
+            )));
+        };
+        owned.push((name.clone(), xsec_pb, unc, sample.refs.clone()));
+    }
+
+    let inputs: Vec<SampleCombineInput<'_>> = owned
+        .iter()
+        .map(|(name, rate, unc, refs)| SampleCombineInput {
+            name: name.as_str(),
+            rate: *rate,
+            unc: unc.as_ref(),
+            refs: refs.as_slice(),
+        })
+        .collect();
+
+    build_combine_core(lock.lock_sha256.clone(), None, "xsec_pb", &inputs, opts)
 }
 
 pub fn build_combine_from_ledger(
-    _ledger: &NormLedger,
-    _opts: &CombineOptions,
+    ledger: &NormLedger,
+    opts: &CombineOptions,
 ) -> Result<CombineExport> {
-    Err(XsecError::ExportError(
-        "build_combine_from_ledger not yet implemented".to_string(),
-    ))
+    let inputs: Vec<SampleCombineInput<'_>> = ledger
+        .payload
+        .samples
+        .iter()
+        .map(|(name, sample)| SampleCombineInput {
+            name: name.as_str(),
+            rate: sample.expected_yield,
+            unc: sample.unc.as_ref(),
+            refs: sample.refs.as_slice(),
+        })
+        .collect();
+
+    build_combine_core(
+        ledger.payload.lock_sha256.clone(),
+        Some(ledger.ledger_sha256.clone()),
+        "expected_yield",
+        &inputs,
+        opts,
+    )
 }
 
 pub fn export_combine_json(export: &CombineExport) -> Result<String> {
     Ok(serde_json::to_string_pretty(export)?)
 }
 
+fn validate_combine_token(field: &str, token: &str) -> Result<()> {
+    let trimmed = token.trim();
+    if trimmed.is_empty()
+        || trimmed != token
+        || token.chars().any(char::is_whitespace)
+        || token.contains('#')
+        || token.starts_with("--")
+    {
+        return Err(XsecError::ExportError(format!(
+            "invalid Combine {field} token '{token}': must be non-empty, whitespace-free, without '#' or leading '--'"
+        )));
+    }
+    Ok(())
+}
+
+fn format_datacard_rate(rate: f64) -> String {
+    if (1.0e-2..1.0e8).contains(&rate) {
+        format!("{rate:.6}")
+    } else {
+        format!("{rate:.6e}")
+    }
+}
+
+fn format_datacard_lnn(kappa_down: f64, kappa_up: f64) -> Result<String> {
+    if !kappa_down.is_finite() || kappa_down <= 0.0 || !kappa_up.is_finite() || kappa_up <= 0.0 {
+        return Err(XsecError::InvalidUncertainty(format!(
+            "Combine lnN kappas must be finite and > 0 (got {kappa_down}/{kappa_up})"
+        )));
+    }
+    // In Combine, a single number `k` means `(1/k, k)`, NOT `(1-d, 1+d)`.
+    // Emit explicit asymmetric `kappa_down/kappa_up` whenever `(1/kappa_up - kappa_down).abs() > 1e-9`
+    // so zero silent symmetrization or reciprocal distortion ever occurs.
+    if (1.0 / kappa_up - kappa_down).abs() <= 1e-9 {
+        Ok(format!("{kappa_up:.6}"))
+    } else {
+        Ok(format!("{kappa_down:.6}/{kappa_up:.6}"))
+    }
+}
+
 /// Render a CMS Combine / `hep-combine` text datacard with exact asymmetric `k_down/k_up` `lnN`
 /// lines and `group = ...` declarations.
-pub fn export_combine_datacard(_export: &CombineExport, _opts: &CombineOptions) -> Result<String> {
-    Err(XsecError::ExportError(
-        "export_combine_datacard not yet implemented".to_string(),
-    ))
+pub fn export_combine_datacard(export: &CombineExport, opts: &CombineOptions) -> Result<String> {
+    if export.rates.is_empty() {
+        return Err(XsecError::ExportError(
+            "cannot emit Combine datacard with zero processes".to_string(),
+        ));
+    }
+    validate_combine_token("bin_name", &opts.bin_name)?;
+
+    // Build ordered process list, sanitizing only if a sample name would violate Combine syntax.
+    let mut proc_keys: Vec<String> = Vec::with_capacity(export.rates.len());
+    let mut proc_labels: Vec<String> = Vec::with_capacity(export.rates.len());
+    let mut proc_rates: Vec<String> = Vec::with_capacity(export.rates.len());
+    let mut used_labels: BTreeSet<String> = BTreeSet::new();
+
+    for (raw_name, &rate) in &export.rates {
+        if !rate.is_finite() || rate <= 0.0 {
+            return Err(XsecError::ExportError(format!(
+                "process '{raw_name}' has non-positive or non-finite rate {rate}; Combine datacard requires strictly positive rates"
+            )));
+        }
+        let mut label = if raw_name.chars().any(char::is_whitespace)
+            || raw_name.contains('#')
+            || raw_name.starts_with("--")
+            || raw_name.parse::<i64>().is_ok()
+        {
+            let clean = sanitize_combine_ident(raw_name);
+            if clean.parse::<i64>().is_ok() {
+                format!("proc_{clean}")
+            } else {
+                clean
+            }
+        } else {
+            raw_name.clone()
+        };
+        if !used_labels.insert(label.clone()) {
+            let base = label.clone();
+            let mut idx = 2usize;
+            loop {
+                let cand = format!("{base}_{idx}");
+                if used_labels.insert(cand.clone()) {
+                    label = cand;
+                    break;
+                }
+                idx += 1;
+            }
+        }
+        proc_keys.push(raw_name.clone());
+        proc_labels.push(label);
+        proc_rates.push(format_datacard_rate(rate));
+    }
+
+    // Assign process IDs (`<= 0` for signal, `>= 1` for background).
+    let sig_set: BTreeSet<&str> = opts.signal_processes.iter().map(String::as_str).collect();
+    let mut proc_ids: Vec<i64> = Vec::with_capacity(proc_keys.len());
+    if sig_set.is_empty() {
+        for idx in 0..proc_keys.len() {
+            proc_ids.push(idx as i64);
+        }
+    } else {
+        let mut next_sig = 0i64;
+        let mut next_bkg = 1i64;
+        let mut matched_signals = 0usize;
+        for (raw, label) in proc_keys.iter().zip(proc_labels.iter()) {
+            if sig_set.contains(raw.as_str()) || sig_set.contains(label.as_str()) {
+                proc_ids.push(next_sig);
+                next_sig -= 1;
+                matched_signals += 1;
+            } else {
+                proc_ids.push(next_bkg);
+                next_bkg += 1;
+            }
+        }
+        if matched_signals == 0 {
+            return Err(XsecError::ExportError(format!(
+                "none of the configured signal_processes ({:?}) matched any process in the Combine export",
+                opts.signal_processes
+            )));
+        }
+    }
+
+    let proc_id_strs: Vec<String> = proc_ids.iter().map(ToString::to_string).collect();
+
+    // Prepare nuisance rows and compute column widths for clean aligned output.
+    let mut nuis_rows: Vec<(String, String, Vec<String>)> =
+        Vec::with_capacity(export.nuisances.len());
+    for nuis in &export.nuisances {
+        validate_combine_token("nuisance name", &nuis.name)?;
+        validate_combine_token("nuisance distribution", &nuis.distribution)?;
+        let mut cells = Vec::with_capacity(proc_keys.len());
+        for key in &proc_keys {
+            if let Some(&(kd, ku)) = nuis.effects.get(key) {
+                cells.push(format_datacard_lnn(kd, ku)?);
+            } else {
+                cells.push("-".to_string());
+            }
+        }
+        nuis_rows.push((nuis.name.clone(), nuis.distribution.clone(), cells));
+    }
+
+    let name_width = nuis_rows
+        .iter()
+        .map(|(n, _, _)| n.len())
+        .max()
+        .unwrap_or(0)
+        .max("observation".len());
+    let dist_width = nuis_rows
+        .iter()
+        .map(|(_, d, _)| d.len())
+        .max()
+        .unwrap_or(3)
+        .max(3);
+
+    let mut col_widths: Vec<usize> = vec![opts.bin_name.len(); proc_keys.len()];
+    for (i, label) in proc_labels.iter().enumerate() {
+        col_widths[i] = col_widths[i]
+            .max(label.len())
+            .max(proc_id_strs[i].len())
+            .max(proc_rates[i].len());
+    }
+    for (_, _, cells) in &nuis_rows {
+        for (i, cell) in cells.iter().enumerate() {
+            col_widths[i] = col_widths[i].max(cell.len());
+        }
+    }
+
+    let prefix_width = name_width + 2 + dist_width;
+    let total_width = prefix_width + col_widths.iter().map(|w| w + 2).sum::<usize>();
+    let sep = "-".repeat(total_width.max(40));
+
+    let mut out = String::new();
+    let _ = writeln!(
+        &mut out,
+        "# Generated by hep-xsec (schema: {})",
+        export.schema
+    );
+    let _ = writeln!(&mut out, "# lock_sha256: {}", export.lock_sha256);
+    if let Some(lsha) = &export.ledger_sha256 {
+        let _ = writeln!(&mut out, "# ledger_sha256: {lsha}");
+    }
+    let _ = writeln!(&mut out, "# rates_kind: {}", export.rates_kind);
+    if !export.refs.is_empty() {
+        let _ = writeln!(&mut out, "# refs: {}", export.refs.join(", "));
+    }
+    let _ = writeln!(&mut out, "imax 1 number of channels");
+    let _ = writeln!(
+        &mut out,
+        "jmax {} number of backgrounds",
+        proc_keys.len() - 1
+    );
+    let _ = writeln!(&mut out, "kmax * number of nuisance parameters");
+    let _ = writeln!(&mut out, "{sep}");
+    let _ = writeln!(&mut out, "bin          {}", opts.bin_name);
+    let _ = writeln!(&mut out, "observation  0");
+    let _ = writeln!(&mut out, "{sep}");
+
+    let write_rate_row = |buf: &mut String, key: &str, vals: &[&str]| {
+        let _ = write!(buf, "{key:<prefix_width$}");
+        for (val, &w) in vals.iter().zip(col_widths.iter()) {
+            let _ = write!(buf, "  {val:>w$}");
+        }
+        buf.push('\n');
+    };
+
+    let bin_cols: Vec<&str> = vec![opts.bin_name.as_str(); proc_keys.len()];
+    let label_refs: Vec<&str> = proc_labels.iter().map(String::as_str).collect();
+    let id_refs: Vec<&str> = proc_id_strs.iter().map(String::as_str).collect();
+    let rate_refs: Vec<&str> = proc_rates.iter().map(String::as_str).collect();
+
+    write_rate_row(&mut out, "bin", &bin_cols);
+    write_rate_row(&mut out, "process", &label_refs);
+    write_rate_row(&mut out, "process", &id_refs);
+    write_rate_row(&mut out, "rate", &rate_refs);
+    let _ = writeln!(&mut out, "{sep}");
+
+    for (name, dist, cells) in &nuis_rows {
+        let _ = write!(&mut out, "{name:<name_width$}  {dist:<dist_width$}");
+        for (cell, &w) in cells.iter().zip(col_widths.iter()) {
+            let _ = write!(&mut out, "  {cell:>w$}");
+        }
+        out.push('\n');
+    }
+
+    let mut wrote_group = false;
+    for (group_name, members) in &export.groups {
+        if members.is_empty() {
+            continue;
+        }
+        validate_combine_token("group name", group_name)?;
+        for m in members {
+            validate_combine_token("group member", m)?;
+        }
+        if !wrote_group {
+            let _ = writeln!(&mut out, "{sep}");
+            wrote_group = true;
+        }
+        let _ = writeln!(&mut out, "{group_name} group = {}", members.join(" "));
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::{LedgerSample, LumiWeight, NormLedgerPayload};
+    use crate::lock::{LockPayload, LockedSample};
+    use crate::unc::UncComponent;
+
+    fn make_hh_and_tt_lock() -> LockFile {
+        let mut samples = BTreeMap::new();
+
+        // HH with strongly asymmetric +7.3% / -21.0% scale+mtop + correlated pdf_alphas!
+        let mut hh_comps = BTreeMap::new();
+        hh_comps.insert(
+            "scale".to_string(),
+            UncComponent::new(0.210, 0.073, Some("hh_scale_mtop".into())).unwrap(),
+        );
+        hh_comps.insert(
+            "pdf_alphas".to_string(),
+            UncComponent::new(0.030, 0.030, Some("pdf4lhc21".into())).unwrap(),
+        );
+        samples.insert(
+            "ggHH_SM".to_string(),
+            LockedSample {
+                name: "ggHH_SM".into(),
+                dataset: None,
+                campaign: Some("Summer22EE".into()),
+                sqrt_s_gev: 13600,
+                process: Some("lhc-higgs-wg:gghh@interim-2024".into()),
+                order: None,
+                exact_node: true,
+                signed: false,
+                params: BTreeMap::new(),
+                xsec_pb: Some(0.03413),
+                generator_xsec_pb: None,
+                factors: None,
+                deferred_recipe: None,
+                deferred_brackets: None,
+                terms: Vec::new(),
+                implied_k: None,
+                unc: Some(TheoryUnc::new(TotalRule::Quadrature, None, hh_comps).unwrap()),
+                overridden: false,
+                override_reason: None,
+                refs: vec!["LHCHWG:HH".into()],
+            },
+        );
+
+        let mut tt_comps = BTreeMap::new();
+        tt_comps.insert(
+            "scale".to_string(),
+            UncComponent::new(0.035, 0.024, Some("top_ttbar_scale".into())).unwrap(),
+        );
+        tt_comps.insert(
+            "pdf_alphas".to_string(),
+            UncComponent::new(0.023, 0.023, Some("pdf4lhc21".into())).unwrap(),
+        );
+        tt_comps.insert(
+            "m_top".to_string(),
+            UncComponent::new(0.024, 0.025, Some("m_top".into())).unwrap(),
+        );
+        samples.insert(
+            "TT_2L2Nu".to_string(),
+            LockedSample {
+                name: "TT_2L2Nu".into(),
+                dataset: None,
+                campaign: Some("Summer22EE".into()),
+                sqrt_s_gev: 13600,
+                process: Some("lhc-top:ttbar@2026.12".into()),
+                order: None,
+                exact_node: true,
+                signed: false,
+                params: BTreeMap::new(),
+                xsec_pb: Some(923.6),
+                generator_xsec_pb: None,
+                factors: None,
+                deferred_recipe: None,
+                deferred_brackets: None,
+                terms: Vec::new(),
+                implied_k: None,
+                unc: Some(TheoryUnc::new(TotalRule::Quadrature, None, tt_comps).unwrap()),
+                overridden: false,
+                override_reason: None,
+                refs: vec!["Czakon:2013goa".into()],
+            },
+        );
+
+        LockFile::from_payload(LockPayload {
+            schema: "xsec-lock/0".into(),
+            packs: BTreeMap::new(),
+            samples,
+            sources: BTreeMap::new(),
+            suppressed_lints: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn combine_from_lock_preserves_asymmetry_correlates_tags_and_builds_groups() {
+        let lock = make_hh_and_tt_lock();
+        let opts = CombineOptions::new()
+            .with_bin_name("sr_hh")
+            .with_signal_processes(vec!["ggHH_SM".into()]);
+        let exp = build_combine_from_lock(&lock, None, &opts).unwrap();
+
+        assert_eq!(exp.schema, "xsec-combine/0");
+        assert_eq!(exp.rates_kind, "xsec_pb");
+        assert!(exp.ledger_sha256.is_none());
+        assert!((exp.rates["ggHH_SM"] - 0.03413).abs() < 1e-12);
+        assert!((exp.rates["TT_2L2Nu"] - 923.6).abs() < 1e-12);
+
+        // Correlated PDF+alphas merges BOTH samples into ONE nuisance!
+        let pdf = exp
+            .nuisances
+            .iter()
+            .find(|n| n.name == "xsec_pdf4lhc21")
+            .expect("correlated pdf4lhc21 nuisance");
+        assert_eq!(pdf.effects.len(), 2);
+        assert!((pdf.effects["ggHH_SM"].0 - 0.97).abs() < 1e-12);
+        assert!((pdf.effects["ggHH_SM"].1 - 1.03).abs() < 1e-12);
+        assert!((pdf.pyhf_normsys["TT_2L2Nu"].lo - 0.977).abs() < 1e-12);
+        assert!((pdf.pyhf_normsys["TT_2L2Nu"].hi - 1.023).abs() < 1e-12);
+
+        // Strongly asymmetric HH scale+mtop stays exact (0.790, 1.073), never symmetrized!
+        let hh_scale = exp
+            .nuisances
+            .iter()
+            .find(|n| n.name == "xsec_hh_scale_mtop")
+            .expect("hh scale nuisance");
+        assert!((hh_scale.effects["ggHH_SM"].0 - 0.790).abs() < 1e-12);
+        assert!((hh_scale.effects["ggHH_SM"].1 - 1.073).abs() < 1e-12);
+
+        // Groups include per-kind and overall theory_xsec.
+        assert!(exp.groups["theory_scale"].contains(&"xsec_hh_scale_mtop".to_string()));
+        assert!(exp.groups["theory_scale"].contains(&"xsec_top_ttbar_scale".to_string()));
+        assert_eq!(exp.groups["theory_pdf_alphas"], vec!["xsec_pdf4lhc21"]);
+        assert_eq!(exp.groups["theory_mtop"], vec!["xsec_m_top"]);
+        assert_eq!(exp.groups["theory_xsec"].len(), 4);
+
+        // Datacard prints explicit asymmetric k_down/k_up even for symmetric percentage errors!
+        let card = export_combine_datacard(&exp, &opts).unwrap();
+        assert!(card.contains("imax 1"));
+        assert!(card.contains("jmax 1"));
+        assert!(card.contains("kmax *"));
+        assert!(card.contains("0.790000/1.073000"));
+        // 3% symmetric error MUST print 0.970000/1.030000, NOT single 1.030000 (which Combine reads as 1/1.03)!
+        assert!(card.contains("0.970000/1.030000"));
+        assert!(card.contains("theory_xsec group ="));
+        assert!(card.contains(&lock.lock_sha256));
+
+        // JSON round-trip works cleanly.
+        let j = export_combine_json(&exp).unwrap();
+        let parsed: CombineExport = serde_json::from_str(&j).unwrap();
+        assert_eq!(parsed, exp);
+    }
+
+    #[test]
+    fn combine_from_ledger_uses_expected_yield_and_stamps_ledger_sha() {
+        let mut samples = BTreeMap::new();
+        samples.insert(
+            "Sig".to_string(),
+            LedgerSample {
+                name: "Sig".into(),
+                era: Some("2022EE".into()),
+                campaign: None,
+                sqrt_s_gev: 13600,
+                xsec_pb: 1.0,
+                lumi_inv_pb: 1000.0,
+                sum_gen_weights: 10_000.0,
+                n_events_raw: 10_000,
+                f_neg: None,
+                n_eff: None,
+                lumi_weight: LumiWeight::new(0.1).unwrap(),
+                expected_yield: 1000.0,
+                signed: false,
+                signed_norm_policy: None,
+                unc: Some(
+                    TheoryUnc::new(
+                        TotalRule::Given,
+                        Some(AsymRel::new(0.10, 0.08).unwrap()),
+                        BTreeMap::new(),
+                    )
+                    .unwrap(),
+                ),
+                total_yield_shift: None,
+                component_yield_shifts: BTreeMap::new(),
+                refs: vec!["Ref:2026".into()],
+            },
+        );
+        let ledger = NormLedger {
+            schema: "xsec-ledger/0".into(),
+            ledger_sha256: "e".repeat(64),
+            payload: NormLedgerPayload {
+                schema: "xsec-ledger/0".into(),
+                lock_sha256: "f".repeat(64),
+                packs: BTreeMap::new(),
+                eras_inv_pb: BTreeMap::from([("2022EE".into(), 1000.0)]),
+                samples,
+                total_expected_yield: 1000.0,
+                correlated_yield_shifts: BTreeMap::new(),
+                total_correlated_yield_shift: None,
+                suppressed_lints: Vec::new(),
+            },
+            meta: BTreeMap::new(),
+        };
+
+        let opts = CombineOptions::default();
+        let exp = build_combine_from_ledger(&ledger, &opts).unwrap();
+        assert_eq!(exp.rates_kind, "expected_yield");
+        assert_eq!(
+            exp.ledger_sha256.as_deref(),
+            Some("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+        );
+        assert!((exp.rates["Sig"] - 1000.0).abs() < 1e-12);
+        // Empty-component Given total emits total fallback nuisance!
+        assert_eq!(exp.nuisances.len(), 1);
+        assert_eq!(exp.nuisances[0].name, "xsec_Sig_total");
+        assert!((exp.nuisances[0].effects["Sig"].0 - 0.90).abs() < 1e-12);
+        assert!((exp.nuisances[0].effects["Sig"].1 - 1.08).abs() < 1e-12);
+    }
+
+    #[test]
+    fn combine_rejects_non_positive_rates_and_down_ge_1() {
+        let mut lock = make_hh_and_tt_lock();
+        lock.payload.samples.get_mut("ggHH_SM").unwrap().xsec_pb = Some(-0.5);
+        let err = build_combine_from_lock(&lock, None, &CombineOptions::default()).unwrap_err();
+        assert!(matches!(err, XsecError::ExportError(_)));
+
+        let mut lock2 = make_hh_and_tt_lock();
+        let mut bad = BTreeMap::new();
+        bad.insert("scale".into(), UncComponent::new(1.0, 0.2, None).unwrap());
+        lock2.payload.samples.get_mut("ggHH_SM").unwrap().unc =
+            Some(TheoryUnc::new(TotalRule::Quadrature, None, bad).unwrap());
+        let err2 = build_combine_from_lock(&lock2, None, &CombineOptions::default()).unwrap_err();
+        assert!(matches!(err2, XsecError::InvalidUncertainty(_)));
+    }
 }
