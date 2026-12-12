@@ -19,7 +19,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "This document is generated deterministically by `cargo run --offline -p xtask -- verification-report`"
+        "This document is generated deterministically by `cargo run --locked --offline -p xtask -- verification-report`"
     )?;
     writeln!(
         md,
@@ -102,6 +102,10 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
         summary.golden_param_count,
         total_brs,
         summary.golden_br_count
+    )?;
+    writeln!(
+        md,
+        "- **Queued pack roadmap (`lhc-higgs-wg@r5-2026`, scheduled for `v0.3.0`):** LHCHWG Report 5 (`arXiv:2611.26281` / `LHCHWG-2026-005`, `CC-BY-4.0`, official tables at https://gitlab.cern.ch/LHCHIGGSXS/LHCHXSWG1/crosssections) is verified and tracked via `XS017` supersession hints, and is intentionally queued for `v0.3.0` pending edition-resolution policy sign-off. Bundling a second `lhc-higgs-wg` edition at 13.0 and 13.6 TeV in `v0.2.0` would overlap `yr4` and `interim-2024` and break `0.1.0`-compatible unpinned `lookup(\"lhc-higgs-wg:ggf\", 13.6)` calls by raising `AmbiguousMatch`."
     )?;
     writeln!(md)?;
 
@@ -327,13 +331,47 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
 
     // ------------------------------------------------------------------------
-    // 5. Public Verification & Credibility Test Suites
+    // 5. Draft 2020-12 JSON Schemas
     // ------------------------------------------------------------------------
-    writeln!(md, "## 5. Public Verification & Credibility Test Suites")?;
+    writeln!(md, "## 5. Draft 2020-12 JSON Schemas")?;
     writeln!(md)?;
     writeln!(
         md,
-        "In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships five standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:"
+        "`schemas/` ships five canonically sorted Draft 2020-12 JSON Schemas generated and verified by `cargo run --locked --offline -p xtask -- generate-schemas --check`:"
+    )?;
+    writeln!(md)?;
+    writeln!(md, "| Schema File | Format Tag | Scope |")?;
+    writeln!(md, "| :--- | :--- | :--- |")?;
+    writeln!(
+        md,
+        "| `schemas/xsec-pack-0.schema.json` | `xsec-pack/0` | Immutable physics cross-section and branching-ratio pack manifests (strict `deny_unknown_fields` + `x-*` extensions, `[origin]` provenance, per-source licensing). |"
+    )?;
+    writeln!(
+        md,
+        "| `schemas/xsec-analysis-0.schema.json` | `xsec-analysis/0` | Declarative analysis manifests (`xsec.toml`) with lint overrides (`XS001`..`XS021`), routing, families, compare-and-swap overrides, and inline suppressions. |"
+    )?;
+    writeln!(
+        md,
+        "| `schemas/xsec-lock-0.schema.json` | `xsec-lock/0` | Deterministic canonical SHA-256 lockfiles containing pinned pack digests, exact nodes, deferred off-node brackets/recipes, sources, and suppressed lints. |"
+    )?;
+    writeln!(
+        md,
+        "| `schemas/xsec-export-0.schema.json` | `xsec-export/0` | Flat resolved cross-section export tables for downstream analysis frameworks. |"
+    )?;
+    writeln!(
+        md,
+        "| `schemas/xsec-ledger-0.schema.json` | `xsec-ledger/0` | Dual-shape (`oneOf`) schema covering both declarative normalization ledger input manifests (`LedgerManifest`) and compiled SHA-256-pinned normalization ledgers (`NormLedger` with `LumiWeight`, `YieldShift`, `CorrelatedYieldShift`, and `SuppressedLint`). |"
+    )?;
+    writeln!(md)?;
+
+    // ------------------------------------------------------------------------
+    // 6. Public Verification & Credibility Test Suites
+    // ------------------------------------------------------------------------
+    writeln!(md, "## 6. Public Verification & Credibility Test Suites")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships seven standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:"
     )?;
     writeln!(md)?;
     writeln!(md, "| Test Suite | Audit Coverage |")?;
@@ -344,7 +382,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "| `public_explain_provenance.rs` | Provenance and derivation verification: 100% bundled source/locator/printed-digit audit, self-checking `Derivation::recompute_value()` bit-identity across scalar, exact-node, off-node, `BR^2`, override, and generator-anchored samples, standalone lock `explain` without a registry, honest missing-locator reporting (zero fabrication), LaTeX escaping hygiene, and five canonical text snapshots. |"
+        "| `public_explain_provenance.rs` | Provenance and derivation verification (Phases 1 & 2): 100% bundled source/locator/printed-digit audit, self-checking `Derivation::recompute_value()` bit-identity across scalar, exact-node, off-node, `BR^2`, override, generator-anchored, and `Derivation::Sum` (`sum_processes`) samples, explicit PCHIP Fritsch–Carlson cubic Hermite slope/formula rendering, standalone lock `explain` without a registry, honest missing-locator reporting (zero fabrication), `pdflatex`-safe LaTeX & appendix blocks, and canonical text snapshots. |"
     )?;
     writeln!(
         md,
@@ -356,14 +394,22 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "| `public_repo_hygiene.rs` | Full official `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails in public assets, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` core library modules. |"
+        "| `public_ledger_reweight.rs` | Normalization ledger (`xsec-ledger/0`) & safe reweighting (`xsec-reweight/0`) audit: exact yield closure (`sum_s w_lumi * sum_gen_weights == total_expected_yield`), negative-weight trap guards (`XS020` default-deny & `XS021` default-warn), Cauchy–Schwarz `n_eff <= n_events_raw` and `SignedInterference` policy enforcement, cross-sample correlated yield propagation, lock-digest/tamper verification, and lock-to-lock & ledger-to-ledger `reweight` planning with `must_reskim` guards and verified `explain` trees. |"
+    )?;
+    writeln!(
+        md,
+        "| `public_ecosystem_exports.rs` | Ecosystem exporter & LaTeX Phase-2 audit: pure-Rust `correctionlib` schema v2 (`CorrectionSet`) JSON round-trips for locks, ledgers, and reweight plans (rejecting non-positive shifts and blocked `must_reskim` plans), `hep-combine` / CMS Combine / `pyhf` asymmetric `lnN` & datacard export, `hep-fig` `curve1d` theory-band JSON specs, PDG Rule-354 LaTeX rounding + `--provenance-appendix` `\\cite{{...}}` consistency, and off-node `audit` table resolution. |"
+    )?;
+    writeln!(
+        md,
+        "| `public_repo_hygiene.rs` | Full official `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails across public assets and all 5 JSON schemas, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` core library modules (including `ledger`, `reweight`, and v0.2 exporters). |"
     )?;
     writeln!(md)?;
 
     // ------------------------------------------------------------------------
-    // 6. Independent Reproducible Verification Commands
+    // 7. Independent Reproducible Verification Commands
     // ------------------------------------------------------------------------
-    writeln!(md, "## 6. Independent Verification Commands")?;
+    writeln!(md, "## 7. Independent Verification Commands")?;
     writeln!(md)?;
     writeln!(
         md,
@@ -385,7 +431,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 2. Audit the complete mathematical derivation tree of any process, BR, or locked sample:"
+        "# 2. Audit the complete mathematical derivation tree of any process, BR, lockfile, or ledger:"
     )?;
     writeln!(md, "hep-xsec explain lhc-top:ttbar --sqrt-s 13.6")?;
     writeln!(md, "hep-xsec explain pdg-br:w_to_lnu")?;
@@ -393,7 +439,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 3. Run the 5 flagship public verification & credibility suites (~0.1 s):"
+        "# 3. Run all 7 flagship public verification & credibility suites (~0.1 s):"
     )?;
     writeln!(md, "cargo test --locked -p hep-xsec --test 'public_*'")?;
     writeln!(md)?;
@@ -409,7 +455,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 5. Verify Draft 2020-12 JSON Schemas in schemas/ match the codebase:"
+        "# 5. Verify all 5 Draft 2020-12 JSON Schemas in schemas/ match the codebase:"
     )?;
     writeln!(
         md,
@@ -425,14 +471,14 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "#    all 5 public audit suites, xtask checks, and runnable Rust doctests):"
+        "#    all 7 public audit suites, xtask checks, and runnable Rust doctests):"
     )?;
     writeln!(md, "cargo test --locked --workspace --all-targets")?;
     writeln!(md, "cargo test --locked --doc --workspace")?;
     writeln!(md)?;
     writeln!(
         md,
-        "# 8. Verify canonical lock determinism even under serde_json/preserve_order:"
+        "# 8. Verify canonical lock & ledger determinism even under serde_json/preserve_order:"
     )?;
     writeln!(
         md,
@@ -441,7 +487,11 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 9. Enforce formatting and zero compiler/clippy warnings:"
+        "# 9. Verify pure wasm32 library compatibility, formatting, and zero clippy warnings:"
+    )?;
+    writeln!(
+        md,
+        "cargo build --locked -p hep-xsec --no-default-features --target wasm32-unknown-unknown"
     )?;
     writeln!(md, "cargo fmt --all -- --check")?;
     writeln!(

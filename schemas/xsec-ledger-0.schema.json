@@ -1,0 +1,569 @@
+{
+  "$defs": {
+    "AsymRel": {
+      "additionalProperties": false,
+      "properties": {
+        "down": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "down",
+        "up"
+      ],
+      "type": "object"
+    },
+    "CorrelatedYieldShift": {
+      "additionalProperties": false,
+      "description": "Aggregated cross-sample correlated systematic yield shift for one correlation tag.",
+      "properties": {
+        "down_abs": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "down_rel": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "down_yield": {
+          "type": "number"
+        },
+        "nominal_yield": {
+          "type": "number"
+        },
+        "samples": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tag": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "up_abs": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up_rel": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up_yield": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "tag",
+        "samples",
+        "nominal_yield",
+        "down_yield",
+        "up_yield",
+        "down_abs",
+        "up_abs",
+        "down_rel",
+        "up_rel"
+      ],
+      "type": "object"
+    },
+    "EraLumiSpec": {
+      "additionalProperties": false,
+      "description": "Per-era integrated luminosity declaration inside a `LedgerManifest`.",
+      "properties": {
+        "lumi": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "unit": {
+          "$ref": "#/$defs/LumiUnit"
+        }
+      },
+      "required": [
+        "lumi"
+      ],
+      "type": "object"
+    },
+    "LedgerManifest": {
+      "additionalProperties": false,
+      "description": "Declarative `xsec-ledger/0` input manifest combining integrated luminosities and per-sample MC bookkeeping.",
+      "properties": {
+        "eras": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EraLumiSpec"
+          },
+          "description": "Optional per-era integrated luminosities keyed by era or campaign name.",
+          "type": "object"
+        },
+        "lints": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LintLevel"
+          },
+          "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name (e.g. `XS020`, `XS021`).",
+          "type": "object"
+        },
+        "lock_sha256": {
+          "description": "Optional `xsec-lock/0` SHA-256 digest pin verified against the target lockfile.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "lumi": {
+          "description": "Optional global integrated luminosity value interpreted in `lumi_unit` (default `inv_fb`).",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "lumi_unit": {
+          "$ref": "#/$defs/LumiUnit"
+        },
+        "sample": {
+          "description": "Per-sample Monte Carlo bookkeeping entries.",
+          "items": {
+            "$ref": "#/$defs/LedgerSampleInput"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "const": "xsec-ledger/0"
+        },
+        "suppress": {
+          "description": "Explicit lint suppressions with mandatory physics reasons.",
+          "items": {
+            "$ref": "#/$defs/LintSuppression"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema",
+        "sample"
+      ],
+      "type": "object"
+    },
+    "LedgerSample": {
+      "additionalProperties": false,
+      "description": "One compiled, audited sample record inside a compiled `NormLedger`.",
+      "properties": {
+        "campaign": {
+          "type": "string"
+        },
+        "component_yield_shifts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/YieldShift"
+          },
+          "type": "object"
+        },
+        "era": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "expected_yield": {
+          "type": "number"
+        },
+        "f_neg": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "lumi_inv_pb": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "lumi_weight": {
+          "$ref": "#/$defs/LumiWeight"
+        },
+        "n_eff": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "n_events_raw": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "signed": {
+          "type": "boolean"
+        },
+        "signed_norm_policy": {
+          "$ref": "#/$defs/SignedNormPolicy"
+        },
+        "sqrt_s_gev": {
+          "maximum": 200000,
+          "minimum": 50,
+          "type": "integer"
+        },
+        "sum_gen_weights": {
+          "type": "number"
+        },
+        "total_yield_shift": {
+          "$ref": "#/$defs/YieldShift"
+        },
+        "unc": {
+          "$ref": "#/$defs/TheoryUnc"
+        },
+        "xsec_pb": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "sqrt_s_gev",
+        "xsec_pb",
+        "lumi_inv_pb",
+        "sum_gen_weights",
+        "n_events_raw",
+        "lumi_weight",
+        "expected_yield",
+        "signed",
+        "refs"
+      ],
+      "type": "object"
+    },
+    "LedgerSampleInput": {
+      "additionalProperties": false,
+      "description": "Per-sample Monte Carlo bookkeeping entry inside a `LedgerManifest`.",
+      "properties": {
+        "era": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "f_neg": {
+          "description": "Optional fraction of negative-weight events in `[0.0, 1.0]`.",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "n_eff": {
+          "description": "Optional effective statistics `(sum w_i)^2 / (sum w_i^2)` satisfying `0 < n_eff <= n_events_raw`.",
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "n_events_raw": {
+          "description": "Raw unweighted Monte Carlo event count (`N_raw >= 1`).",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "signed_norm_policy": {
+          "$ref": "#/$defs/SignedNormPolicy"
+        },
+        "sum_gen_weights": {
+          "description": "Sum of generator event weights (`sum(w_i)`), strictly separated from raw event count.",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "sum_gen_weights",
+        "n_events_raw"
+      ],
+      "type": "object"
+    },
+    "LintLevel": {
+      "enum": [
+        "allow",
+        "info",
+        "warn",
+        "deny"
+      ],
+      "type": "string"
+    },
+    "LintSuppression": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "rule": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "LockedPackRef": {
+      "additionalProperties": false,
+      "description": "Pinned pack license and deterministic content SHA-256 digest.",
+      "properties": {
+        "license": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "license",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "LumiUnit": {
+      "default": "inv_fb",
+      "description": "Integrated luminosity unit (`inv_mb`, `inv_nb`, `inv_pb`, `inv_fb`).",
+      "enum": [
+        "inv_mb",
+        "inv_nb",
+        "inv_pb",
+        "inv_fb"
+      ],
+      "type": "string"
+    },
+    "LumiWeight": {
+      "additionalProperties": false,
+      "description": "Typed per-event luminosity weight (`w_lumi = sigma_eff * L / sum_gen_weights`).",
+      "properties": {
+        "signed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "NormLedger": {
+      "additionalProperties": false,
+      "description": "Compiled, cryptographically pinned `xsec-ledger/0` normalization ledger with SHA-256 integrity hash over canonical UTF-8 payload bytes.",
+      "properties": {
+        "ledger_sha256": {
+          "description": "Lowercase hex SHA-256 of compact canonical JSON serialization of `payload`.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "meta": {
+          "description": "Optional non-hashed extension metadata outside `payload` (does not affect `ledger_sha256`).",
+          "type": "object"
+        },
+        "payload": {
+          "$ref": "#/$defs/NormLedgerPayload"
+        },
+        "schema": {
+          "const": "xsec-ledger/0"
+        }
+      },
+      "required": [
+        "schema",
+        "ledger_sha256",
+        "payload"
+      ],
+      "type": "object"
+    },
+    "NormLedgerPayload": {
+      "additionalProperties": false,
+      "description": "Canonical hashed payload of a compiled `xsec-ledger/0` document.",
+      "properties": {
+        "correlated_yield_shifts": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CorrelatedYieldShift"
+          },
+          "type": "object"
+        },
+        "eras_inv_pb": {
+          "additionalProperties": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "description": "Resolved per-era integrated luminosities in inverse picobarns (`pb^-1`).",
+          "type": "object"
+        },
+        "lock_sha256": {
+          "description": "Pinned `xsec-lock/0` SHA-256 digest verified when compiling this ledger.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "packs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LockedPackRef"
+          },
+          "type": "object"
+        },
+        "samples": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LedgerSample"
+          },
+          "type": "object"
+        },
+        "schema": {
+          "const": "xsec-ledger/0"
+        },
+        "suppressed_lints": {
+          "items": {
+            "$ref": "#/$defs/SuppressedLint"
+          },
+          "type": "array"
+        },
+        "total_correlated_yield_shift": {
+          "$ref": "#/$defs/YieldShift"
+        },
+        "total_expected_yield": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "schema",
+        "lock_sha256",
+        "packs",
+        "samples",
+        "total_expected_yield"
+      ],
+      "type": "object"
+    },
+    "SignedNormPolicy": {
+      "description": "Explicit normalization choice required for `SignPolicy::SignedInterference` samples.",
+      "enum": [
+        "algebraic_signed",
+        "absolute_magnitude"
+      ],
+      "type": "string"
+    },
+    "SuppressedLint": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "^XS[0-9]{3}$",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "rule": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sample": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "rule",
+        "sample",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "TheoryUnc": {
+      "additionalProperties": false,
+      "properties": {
+        "components": {
+          "additionalProperties": {
+            "$ref": "#/$defs/UncComponent"
+          },
+          "type": "object"
+        },
+        "given_total": {
+          "$ref": "#/$defs/AsymRel"
+        },
+        "total_rule": {
+          "$ref": "#/$defs/TotalRule"
+        }
+      },
+      "required": [
+        "total_rule",
+        "components"
+      ],
+      "type": "object"
+    },
+    "TotalRule": {
+      "enum": [
+        "quadrature",
+        "linear",
+        "envelope",
+        "given"
+      ],
+      "type": "string"
+    },
+    "UncComponent": {
+      "additionalProperties": false,
+      "properties": {
+        "correlation": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "down": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "down",
+        "up"
+      ],
+      "type": "object"
+    },
+    "YieldShift": {
+      "additionalProperties": false,
+      "description": "Asymmetric expected-yield variation pair (`down` and `up`).",
+      "properties": {
+        "down_rel": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "down_yield": {
+          "type": "number"
+        },
+        "up_rel": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up_yield": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "down_yield",
+        "up_yield",
+        "down_rel",
+        "up_rel"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://hep-xsec.org/schemas/xsec-ledger-0.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Strict Draft 2020-12 schema for both declarative normalization ledger input manifests (`LedgerManifest`) and compiled, SHA-256-pinned normalization ledgers (`NormLedger`).",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/LedgerManifest"
+    },
+    {
+      "$ref": "#/$defs/NormLedger"
+    }
+  ],
+  "title": "hep-xsec Normalization Ledger (xsec-ledger/0)"
+}

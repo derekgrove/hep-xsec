@@ -93,7 +93,242 @@ mod tests {
     #[test]
     fn committed_json_schemas_match_generator() {
         let count = schemas::generate_schemas(true).expect("schemas must match generator");
-        assert_eq!(count, 4);
+        assert_eq!(count, 5);
+    }
+
+    #[test]
+    fn xsec_ledger_schema_matches_rust_serde_structs_and_all_refs_resolve() {
+        use hep_xsec::{LedgerManifest, NormLedger};
+        use serde_json::{json, Value};
+
+        let root = verify::repo_root().expect("repo root");
+        let schemas_dir = root.join("schemas");
+
+        // 1. Verify every `$ref` in all 5 schemas resolves to an existing `$defs` entry.
+        fn check_refs(val: &Value, defs: &serde_json::Map<String, Value>, file: &str) {
+            match val {
+                Value::Object(map) => {
+                    if let Some(Value::String(r)) = map.get("$ref") {
+                        let key = r.strip_prefix("#/$defs/").unwrap_or_else(|| {
+                            panic!("{file}: unexpected $ref format '{r}'");
+                        });
+                        assert!(
+                            defs.contains_key(key),
+                            "{file}: dangling $ref '{r}' (not found in $defs)"
+                        );
+                    }
+                    for v in map.values() {
+                        check_refs(v, defs, file);
+                    }
+                }
+                Value::Array(arr) => {
+                    for v in arr {
+                        check_refs(v, defs, file);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for filename in [
+            "xsec-pack-0.schema.json",
+            "xsec-analysis-0.schema.json",
+            "xsec-lock-0.schema.json",
+            "xsec-export-0.schema.json",
+            "xsec-ledger-0.schema.json",
+        ] {
+            let text = std::fs::read_to_string(schemas_dir.join(filename))
+                .unwrap_or_else(|e| panic!("failed reading {filename}: {e}"));
+            let doc: Value = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("invalid JSON in {filename}: {e}"));
+            let defs = doc
+                .get("$defs")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("{filename} must define $defs"));
+            check_refs(&doc, defs, filename);
+        }
+
+        // 2. Round-trip full LedgerManifest and NormLedger through Rust serde structs and verify
+        //    every serialized key and required field matches xsec-ledger-0.schema.json.
+        let ledger_schema_text =
+            std::fs::read_to_string(schemas_dir.join("xsec-ledger-0.schema.json")).unwrap();
+        let ledger_schema: Value = serde_json::from_str(&ledger_schema_text).unwrap();
+        let defs = ledger_schema["$defs"].as_object().unwrap();
+
+        fn assert_object_matches_def(
+            instance: &Value,
+            def_name: &str,
+            defs: &serde_json::Map<String, Value>,
+        ) {
+            let obj = instance
+                .as_object()
+                .unwrap_or_else(|| panic!("{def_name}: expected JSON object"));
+            let def = defs
+                .get(def_name)
+                .unwrap_or_else(|| panic!("missing $defs/{def_name}"));
+            let props = def["properties"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{def_name}: missing properties"));
+            if let Some(req) = def.get("required").and_then(Value::as_array) {
+                for r in req {
+                    let key = r.as_str().unwrap();
+                    assert!(
+                        obj.contains_key(key),
+                        "{def_name}: serialized Rust struct missing required schema key '{key}'"
+                    );
+                }
+            }
+            for (k, v) in obj {
+                let prop_schema = props.get(k).unwrap_or_else(|| {
+                    panic!("{def_name}: serialized key '{k}' not declared in schema properties")
+                });
+                if let Some(ref_str) = prop_schema.get("$ref").and_then(Value::as_str) {
+                    let target = ref_str.strip_prefix("#/$defs/").unwrap();
+                    if defs[target]["type"].as_str() == Some("object") {
+                        assert_object_matches_def(v, target, defs);
+                    }
+                } else if let Some(add_ref) = prop_schema
+                    .get("additionalProperties")
+                    .and_then(|ap| ap.get("$ref"))
+                    .and_then(Value::as_str)
+                {
+                    let target = add_ref.strip_prefix("#/$defs/").unwrap();
+                    if defs[target]["type"].as_str() == Some("object") {
+                        for child in v.as_object().unwrap().values() {
+                            assert_object_matches_def(child, target, defs);
+                        }
+                    }
+                } else if let Some(item_ref) = prop_schema
+                    .get("items")
+                    .and_then(|it| it.get("$ref"))
+                    .and_then(Value::as_str)
+                {
+                    let target = item_ref.strip_prefix("#/$defs/").unwrap();
+                    if defs[target]["type"].as_str() == Some("object") {
+                        for child in v.as_array().unwrap() {
+                            assert_object_matches_def(child, target, defs);
+                        }
+                    }
+                }
+            }
+        }
+
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let manifest_val = json!({
+            "schema": "xsec-ledger/0",
+            "lock_sha256": sha,
+            "lumi": 138.0,
+            "lumi_unit": "inv_fb",
+            "eras": {
+                "Summer22EE": { "lumi": 26.67, "unit": "inv_fb" }
+            },
+            "lints": { "XS020": "deny", "XS021": "warn" },
+            "suppress": [{ "rule": "XS021", "reason": "verified unit weights" }],
+            "sample": [{
+                "name": "TTto2L2Nu",
+                "era": "Summer22EE",
+                "sum_gen_weights": 4.2e7,
+                "n_events_raw": 100_000_000u64,
+                "f_neg": 0.29,
+                "n_eff": 1.8e7,
+                "signed_norm_policy": "algebraic_signed"
+            }]
+        });
+        let manifest: LedgerManifest =
+            serde_json::from_value(manifest_val).expect("LedgerManifest deserializes");
+        let manifest_rt = serde_json::to_value(&manifest).unwrap();
+        assert_object_matches_def(&manifest_rt, "LedgerManifest", defs);
+
+        let ledger_val = json!({
+            "schema": "xsec-ledger/0",
+            "ledger_sha256": sha,
+            "payload": {
+                "schema": "xsec-ledger/0",
+                "lock_sha256": sha,
+                "packs": {
+                    "lhc-top@2026.12": {
+                        "license": "LicenseRef-LHCTopWG-Mixed",
+                        "sha256": sha
+                    }
+                },
+                "eras_inv_pb": { "Summer22EE": 26670.0 },
+                "samples": {
+                    "TTto2L2Nu": {
+                        "name": "TTto2L2Nu",
+                        "era": "Summer22EE",
+                        "campaign": "Summer22EE",
+                        "sqrt_s_gev": 13600,
+                        "xsec_pb": 97.6,
+                        "lumi_inv_pb": 26670.0,
+                        "sum_gen_weights": 4.2e7,
+                        "n_events_raw": 100_000_000u64,
+                        "f_neg": 0.29,
+                        "n_eff": 1.8e7,
+                        "lumi_weight": { "value": 0.0619759, "signed": false },
+                        "expected_yield": 2602992.0,
+                        "signed": false,
+                        "signed_norm_policy": "algebraic_signed",
+                        "unc": {
+                            "total_rule": "quadrature",
+                            "given_total": { "down": 0.052, "up": 0.045 },
+                            "components": {
+                                "scale": {
+                                    "down": 0.035,
+                                    "up": 0.024,
+                                    "correlation": "ttbar_scale"
+                                }
+                            }
+                        },
+                        "total_yield_shift": {
+                            "down_yield": 2467636.4,
+                            "up_yield": 2720126.6,
+                            "down_rel": 0.052,
+                            "up_rel": 0.045
+                        },
+                        "component_yield_shifts": {
+                            "scale": {
+                                "down_yield": 2511887.3,
+                                "up_yield": 2665463.8,
+                                "down_rel": 0.035,
+                                "up_rel": 0.024
+                            }
+                        },
+                        "refs": ["LHCTopWG:TtbarNNLO"]
+                    }
+                },
+                "total_expected_yield": 2602992.0,
+                "correlated_yield_shifts": {
+                    "ttbar_scale": {
+                        "tag": "ttbar_scale",
+                        "samples": ["TTto2L2Nu"],
+                        "nominal_yield": 2602992.0,
+                        "down_yield": 2511887.3,
+                        "up_yield": 2665463.8,
+                        "down_abs": 91104.7,
+                        "up_abs": 62471.8,
+                        "down_rel": 0.035,
+                        "up_rel": 0.024
+                    }
+                },
+                "total_correlated_yield_shift": {
+                    "down_yield": 2467636.4,
+                    "up_yield": 2720126.6,
+                    "down_rel": 0.052,
+                    "up_rel": 0.045
+                },
+                "suppressed_lints": [{
+                    "code": "XS021",
+                    "rule": "NON_UNIFORM_WEIGHT_SUM_EQUALS_RAW",
+                    "sample": "TTto2L2Nu",
+                    "reason": "verified unit weights"
+                }]
+            },
+            "meta": { "generator": "xtask-test" }
+        });
+        let ledger: NormLedger =
+            serde_json::from_value(ledger_val).expect("NormLedger deserializes");
+        let ledger_rt = serde_json::to_value(&ledger).unwrap();
+        assert_object_matches_def(&ledger_rt, "NormLedger", defs);
     }
 
     #[test]
