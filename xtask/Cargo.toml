@@ -14,4 +14,6 @@ workspace = true
 [dependencies]
 hep-xsec.workspace = true
 hep-xsec-data.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true

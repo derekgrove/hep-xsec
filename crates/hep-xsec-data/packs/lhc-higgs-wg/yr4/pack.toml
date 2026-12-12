@@ -19,38 +19,260 @@ bibtex   = '''@article{LHCHXSWG:2016yr4,
   doi     = {10.23731/CYRM-2017-002}
 }'''
 
+# ============================================================================
+# Production modes at sqrt(s) = 13 TeV (CERN-2017-002-M / arXiv:1610.07922)
+# ============================================================================
+
 [[process]]
 id         = "ggf"
 sqrt_s_tev = 13.0
 cc         = "self"
 order      = { qcd = "n3lo", ew = "nlo", label = "N3LO QCD + NLO EW" }
-inputs     = { pdf = "PDF4LHC15_nnlo_30" }
+inputs     = { pdf = "PDF4LHC15_nnlo_30", m_top = 172.5, alphas = 0.118 }
 ew         = "included:multiplicative"
 includes   = []
 source     = "LHCHXSWG:2016yr4"
 unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
-columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+table      = "tables/ggf_13tev.csv"
 unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_ggf_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "vbf"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nnlo", ew = "nlo", approx = true, label = "NNLO QCD (DIS) + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_100", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/vbf_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vbf_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "wh"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "wph"
+sqrt_s_tev = 13.0
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wph_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "wmh"
+sqrt_s_tev = 13.0
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wmh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "zh"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/zh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "ggzh"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nlo", resum = "nll", label = "NLO+NLL QCD" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/ggzh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_ggzh_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "tth"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nlo", ew = "nlo", label = "NLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/tth_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_tth_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "th_tchan"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_tchan_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_th_tchan_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "th_schan"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_schan_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_th_schan_scale", pdf_alphas = "pdf4lhc15" } }
+
+[[process]]
+id         = "twh"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (DR2)" }
+inputs     = { pdf = "PDF4LHC15_nlo_30_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "none"
+columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_twh_scale", pdf_alphas = "pdf4lhc15" } }
 points     = [
-  [125.00, 48.58, 6.7, 4.6, 3.2, 3.2],
-  [125.09, 48.52, 6.7, 4.6, 3.2, 3.2],
+  [125.00, 0.01517, 6.7, 4.9, 6.3, 6.3],
 ]
 
-# Explicit YR4 four-fermion BRs (never synthesize H->4l from H->ZZ * BR(Z->ll)^2!)
+[[process]]
+id         = "bbh"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nnlo", label = "NNLO 5FS + NLO 4FS (Santander)" }
+inputs     = { pdf = "PDF4LHC15_nnlo_100", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/bbh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "given" }
+
+# ============================================================================
+# Higgs Branching Ratios across m_H in [120, 130] GeV (YR4, m_h strictly required)
+# Includes explicit four-fermion BRs (never synthesize H->4l from H->ZZ * BR(Z->ll)^2!)
+# ============================================================================
+
+[[br]]
+id        = "br_h_to_bb"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_bb.csv"
+unc       = { kind = "rel_percent", total_rule = "quadrature" }
+
+[[br]]
+id        = "br_h_to_tautau"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_tautau.csv"
+unc       = { kind = "rel_percent", total_rule = "quadrature" }
+
+[[br]]
+id        = "br_h_to_mumu"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_mumu.csv"
+unc       = { kind = "rel_percent", total_rule = "quadrature" }
+
+[[br]]
+id        = "br_h_to_gamgam"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_gamgam.csv"
+unc       = { kind = "rel_percent", total_rule = "quadrature" }
+
+[[br]]
+id        = "br_h_to_zgam"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_zgam.csv"
+unc       = { kind = "rel_percent", total_rule = "quadrature" }
+
+[[br]]
+id        = "br_h_to_ww"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_ww.csv"
+unc       = { kind = "rel_percent", total_rule = "quadrature" }
+
 [[br]]
 id        = "br_h_to_zz"
 source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
-columns   = ["m_h", "br", "total_down", "total_up"]
-unc       = { kind = "rel_percent", total_rule = "given" }
-points    = [
-  [125.00, 0.02619, 1.53, 1.53],
-  [125.09, 0.02641, 1.53, 1.53],
-]
+table     = "tables/br_h_to_zz.csv"
+unc       = { kind = "rel_percent", total_rule = "quadrature" }
 
 [[br]]
 id        = "br_h_to_4e"
@@ -58,12 +280,8 @@ source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
-columns   = ["m_h", "br", "total_down", "total_up"]
+table     = "tables/br_h_to_4e.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
-points    = [
-  [125.00, 0.00003252, 1.53, 1.53],
-  [125.09, 0.00003280, 1.53, 1.53],
-]
 
 [[br]]
 id        = "br_h_to_2e2mu"
@@ -71,9 +289,41 @@ source    = "LHCHXSWG:2016yr4"
 br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
-columns   = ["m_h", "br", "total_down", "total_up"]
+table     = "tables/br_h_to_2e2mu.csv"
 unc       = { kind = "rel_percent", total_rule = "given" }
-points    = [
-  [125.00, 0.00005914, 1.53, 1.53],
-  [125.09, 0.00005964, 1.53, 1.53],
-]
+
+[[br]]
+id        = "br_h_to_4l"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_4l.csv"
+unc       = { kind = "rel_percent", total_rule = "given" }
+
+[[br]]
+id        = "br_h_to_4l_emt"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_4l_emt.csv"
+unc       = { kind = "rel_percent", total_rule = "given" }
+
+[[br]]
+id        = "br_h_to_2l2nu"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_2l2nu.csv"
+unc       = { kind = "rel_percent", total_rule = "given" }
+
+[[br]]
+id        = "br_h_to_2l2nu_emt"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+table     = "tables/br_h_to_2l2nu_emt.csv"
+unc       = { kind = "rel_percent", total_rule = "given" }

@@ -19,6 +19,23 @@ bibtex = '''@article{PDG:2024,
   doi     = {10.1103/PhysRevD.110.030001}
 }'''
 
+[[source]]
+key    = "PDG:2026"
+doi    = "10.1142/S0217751X26300115"
+url    = "https://pdg.lbl.gov/"
+bibtex = '''@article{PDG:2026,
+  author  = {Takahashi, F. and others},
+  collaboration = {Particle Data Group},
+  title   = {Review of Particle Physics},
+  journal = {Int. J. Mod. Phys. A},
+  volume  = {41},
+  pages   = {2630011},
+  year    = {2026},
+  doi     = {10.1142/S0217751X26300115}
+}'''
+
+# --- W boson decays (PDG 2024 / 2026 identical) ---
+
 [[br]]
 id        = "w_to_enu"
 source    = "PDG:2024"
@@ -78,6 +95,8 @@ value     = 0.6741
 kind       = "abs"
 total_rule = "given"
 total      = { down = 0.0027, up = 0.0027 }
+
+# --- Z boson decays (PDG 2024 / 2026 identical) ---
 
 [[br]]
 id        = "z_to_ee"
@@ -148,3 +167,127 @@ value     = 0.69911
 kind       = "abs"
 total_rule = "given"
 total      = { down = 0.00056, up = 0.00056 }
+
+# --- Top quark decays (PDG 2026 Quarks Summary Table, p. 2) ---
+
+[[br]]
+id        = "t_to_wb"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.957
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.034, up = 0.034 }
+
+[[br]]
+id        = "t_to_wq"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 1.0
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0, up = 0.0 }
+
+[[br]]
+id        = "t_to_enub"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.1110
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0030, up = 0.0030 }
+
+[[br]]
+id        = "t_to_munub"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.1140
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0020, up = 0.0020 }
+
+[[br]]
+id        = "t_to_taunub"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.107
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.005, up = 0.005 }
+
+[[br]]
+id        = "t_to_qqb"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.665
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.014, up = 0.014 }
+
+# --- Tau lepton decays (PDG 2026 Leptons Summary Table, p. 3) ---
+
+[[br]]
+id        = "tau_to_enunu"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.1785
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0004, up = 0.0004 }
+
+[[br]]
+id        = "tau_to_mununu"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.1737
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0004, up = 0.0004 }
+
+[[br]]
+id        = "tau_to_lnunu"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.3522
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0006, up = 0.0006 }
+
+[[br]]
+id        = "tau_to_hadnu"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.6478
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0006, up = 0.0006 }
+
+[[br]]
+id        = "tau_to_pinu"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.1082
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0005, up = 0.0005 }
+
+[[br]]
+id        = "tau_to_rhonu"
+source    = "PDG:2026"
+br_source = "pdg-2026"
+value     = 0.2549
+[br.unc]
+kind       = "abs"
+total_rule = "given"
+total      = { down = 0.0009, up = 0.0009 }

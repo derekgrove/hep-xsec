@@ -1,0 +1,660 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hep_xsec::{Pack, PackRegistry, ProcessGrid, SqrtSGeV};
+use serde::Deserialize;
+
+/// Maximum allowed uncompressed byte footprint for `crates/hep-xsec-data/{packs,provenance}`.
+pub const MAX_DATA_BYTES: u64 = 1_500_000;
+
+/// Permitted SPDX license identifiers for bundled physics data packs.
+const ALLOWED_LICENSES: &[&str] = &["CC-BY-4.0", "CC0-1.0"];
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenValuesFile {
+    #[serde(default)]
+    pub golden: Vec<GoldenProcessRow>,
+    #[serde(default)]
+    pub golden_param: Vec<GoldenParamRow>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenProcessRow {
+    pub pack: String,
+    pub edition: String,
+    pub process: String,
+    pub sqrt_s_tev: f64,
+    #[serde(default)]
+    pub m_h: Option<f64>,
+    pub unit: String,
+    pub printed: f64,
+    #[serde(default)]
+    pub printed_native: Option<f64>,
+    #[serde(default)]
+    pub native_unit: Option<String>,
+    pub source_ref: String,
+    #[serde(default)]
+    pub doi: Option<String>,
+    #[serde(default)]
+    pub arxiv: Option<String>,
+    pub table_ref: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenParamRow {
+    pub pack: String,
+    pub edition: String,
+    pub process: String,
+    pub sqrt_s_tev: f64,
+    pub params: BTreeMap<String, f64>,
+    pub unit: String,
+    pub printed: f64,
+    #[serde(default)]
+    pub printed_native: Option<f64>,
+    #[serde(default)]
+    pub native_unit: Option<String>,
+    pub source_ref: String,
+    #[serde(default)]
+    pub doi: Option<String>,
+    #[serde(default)]
+    pub arxiv: Option<String>,
+    pub table_ref: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenBrFile {
+    #[serde(default)]
+    pub golden_br: Vec<GoldenBrRow>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoldenBrRow {
+    pub pack: String,
+    pub edition: String,
+    pub br: String,
+    #[serde(default)]
+    pub m_h: Option<f64>,
+    pub printed: f64,
+    pub source_ref: String,
+    #[serde(default)]
+    pub doi: Option<String>,
+    #[serde(default)]
+    pub arxiv: Option<String>,
+    pub table_ref: String,
+}
+
+#[derive(Debug)]
+pub struct PackStats {
+    pub id: String,
+    pub edition: String,
+    pub license: String,
+    pub superseded_by: Option<String>,
+    pub pack: Pack,
+    pub csv_count: usize,
+    pub pack_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct VerificationSummary {
+    pub packs: Vec<PackStats>,
+    pub golden_process_count: usize,
+    pub golden_param_count: usize,
+    pub golden_br_count: usize,
+    pub packs_bytes: u64,
+    pub provenance_bytes: u64,
+    pub total_data_bytes: u64,
+    pub process_table_refs: BTreeMap<(String, String, String, u32), String>,
+    pub br_table_refs: BTreeMap<(String, String, String), String>,
+}
+
+/// Resolve repository root from `CARGO_MANIFEST_DIR` (`<repo>/xtask`).
+pub fn repo_root() -> Result<PathBuf, Box<dyn Error>> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "cannot locate repository root above xtask/".into())
+}
+
+pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
+    let root = repo_root()?;
+    let data_dir = root.join("crates/hep-xsec-data");
+    let packs_dir = data_dir.join("packs");
+    let prov_dir = data_dir.join("provenance");
+
+    let mut registry = PackRegistry::new();
+    let mut pack_stats = Vec::with_capacity(hep_xsec_data::ALL_PACKS.len());
+
+    // Expected coverage sets from bundled packs.
+    let mut expected_processes: BTreeSet<(String, String, String, u32)> = BTreeSet::new();
+    let mut expected_brs: BTreeSet<(String, String, String)> = BTreeSet::new();
+    let mut wired_csv_paths: BTreeSet<PathBuf> = BTreeSet::new();
+
+    for bp in hep_xsec_data::ALL_PACKS {
+        if !ALLOWED_LICENSES.contains(&bp.license) {
+            return Err(format!(
+                "bundled pack {}@{} declares disallowed license '{}' (allowed: {:?})",
+                bp.id, bp.edition, bp.license, ALLOWED_LICENSES
+            )
+            .into());
+        }
+
+        let pack = Pack::from_toml_str(bp.content, |name| {
+            bp.tables.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
+        })?;
+
+        if pack.id != bp.id || pack.edition != bp.edition {
+            return Err(format!(
+                "BundledPack metadata mismatch: struct={}@{}, toml={}@{}",
+                bp.id, bp.edition, pack.id, pack.edition
+            )
+            .into());
+        }
+        if pack.license != bp.license || !ALLOWED_LICENSES.contains(&pack.license.as_str()) {
+            return Err(format!(
+                "pack {}@{} license mismatch or disallowed SPDX '{}'",
+                pack.id, pack.edition, pack.license
+            )
+            .into());
+        }
+
+        // Validate every [[source]] entry: DOI or arXiv + parseable BibTeX matching key.
+        if pack.sources.is_empty() {
+            return Err(format!(
+                "pack {}@{} has no [[source]] entries",
+                pack.id, pack.edition
+            )
+            .into());
+        }
+        for (key, src) in &pack.sources {
+            let has_doi = src.doi.as_deref().is_some_and(|s| !s.trim().is_empty());
+            let has_arxiv = src.arxiv.as_deref().is_some_and(|s| !s.trim().is_empty());
+            if !has_doi && !has_arxiv {
+                return Err(format!(
+                    "pack {}@{} source '{}' must declare a non-empty doi or arxiv identifier",
+                    pack.id, pack.edition, key
+                )
+                .into());
+            }
+            let bibtex = src.bibtex.as_deref().ok_or_else(|| {
+                format!(
+                    "pack {}@{} source '{}' is missing bibtex",
+                    pack.id, pack.edition, key
+                )
+            })?;
+            validate_bibtex(key, bibtex).map_err(|reason| {
+                format!(
+                    "pack {}@{} source '{}' has invalid bibtex: {reason}",
+                    pack.id, pack.edition, key
+                )
+            })?;
+        }
+
+        // Validate every [[process]] entry has explicit theory inputs and record coverage keys.
+        for proc in &pack.processes {
+            let has_pdf = proc
+                .inputs
+                .pdf
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_mtop = proc.inputs.m_top.is_some_and(|m| m.is_finite() && m > 0.0);
+            if !has_pdf || !has_mtop {
+                return Err(format!(
+                    "process {}@{} ({} TeV) must declare explicit inputs.pdf and inputs.m_top",
+                    proc.id,
+                    pack.edition,
+                    proc.sqrt_s.tev()
+                )
+                .into());
+            }
+            let cov_key = (
+                pack.id.clone(),
+                pack.edition.clone(),
+                proc.id.to_string(),
+                proc.sqrt_s.gev(),
+            );
+            if !expected_processes.insert(cov_key.clone()) {
+                return Err(format!(
+                    "duplicate process entry {:?} in pack {}@{}",
+                    cov_key, pack.id, pack.edition
+                )
+                .into());
+            }
+        }
+
+        // Record every [[br]] entry for 1-to-1 coverage.
+        for br in &pack.branching_ratios {
+            let cov_key = (pack.id.clone(), pack.edition.clone(), br.id.to_string());
+            if !expected_brs.insert(cov_key.clone()) {
+                return Err(format!(
+                    "duplicate br entry {:?} in pack {}@{}",
+                    cov_key, pack.id, pack.edition
+                )
+                .into());
+            }
+        }
+
+        // Track on-disk pack footprint and wired CSV tables.
+        let this_pack_dir = packs_dir.join(&pack.id).join(&pack.edition);
+        for (rel_table, _) in bp.tables {
+            let full = this_pack_dir.join(rel_table);
+            if !full.is_file() {
+                return Err(format!(
+                    "wired table '{}' missing on disk at {}",
+                    rel_table,
+                    full.display()
+                )
+                .into());
+            }
+            wired_csv_paths.insert(fs::canonicalize(&full)?);
+        }
+        let pack_bytes = dir_bytes_recursive(&this_pack_dir)?;
+
+        registry.mount(pack.clone())?;
+        pack_stats.push(PackStats {
+            id: pack.id.clone(),
+            edition: pack.edition.clone(),
+            license: pack.license.clone(),
+            superseded_by: pack.superseded_by.clone(),
+            pack,
+            csv_count: bp.tables.len(),
+            pack_bytes,
+        });
+    }
+
+    // Verify alias uniqueness across the entire bundled registry.
+    registry.check_alias_uniqueness()?;
+
+    // Verify every CSV file on disk under packs/ is wired into BundledPack.tables.
+    for path in collect_files_recursive(&packs_dir)? {
+        if path.extension().and_then(|e| e.to_str()) == Some("csv") {
+            let canon = fs::canonicalize(&path)?;
+            if !wired_csv_paths.contains(&canon) {
+                return Err(format!(
+                    "orphaned CSV table not wired in hep-xsec-data/src/lib.rs: {}",
+                    path.display()
+                )
+                .into());
+            }
+        }
+    }
+
+    // Verify provenance ledgers: golden_values.toml & golden_br.toml.
+    let gv_text = fs::read_to_string(prov_dir.join("golden_values.toml"))?;
+    let gv: GoldenValuesFile = toml::from_str(&gv_text)?;
+    let gb_text = fs::read_to_string(prov_dir.join("golden_br.toml"))?;
+    let gb: GoldenBrFile = toml::from_str(&gb_text)?;
+
+    let mut covered_processes: BTreeSet<(String, String, String, u32)> = BTreeSet::new();
+    let mut process_table_refs: BTreeMap<(String, String, String, u32), String> = BTreeMap::new();
+
+    for row in &gv.golden {
+        if row.unit != "pb" {
+            return Err(format!(
+                "golden process entry {}@{} must store 'printed' in unit='pb' (got '{}')",
+                row.process, row.edition, row.unit
+            )
+            .into());
+        }
+        validate_provenance_meta(
+            &format!("{}@{}", row.process, row.edition),
+            &row.source_ref,
+            &row.table_ref,
+            row.doi.as_deref(),
+            row.arxiv.as_deref(),
+        )?;
+        let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev)?;
+        let mut params = BTreeMap::new();
+        if let Some(mh) = row.m_h {
+            params.insert("m_h".to_string(), mh);
+        }
+        let out = registry.lookup(&row.process, sqrt_s, &params)?;
+        if out.pack.id != row.pack || out.pack.edition != row.edition {
+            return Err(format!(
+                "golden entry {}@{} resolved to {}@{} instead",
+                row.process, row.edition, out.pack.id, out.pack.edition
+            )
+            .into());
+        }
+        if out.eval.xsec.pb().to_bits() != row.printed.to_bits() {
+            return Err(format!(
+                "golden printed-digit mismatch for {}@{} (sqrt_s={} TeV, m_h={:?}): pack={} pb, golden={} pb",
+                row.process,
+                row.edition,
+                row.sqrt_s_tev,
+                row.m_h,
+                out.eval.xsec.pb(),
+                row.printed
+            )
+            .into());
+        }
+        if !out.eval.exact_node {
+            return Err(format!(
+                "golden entry {}@{} (sqrt_s={} TeV, m_h={:?}) did not hit an exact tabulated node",
+                row.process, row.edition, row.sqrt_s_tev, row.m_h
+            )
+            .into());
+        }
+        if let (Some(native_val), Some(native_unit)) =
+            (row.printed_native, row.native_unit.as_deref())
+        {
+            verify_native_conversion(
+                &format!("{}@{}", row.process, row.edition),
+                native_val,
+                native_unit,
+                row.printed,
+            )?;
+        }
+        let cov_key = (
+            row.pack.clone(),
+            row.edition.clone(),
+            row.process.clone(),
+            sqrt_s.gev(),
+        );
+        covered_processes.insert(cov_key.clone());
+        process_table_refs
+            .entry(cov_key)
+            .or_insert_with(|| row.table_ref.clone());
+    }
+
+    for row in &gv.golden_param {
+        if row.unit != "pb" {
+            return Err(format!(
+                "golden_param entry {}@{} must store 'printed' in unit='pb' (got '{}')",
+                row.process, row.edition, row.unit
+            )
+            .into());
+        }
+        validate_provenance_meta(
+            &format!("{}@{}", row.process, row.edition),
+            &row.source_ref,
+            &row.table_ref,
+            row.doi.as_deref(),
+            row.arxiv.as_deref(),
+        )?;
+        let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev)?;
+        let out = registry.lookup(&row.process, sqrt_s, &row.params)?;
+        if out.pack.id != row.pack || out.pack.edition != row.edition {
+            return Err(format!(
+                "golden_param entry {}@{} resolved to {}@{} instead",
+                row.process, row.edition, out.pack.id, out.pack.edition
+            )
+            .into());
+        }
+        if out.eval.xsec.pb().to_bits() != row.printed.to_bits() {
+            return Err(format!(
+                "golden_param printed-digit mismatch for {}@{} (sqrt_s={} TeV, params={:?}): pack={} pb, golden={} pb",
+                row.process,
+                row.edition,
+                row.sqrt_s_tev,
+                row.params,
+                out.eval.xsec.pb(),
+                row.printed
+            )
+            .into());
+        }
+        if !out.eval.exact_node {
+            return Err(format!(
+                "golden_param entry {}@{} (params={:?}) did not hit an exact tabulated node",
+                row.process, row.edition, row.params
+            )
+            .into());
+        }
+        if let (Some(native_val), Some(native_unit)) =
+            (row.printed_native, row.native_unit.as_deref())
+        {
+            verify_native_conversion(
+                &format!("{}@{}", row.process, row.edition),
+                native_val,
+                native_unit,
+                row.printed,
+            )?;
+        }
+        let cov_key = (
+            row.pack.clone(),
+            row.edition.clone(),
+            row.process.clone(),
+            sqrt_s.gev(),
+        );
+        covered_processes.insert(cov_key.clone());
+        process_table_refs
+            .entry(cov_key)
+            .or_insert_with(|| row.table_ref.clone());
+    }
+
+    // Check 1-to-1 process coverage.
+    let missing_procs: Vec<_> = expected_processes.difference(&covered_processes).collect();
+    if !missing_procs.is_empty() {
+        return Err(format!(
+            "bundled processes missing from provenance/golden_values.toml: {:?}",
+            missing_procs
+        )
+        .into());
+    }
+    let extra_procs: Vec<_> = covered_processes.difference(&expected_processes).collect();
+    if !extra_procs.is_empty() {
+        return Err(format!(
+            "orphan process entries in provenance/golden_values.toml: {:?}",
+            extra_procs
+        )
+        .into());
+    }
+
+    let mut covered_brs: BTreeSet<(String, String, String)> = BTreeSet::new();
+    let mut br_table_refs: BTreeMap<(String, String, String), String> = BTreeMap::new();
+
+    for row in &gb.golden_br {
+        validate_provenance_meta(
+            &format!("{}@{}", row.br, row.edition),
+            &row.source_ref,
+            &row.table_ref,
+            row.doi.as_deref(),
+            row.arxiv.as_deref(),
+        )?;
+        let (pack, br) = registry.resolve_br(&row.br)?;
+        if pack.id != row.pack || pack.edition != row.edition {
+            return Err(format!(
+                "golden_br entry {}@{} resolved to {}@{} instead",
+                row.br, row.edition, pack.id, pack.edition
+            )
+            .into());
+        }
+        let mut params = BTreeMap::new();
+        if let Some(mh) = row.m_h {
+            params.insert("m_h".to_string(), mh);
+        }
+        let (val, _) = br.evaluate(&params)?;
+        if val.to_bits() != row.printed.to_bits() {
+            return Err(format!(
+                "golden_br printed-digit mismatch for {}@{} (m_h={:?}): pack={}, golden={}",
+                row.br, row.edition, row.m_h, val, row.printed
+            )
+            .into());
+        }
+        let cov_key = (row.pack.clone(), row.edition.clone(), row.br.clone());
+        covered_brs.insert(cov_key.clone());
+        br_table_refs
+            .entry(cov_key)
+            .or_insert_with(|| row.table_ref.clone());
+    }
+
+    // Check 1-to-1 BR coverage.
+    let missing_brs: Vec<_> = expected_brs.difference(&covered_brs).collect();
+    if !missing_brs.is_empty() {
+        return Err(format!(
+            "bundled BRs missing from provenance/golden_br.toml: {:?}",
+            missing_brs
+        )
+        .into());
+    }
+    let extra_brs: Vec<_> = covered_brs.difference(&expected_brs).collect();
+    if !extra_brs.is_empty() {
+        return Err(format!(
+            "orphan BR entries in provenance/golden_br.toml: {:?}",
+            extra_brs
+        )
+        .into());
+    }
+
+    // Enforce uncompressed footprint budget < 1.5 MB.
+    let packs_bytes = dir_bytes_recursive(&packs_dir)?;
+    let provenance_bytes = dir_bytes_recursive(&prov_dir)?;
+    let total_data_bytes = packs_bytes + provenance_bytes;
+    if total_data_bytes >= MAX_DATA_BYTES {
+        return Err(format!(
+            "uncompressed data footprint {total_data_bytes} bytes exceeds limit {MAX_DATA_BYTES} bytes"
+        )
+        .into());
+    }
+
+    Ok(VerificationSummary {
+        packs: pack_stats,
+        golden_process_count: gv.golden.len(),
+        golden_param_count: gv.golden_param.len(),
+        golden_br_count: gb.golden_br.len(),
+        packs_bytes,
+        provenance_bytes,
+        total_data_bytes,
+        process_table_refs,
+        br_table_refs,
+    })
+}
+
+fn validate_provenance_meta(
+    label: &str,
+    source_ref: &str,
+    table_ref: &str,
+    doi: Option<&str>,
+    arxiv: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
+    if source_ref.trim().is_empty() {
+        return Err(format!("provenance entry '{label}' has empty source_ref").into());
+    }
+    if table_ref.trim().is_empty() {
+        return Err(format!("provenance entry '{label}' has empty table_ref").into());
+    }
+    let has_doi = doi.is_some_and(|s| !s.trim().is_empty());
+    let has_arxiv = arxiv.is_some_and(|s| !s.trim().is_empty());
+    if !has_doi && !has_arxiv {
+        return Err(format!("provenance entry '{label}' must declare doi or arxiv").into());
+    }
+    Ok(())
+}
+
+/// Strictly validate BibTeX entry header (`@article{<key>,` or `@techreport{<key>,`),
+/// balanced braces, and core fields (`title`, `year`).
+fn validate_bibtex(expected_key: &str, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    let expected_article = format!("@article{{{expected_key},");
+    let expected_techrep = format!("@techreport{{{expected_key},");
+    if !trimmed.starts_with(&expected_article) && !trimmed.starts_with(&expected_techrep) {
+        return Err(format!(
+            "must start with '@article{{{expected_key},' or '@techreport{{{expected_key},'"
+        ));
+    }
+    let mut depth: i32 = 0;
+    let mut closed_at_end = false;
+    let total_chars = trimmed.chars().count();
+    for (idx, ch) in trimmed.chars().enumerate() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("unbalanced closing '}'".to_string());
+                }
+                if depth == 0 {
+                    if idx + 1 == total_chars {
+                        closed_at_end = true;
+                    } else {
+                        return Err("trailing characters after closing '}'".to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 || !closed_at_end {
+        return Err("unbalanced braces in bibtex".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.contains("title") || !lower.contains("year") {
+        return Err("bibtex entry must include 'title' and 'year' fields".to_string());
+    }
+    Ok(())
+}
+
+pub fn process_grid_desc(grid: &ProcessGrid) -> String {
+    match grid {
+        ProcessGrid::Scalar(_) => "scalar (1)".to_string(),
+        ProcessGrid::Grid1D(g) => {
+            let n = g.nodes_x().len();
+            let noun = if n == 1 { "node" } else { "nodes" };
+            format!("1D `{}` ({n} {noun})", g.axis.name)
+        }
+        ProcessGrid::RectilinearND(g) => format!("{}D rectilinear", g.axes.len()),
+        ProcessGrid::DiscreteND(g) => format!("{}D discrete", g.axes.len()),
+    }
+}
+
+fn verify_native_conversion(
+    label: &str,
+    native_val: f64,
+    native_unit: &str,
+    printed_pb: f64,
+) -> Result<(), Box<dyn Error>> {
+    let factor = match native_unit {
+        "mb" => 1.0e9,
+        "nb" => 1.0e3,
+        "pb" => 1.0,
+        "fb" => 1.0e-3,
+        other => {
+            return Err(
+                format!("provenance entry '{label}' has unknown native_unit '{other}'").into(),
+            );
+        }
+    };
+    let expected_pb = native_val * factor;
+    let rel = (expected_pb - printed_pb).abs() / printed_pb.abs().max(1e-30);
+    if rel > 1e-12 {
+        return Err(format!(
+            "provenance entry '{label}' native_value {native_val} {native_unit} ({expected_pb} pb) disagrees with printed {printed_pb} pb"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn dir_bytes_recursive(dir: &Path) -> Result<u64, Box<dyn Error>> {
+    let mut total = 0u64;
+    for path in collect_files_recursive(dir)? {
+        total += fs::metadata(&path)?.len();
+    }
+    Ok(total)
+}
+
+fn collect_files_recursive(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut files = Vec::new();
+    if !dir.exists() {
+        return Ok(files);
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
+        .map(|res| res.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            files.extend(collect_files_recursive(&path)?);
+        } else if path.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}

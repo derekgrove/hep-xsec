@@ -1,0 +1,365 @@
+use std::collections::BTreeSet;
+use std::error::Error;
+use std::fmt::Write as _;
+use std::fs;
+
+use hep_xsec::process::BranchingRatioGrid;
+use hep_xsec::{ChargeConjugate, EwTreatment};
+
+use crate::verify::{process_grid_desc, repo_root, run_verification, MAX_DATA_BYTES};
+
+pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
+    let summary = run_verification()?;
+    let root = repo_root()?;
+    let docs_dir = root.join("docs");
+    fs::create_dir_all(&docs_dir)?;
+
+    let mut md = String::new();
+    writeln!(md, "# hep-xsec Verification & Provenance Report")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "This document is generated deterministically by `cargo run --offline -p xtask -- verification-report`"
+    )?;
+    writeln!(
+        md,
+        "from the curated, open-licensed (`CC-BY-4.0` / `CC0-1.0`) physics reference packs in"
+    )?;
+    writeln!(
+        md,
+        "`crates/hep-xsec-data/` and their 1-to-1 value-as-printed provenance ledgers."
+    )?;
+    writeln!(md)?;
+
+    // ------------------------------------------------------------------------
+    // 1. Bundled Pack Summary
+    // ------------------------------------------------------------------------
+    let total_processes: usize = summary.packs.iter().map(|p| p.pack.processes.len()).sum();
+    let total_brs: usize = summary
+        .packs
+        .iter()
+        .map(|p| p.pack.branching_ratios.len())
+        .sum();
+    let total_csvs: usize = summary.packs.iter().map(|p| p.csv_count).sum();
+    let total_sources: usize = summary.packs.iter().map(|p| p.pack.sources.len()).sum();
+
+    writeln!(md, "## 1. Bundled Pack Inventory")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "| Pack | Edition | License | Processes | Unique Slugs | BRs | CSV Tables | Uncompressed Bytes | Superseded By |"
+    )?;
+    writeln!(
+        md,
+        "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |"
+    )?;
+    for ps in &summary.packs {
+        let unique_slugs: BTreeSet<&str> = ps
+            .pack
+            .processes
+            .iter()
+            .map(|p| p.id.slug.as_str())
+            .collect();
+        let sup = ps.superseded_by.as_deref().unwrap_or("—");
+        writeln!(
+            md,
+            "| `{}` | `{}` | `{}` | {} | {} | {} | {} | {} | {} |",
+            ps.id,
+            ps.edition,
+            ps.license,
+            ps.pack.processes.len(),
+            unique_slugs.len(),
+            ps.pack.branching_ratios.len(),
+            ps.csv_count,
+            ps.pack_bytes,
+            sup
+        )?;
+    }
+    writeln!(md)?;
+    writeln!(
+        md,
+        "- **Totals:** {} bundled packs, {} primary bibliographic sources, {} process records, {} branching ratios, {} CSV tables.",
+        summary.packs.len(),
+        total_sources,
+        total_processes,
+        total_brs,
+        total_csvs
+    )?;
+    writeln!(
+        md,
+        "- **Uncompressed footprint:** `packs/` = {} bytes, `provenance/` = {} bytes, **total = {} bytes ({:.1} KB)** — well under the `{}` byte (1.5 MB) cap.",
+        summary.packs_bytes,
+        summary.provenance_bytes,
+        summary.total_data_bytes,
+        (summary.total_data_bytes as f64) / 1024.0,
+        MAX_DATA_BYTES
+    )?;
+    writeln!(
+        md,
+        "- **Provenance ledger coverage:** **100% 1-to-1** across all {} bundled processes (`golden_values.toml`: {} `[[golden]]` + {} `[[golden_param]]` exact-node checks) and all {} bundled branching ratios (`golden_br.toml`: {} `[[golden_br]]` exact checks).",
+        total_processes,
+        summary.golden_process_count,
+        summary.golden_param_count,
+        total_brs,
+        summary.golden_br_count
+    )?;
+    writeln!(md)?;
+
+    // ------------------------------------------------------------------------
+    // 2. Licensing & Scope Policy
+    // ------------------------------------------------------------------------
+    writeln!(md, "## 2. Licensing & Primary-Source Policy")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "- Every bundled pack in `crates/hep-xsec-data` is strictly `CC-BY-4.0` or `CC0-1.0` and transcribed directly from primary open-access publications (PDG, CERN Yellow Report 4, LHCHWG-2024-001, and LHCTopWG / SCOAP3 primary papers)."
+    )?;
+    writeln!(
+        md,
+        "- No third-party aggregate databases or copyleft/unlicensed repositories are vendored."
+    )?;
+    writeln!(
+        md,
+        "- Multi-point Higgs mass grids (`m_H in [120, 130] GeV`) and top-mass scans tabulate **only** published working-group knots with zero extrapolation beyond published bounds."
+    )?;
+    writeln!(
+        md,
+        "- Reproducible PDG branching-ratio subset extraction is documented in `xtask/scripts/extract_pdg_br.py` (supporting both the official `pdg` Python API and local CSV snapshots)."
+    )?;
+    writeln!(md)?;
+
+    // ------------------------------------------------------------------------
+    // 3. Per-Pack Citations, Inputs & Tables
+    // ------------------------------------------------------------------------
+    writeln!(md, "## 3. Per-Pack Verification & Primary Citations")?;
+    writeln!(md)?;
+
+    for ps in &summary.packs {
+        writeln!(md, "### `{}@{}` (`{}`)", ps.id, ps.edition, ps.license)?;
+        writeln!(md)?;
+        if let Some(sup) = &ps.superseded_by {
+            writeln!(
+                md,
+                "> Note: Marked `superseded_by = \"{sup}\"` (triggers `XS017` info lint when newer edition overlays are available)."
+            )?;
+            writeln!(md)?;
+        }
+
+        writeln!(md, "#### Primary Sources")?;
+        writeln!(md)?;
+        writeln!(md, "| Key | DOI | arXiv | Reference URL |")?;
+        writeln!(md, "| :--- | :--- | :--- | :--- |")?;
+        for (key, src) in &ps.pack.sources {
+            let doi = src
+                .doi
+                .as_deref()
+                .map(|d| format!("`{d}`"))
+                .unwrap_or_else(|| "—".to_string());
+            let arxiv = src
+                .arxiv
+                .as_deref()
+                .map(|a| format!("`arXiv:{a}`"))
+                .unwrap_or_else(|| "—".to_string());
+            let url = src
+                .url
+                .as_deref()
+                .or(src.see_also.as_deref())
+                .unwrap_or("—");
+            writeln!(md, "| `{key}` | {doi} | {arxiv} | {url} |")?;
+        }
+        writeln!(md)?;
+
+        if !ps.pack.processes.is_empty() {
+            writeln!(
+                md,
+                "#### Cross-Section Processes ({})",
+                ps.pack.processes.len()
+            )?;
+            writeln!(md)?;
+            writeln!(
+                md,
+                "| Process | `sqrt(s)` [TeV] | Order | PDF Set | `m_top` [GeV] | CC | EW | Unit | Grid | Source | Provenance Table |"
+            )?;
+            writeln!(
+                md,
+                "| :--- | ---: | :--- | :--- | ---: | :--- | :--- | :--- | :--- | :--- | :--- |"
+            )?;
+            for proc in &ps.pack.processes {
+                let pdf = proc.inputs.pdf.as_deref().unwrap_or("—");
+                let mtop = proc
+                    .inputs
+                    .m_top
+                    .map(|m| format!("{m:.1}"))
+                    .unwrap_or_else(|| "—".to_string());
+                let cc = match proc.cc {
+                    ChargeConjugate::SelfConjugate => "self",
+                    ChargeConjugate::Included => "included",
+                    ChargeConjugate::Excluded => "excluded",
+                };
+                let ew = match proc.ew {
+                    EwTreatment::None => "none",
+                    EwTreatment::IncludedMultiplicative => "incl:mult",
+                    EwTreatment::IncludedAdditive => "incl:add",
+                };
+                let nodes = process_grid_desc(&proc.grid);
+                let tref = summary
+                    .process_table_refs
+                    .get(&(
+                        ps.id.clone(),
+                        ps.edition.clone(),
+                        proc.id.to_string(),
+                        proc.sqrt_s.gev(),
+                    ))
+                    .map(String::as_str)
+                    .unwrap_or("—");
+                writeln!(
+                    md,
+                    "| `{}` | {:.1} | {} | `{}` | {} | `{}` | `{}` | `{}` | {} | `{}` | {} |",
+                    proc.id,
+                    proc.sqrt_s.tev(),
+                    proc.order.label,
+                    pdf,
+                    mtop,
+                    cc,
+                    ew,
+                    proc.native_unit,
+                    nodes,
+                    proc.source,
+                    tref
+                )?;
+            }
+            writeln!(md)?;
+        }
+
+        if !ps.pack.branching_ratios.is_empty() {
+            writeln!(
+                md,
+                "#### Branching Ratios ({})",
+                ps.pack.branching_ratios.len()
+            )?;
+            writeln!(md)?;
+            writeln!(
+                md,
+                "| Branching Ratio | Tag | Kind / Nodes | Source | Provenance Table |"
+            )?;
+            writeln!(md, "| :--- | :--- | :--- | :--- | :--- |")?;
+            for br in &ps.pack.branching_ratios {
+                let kind = match &br.value {
+                    BranchingRatioGrid::Scalar { .. } => "scalar (1)".to_string(),
+                    BranchingRatioGrid::Grid1D { axis, nodes_x, .. } => {
+                        format!("1D `{}` ({} nodes)", axis.name, nodes_x.len())
+                    }
+                };
+                let tref = summary
+                    .br_table_refs
+                    .get(&(ps.id.clone(), ps.edition.clone(), br.id.to_string()))
+                    .map(String::as_str)
+                    .unwrap_or("—");
+                writeln!(
+                    md,
+                    "| `{}` | `{}` | {} | `{}` | {} |",
+                    br.id, br.br_source_tag, kind, br.source, tref
+                )?;
+            }
+            writeln!(md)?;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. Primary-Source Verification Notes
+    // ------------------------------------------------------------------------
+    writeln!(md, "## 4. Primary-Source Transcription Notes")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "- **LHCHWG YR4 four-lepton BR (`lhc-higgs-wg@yr4`):** Direct extraction from the CERN YR4 branching-ratio tables (`CERNYellowReportPageBR`, `arXiv:1610.07922`) gives `BR(H -> 4e) = 3.280e-5`, `BR(H -> 2e2mu) = 5.947e-5`, and `BR(H -> 4l, l=e,mu) = 1.251e-4` at `m_H = 125.09 GeV` (`2 * 3.280e-5 + 5.947e-5 = 1.2507e-4`)."
+    )?;
+    writeln!(
+        md,
+        "- **PDG 2026 tau & top BRs (`pdg-br@2026`):** W and Z boson branching ratios remain unchanged from PDG 2024 (`Phys. Rev. D 110, 030001 (2024)`), while top quark and tau lepton branching ratios reflect the PDG 2026 summary tables (`Int. J. Mod. Phys. A 41, 2630011 (2026)`, including `tau -> e nu nubar = 0.1785 +/- 0.0004` and `tau -> mu nu nubar = 0.1737 +/- 0.0004`)."
+    )?;
+    writeln!(
+        md,
+        "- **LHCTopWG single-top s-channel (`lhc-top@2022.07`):** Recorded to the full 3-decimal printed precision of `SingleTopNNLORef` (`11.073 pb` at 13 TeV; `11.778 pb` at 13.6 TeV)."
+    )?;
+    writeln!(
+        md,
+        "- **LHCTopWG four-top (`lhc-top@2022.07:tttt`):** Adopts the LHCTopWG `FourTopReferenceCrossSections` recommendation from van Beekveld et al., `JHEP 10 (2025) 209` (`arXiv:2505.10381`, SCOAP3 `CC-BY-4.0`, Table 1, `mu_0 = Q/2`): `10.16 fb (+15.7% / -14.8%)` at 13 TeV and `12.00 fb (+15.8% / -14.9%)` at 13.6 TeV."
+    )?;
+    writeln!(
+        md,
+        "- **Mixed input-scheme testability (`XS016`):** `lhc-top:ttw` explicitly records its published input scheme (`NNPDF3.1-luxqed`, `m_top = 173.2 GeV`, `arXiv:2306.16311` Table I), distinct from the `PDF4LHC21_40_pdfas` / `m_top = 172.5 GeV` scheme of `ttbar`, single-top, and `ttz`."
+    )?;
+    writeln!(md)?;
+
+    // ------------------------------------------------------------------------
+    // 5. Independent Reproducible Verification Commands
+    // ------------------------------------------------------------------------
+    writeln!(md, "## 5. Independent Verification Commands")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "Any physicist or Analysis Review Committee (ARC) referee can independently reproduce every check offline with zero network access:"
+    )?;
+    writeln!(md)?;
+    writeln!(md, "```bash")?;
+    writeln!(
+        md,
+        "# 1. Verify SPDX licenses, BibTeX sources, alias uniqueness, 1-to-1 golden"
+    )?;
+    writeln!(
+        md,
+        "#    bit-exact printed digits, and < 1.5 MB uncompressed data budget:"
+    )?;
+    writeln!(md, "cargo run --offline -p xtask -- verify-packs")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "# 2. Verify Draft 2020-12 JSON Schemas in schemas/ match the codebase:"
+    )?;
+    writeln!(
+        md,
+        "cargo run --offline -p xtask -- generate-schemas --check"
+    )?;
+    writeln!(md)?;
+    writeln!(md, "# 3. Regenerate this verification & provenance report:")?;
+    writeln!(md, "cargo run --offline -p xtask -- verification-report")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "# 4. Run all public verification test suites (Phase-0 invariants, golden"
+    )?;
+    writeln!(
+        md,
+        "#    provenance audit, physics cross-checks, end-to-end workflows,"
+    )?;
+    writeln!(
+        md,
+        "#    double-counting matrix, witness checks, uncertainty algebra, strict schema):"
+    )?;
+    writeln!(md, "cargo test --offline --workspace --all-targets")?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "# 5. Verify canonical lock determinism even under serde_json/preserve_order:"
+    )?;
+    writeln!(
+        md,
+        "cargo test --offline -p hep-xsec --features test-preserve-order"
+    )?;
+    writeln!(md)?;
+    writeln!(
+        md,
+        "# 6. Enforce formatting and zero compiler/clippy warnings:"
+    )?;
+    writeln!(md, "cargo fmt --all -- --check")?;
+    writeln!(
+        md,
+        "cargo clippy --offline --workspace --all-targets --all-features -- -D warnings"
+    )?;
+    writeln!(md, "```")?;
+
+    let out_path = docs_dir.join("VERIFICATION.md");
+    fs::write(&out_path, &md)?;
+    Ok(out_path.display().to_string())
+}

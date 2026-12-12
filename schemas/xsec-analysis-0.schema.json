@@ -1,0 +1,446 @@
+{
+  "$defs": {
+    "AnalysisDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "params": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "sqrt_s_tev": {
+          "maximum": 200.0,
+          "minimum": 1.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "BrTerm": {
+      "oneOf": [
+        {
+          "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`).",
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "value": {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            }
+          },
+          "required": [
+            "value",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ChargeConjugate": {
+      "description": "Charge-conjugate disposition: 'self' (self-conjugate), 'included' (t+tbar / W+W-), or 'excluded' (single charge).",
+      "enum": [
+        "self",
+        "included",
+        "excluded"
+      ],
+      "type": "string"
+    },
+    "FamilySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "expect": {
+          "$ref": "#/$defs/MonotonicityExpect"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "ordered_by": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "pattern": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "pattern",
+        "ordered_by",
+        "expect"
+      ],
+      "type": "object"
+    },
+    "GeneratorWitness": {
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "xsec_pb"
+          ]
+        },
+        {
+          "required": [
+            "xsec_fb"
+          ]
+        },
+        {
+          "required": [
+            "xsec_nb"
+          ]
+        },
+        {
+          "required": [
+            "xsec_mb"
+          ]
+        }
+      ],
+      "properties": {
+        "includes": {
+          "items": {
+            "$ref": "#/$defs/IncludeTag"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "lhe_level": {
+          "default": false,
+          "type": "boolean"
+        },
+        "matching": {
+          "$ref": "#/$defs/MatchingScheme"
+        },
+        "signed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "source": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "xsec_fb": {
+          "type": "number"
+        },
+        "xsec_mb": {
+          "type": "number"
+        },
+        "xsec_nb": {
+          "type": "number"
+        },
+        "xsec_pb": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "source"
+      ],
+      "type": "object"
+    },
+    "IncludeTag": {
+      "description": "Factor already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity, with optional ':detail').",
+      "pattern": "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$",
+      "type": "string"
+    },
+    "LintLevel": {
+      "enum": [
+        "allow",
+        "info",
+        "warn",
+        "deny"
+      ],
+      "type": "string"
+    },
+    "LintSuppression": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "rule": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "MatchingScheme": {
+      "default": "unknown",
+      "enum": [
+        "none",
+        "mlm",
+        "fxfx",
+        "ckkw",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "MonotonicityExpect": {
+      "enum": [
+        "decreasing",
+        "increasing"
+      ],
+      "type": "string"
+    },
+    "OverrideSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "expect": {
+          "$ref": "#/$defs/OverrideValue"
+        },
+        "expect_rel_tol": {
+          "default": 1e-6,
+          "minimum": 0,
+          "type": "number"
+        },
+        "reason": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sample": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "set": {
+          "$ref": "#/$defs/OverrideValue"
+        },
+        "source": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "sample",
+        "set",
+        "reason",
+        "source"
+      ],
+      "type": "object"
+    },
+    "OverrideValue": {
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "xsec_pb"
+          ]
+        },
+        {
+          "required": [
+            "xsec_fb"
+          ]
+        },
+        {
+          "required": [
+            "xsec_nb"
+          ]
+        },
+        {
+          "required": [
+            "xsec_mb"
+          ]
+        }
+      ],
+      "properties": {
+        "xsec_fb": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "xsec_mb": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "xsec_nb": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "xsec_pb": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "RouteRule": {
+      "additionalProperties": false,
+      "properties": {
+        "params": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "pattern": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "process": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern",
+        "process"
+      ],
+      "type": "object"
+    },
+    "SampleSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_lints": {
+          "items": {
+            "$ref": "#/$defs/LintSuppression"
+          },
+          "type": "array"
+        },
+        "br": {
+          "items": {
+            "$ref": "#/$defs/BrTerm"
+          },
+          "type": "array"
+        },
+        "campaign": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "cc": {
+          "$ref": "#/$defs/ChargeConjugate"
+        },
+        "dataset": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "declared_xsec_pb": {
+          "type": "number"
+        },
+        "filter_eff": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "generator": {
+          "$ref": "#/$defs/GeneratorWitness"
+        },
+        "k_ew": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "k_factor": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "multiplicity": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "partition": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "process": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "region": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sqrt_s_tev": {
+          "maximum": 200.0,
+          "minimum": 1.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://hep-xsec.org/schemas/xsec-analysis-0.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Strict schema for declarative analysis cross-section manifests (`xsec.toml`).",
+  "properties": {
+    "defaults": {
+      "$ref": "#/$defs/AnalysisDefaults"
+    },
+    "family": {
+      "items": {
+        "$ref": "#/$defs/FamilySpec"
+      },
+      "type": "array"
+    },
+    "lint": {
+      "additionalProperties": {
+        "$ref": "#/$defs/LintLevel"
+      },
+      "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS018`) or rule name.",
+      "type": "object"
+    },
+    "overlays": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "override": {
+      "items": {
+        "$ref": "#/$defs/OverrideSpec"
+      },
+      "type": "array"
+    },
+    "packs": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "route": {
+      "items": {
+        "$ref": "#/$defs/RouteRule"
+      },
+      "type": "array"
+    },
+    "sample": {
+      "items": {
+        "$ref": "#/$defs/SampleSpec"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": "xsec-analysis/0"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "title": "hep-xsec Analysis Manifest (xsec-analysis/0)",
+  "type": "object"
+}

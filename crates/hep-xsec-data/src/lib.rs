@@ -17,6 +17,110 @@ pub struct BundledPack {
     pub tables: &'static [(&'static str, &'static str)],
 }
 
+const YR4_TABLES: &[(&str, &str)] = &[
+    (
+        "tables/ggf_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/ggf_13tev.csv"),
+    ),
+    (
+        "tables/vbf_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/vbf_13tev.csv"),
+    ),
+    (
+        "tables/wh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/wh_13tev.csv"),
+    ),
+    (
+        "tables/wph_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/wph_13tev.csv"),
+    ),
+    (
+        "tables/wmh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/wmh_13tev.csv"),
+    ),
+    (
+        "tables/zh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/zh_13tev.csv"),
+    ),
+    (
+        "tables/ggzh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/ggzh_13tev.csv"),
+    ),
+    (
+        "tables/tth_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/tth_13tev.csv"),
+    ),
+    (
+        "tables/th_tchan_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/th_tchan_13tev.csv"),
+    ),
+    (
+        "tables/th_schan_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/th_schan_13tev.csv"),
+    ),
+    (
+        "tables/bbh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/bbh_13tev.csv"),
+    ),
+    (
+        "tables/br_h_to_bb.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_bb.csv"),
+    ),
+    (
+        "tables/br_h_to_tautau.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_tautau.csv"),
+    ),
+    (
+        "tables/br_h_to_mumu.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_mumu.csv"),
+    ),
+    (
+        "tables/br_h_to_gamgam.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_gamgam.csv"),
+    ),
+    (
+        "tables/br_h_to_zgam.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_zgam.csv"),
+    ),
+    (
+        "tables/br_h_to_ww.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_ww.csv"),
+    ),
+    (
+        "tables/br_h_to_zz.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_zz.csv"),
+    ),
+    (
+        "tables/br_h_to_4e.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_4e.csv"),
+    ),
+    (
+        "tables/br_h_to_2e2mu.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_2e2mu.csv"),
+    ),
+    (
+        "tables/br_h_to_4l.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_4l.csv"),
+    ),
+    (
+        "tables/br_h_to_4l_emt.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_4l_emt.csv"),
+    ),
+    (
+        "tables/br_h_to_2l2nu.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_2l2nu.csv"),
+    ),
+    (
+        "tables/br_h_to_2l2nu_emt.csv",
+        include_str!("../packs/lhc-higgs-wg/yr4/tables/br_h_to_2l2nu_emt.csv"),
+    ),
+];
+
+const INTERIM_2024_TABLES: &[(&str, &str)] = &[(
+    "tables/ggf_13p6tev.csv",
+    include_str!("../packs/lhc-higgs-wg/interim-2024/tables/ggf_13p6tev.csv"),
+)];
+
 /// All cumulative immutable pack editions embedded in this build.
 pub const ALL_PACKS: &[BundledPack] = &[
     BundledPack {
@@ -41,7 +145,7 @@ pub const ALL_PACKS: &[BundledPack] = &[
         license: "CC-BY-4.0",
         superseded_by: Some("lhc-higgs-wg@r5-2026"),
         content: include_str!("../packs/lhc-higgs-wg/yr4/pack.toml"),
-        tables: &[],
+        tables: YR4_TABLES,
     },
     BundledPack {
         id: "lhc-higgs-wg",
@@ -49,6 +153,6 @@ pub const ALL_PACKS: &[BundledPack] = &[
         license: "CC-BY-4.0",
         superseded_by: Some("lhc-higgs-wg@r5-2026"),
         content: include_str!("../packs/lhc-higgs-wg/interim-2024/pack.toml"),
-        tables: &[],
+        tables: INTERIM_2024_TABLES,
     },
 ];

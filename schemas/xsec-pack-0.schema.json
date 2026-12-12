@@ -1,0 +1,511 @@
+{
+  "$defs": {
+    "AxisSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "scale": {
+          "enum": [
+            "log",
+            "linear"
+          ],
+          "type": "string"
+        },
+        "unit": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "scale"
+      ],
+      "type": "object"
+    },
+    "BranchingRatio": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "axes": {
+          "items": {
+            "$ref": "#/$defs/AxisSpec"
+          },
+          "maxItems": 1,
+          "type": "array"
+        },
+        "br_source": {
+          "default": "pdg",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9_.-]*$",
+          "type": "string"
+        },
+        "interp": {
+          "$ref": "#/$defs/InterpMethod"
+        },
+        "points": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "source": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "table": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "unc": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ScalarUnc"
+            },
+            {
+              "$ref": "#/$defs/GridUncSpec"
+            }
+          ]
+        },
+        "value": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ChargeConjugate": {
+      "description": "Charge-conjugate disposition: 'self' (self-conjugate), 'included' (t+tbar / W+W-), or 'excluded' (single charge).",
+      "enum": [
+        "self",
+        "included",
+        "excluded"
+      ],
+      "type": "string"
+    },
+    "EwTreatment": {
+      "default": "none",
+      "enum": [
+        "none",
+        "included:multiplicative",
+        "included:additive"
+      ],
+      "type": "string"
+    },
+    "GridUncSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "correlations": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "kind": {
+          "$ref": "#/$defs/UncKind"
+        },
+        "total_rule": {
+          "$ref": "#/$defs/TotalRule"
+        }
+      },
+      "required": [
+        "kind",
+        "total_rule"
+      ],
+      "type": "object"
+    },
+    "IncludeTag": {
+      "description": "Factor already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity, with optional ':detail').",
+      "pattern": "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$",
+      "type": "string"
+    },
+    "Inputs": {
+      "additionalProperties": false,
+      "properties": {
+        "alphas": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "m_top": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "pdf": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "scale": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "InterpMethod": {
+      "default": "pchip",
+      "enum": [
+        "pchip",
+        "linear",
+        "none"
+      ],
+      "type": "string"
+    },
+    "Order": {
+      "additionalProperties": false,
+      "description": "Structured perturbative order descriptor (never treated as a scalar total order).",
+      "properties": {
+        "approx": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ew": {
+          "enum": [
+            "lo",
+            "nlo"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "qcd": {
+          "enum": [
+            "lo",
+            "nlo",
+            "nnlo",
+            "n3lo"
+          ],
+          "type": "string"
+        },
+        "resum": {
+          "enum": [
+            "ll",
+            "nll",
+            "nnll",
+            "n3ll"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "Process": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "aliases": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "axes": {
+          "items": {
+            "$ref": "#/$defs/AxisSpec"
+          },
+          "type": "array"
+        },
+        "cc": {
+          "$ref": "#/$defs/ChargeConjugate"
+        },
+        "columns": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ew": {
+          "$ref": "#/$defs/EwTreatment"
+        },
+        "id": {
+          "pattern": "^[a-z0-9][a-z0-9_.-]*$",
+          "type": "string"
+        },
+        "includes": {
+          "items": {
+            "$ref": "#/$defs/IncludeTag"
+          },
+          "type": "array"
+        },
+        "initial": {
+          "default": "pp",
+          "type": "string"
+        },
+        "inputs": {
+          "$ref": "#/$defs/Inputs"
+        },
+        "interp": {
+          "$ref": "#/$defs/InterpMethod"
+        },
+        "order": {
+          "$ref": "#/$defs/Order"
+        },
+        "points": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "signed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "source": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sqrt_s_tev": {
+          "maximum": 200.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "table": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "unc": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ScalarUnc"
+            },
+            {
+              "$ref": "#/$defs/GridUncSpec"
+            }
+          ]
+        },
+        "unit": {
+          "$ref": "#/$defs/XsecUnit"
+        },
+        "value": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "sqrt_s_tev",
+        "cc",
+        "order",
+        "source",
+        "unit"
+      ],
+      "type": "object"
+    },
+    "ScalarUnc": {
+      "additionalProperties": false,
+      "properties": {
+        "alphas": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "ew": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "extra": {
+          "additionalProperties": {
+            "$ref": "#/$defs/UncPair"
+          },
+          "type": "object"
+        },
+        "kind": {
+          "$ref": "#/$defs/UncKind"
+        },
+        "m_top": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "mc_stat": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "pdf": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "pdf_alphas": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "scale": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "total": {
+          "$ref": "#/$defs/UncPair"
+        },
+        "total_rule": {
+          "$ref": "#/$defs/TotalRule"
+        }
+      },
+      "required": [
+        "kind",
+        "total_rule"
+      ],
+      "type": "object"
+    },
+    "SourceEntry": {
+      "additionalProperties": false,
+      "description": "Primary publication bibliographic source record.",
+      "properties": {
+        "arxiv": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "bibtex": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "doi": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "key": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "see_also": {
+          "format": "uri",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "TotalRule": {
+      "enum": [
+        "quadrature",
+        "linear",
+        "envelope",
+        "given"
+      ],
+      "type": "string"
+    },
+    "UncKind": {
+      "enum": [
+        "rel",
+        "rel_percent",
+        "abs"
+      ],
+      "type": "string"
+    },
+    "UncPair": {
+      "additionalProperties": false,
+      "properties": {
+        "correlation": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "down": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "down",
+        "up"
+      ],
+      "type": "object"
+    },
+    "XsecUnit": {
+      "enum": [
+        "mb",
+        "nb",
+        "pb",
+        "fb"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://hep-xsec.org/schemas/xsec-pack-0.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Strict schema for physics cross-section and branching-ratio reference packs in hep-xsec. Unknown fields are rejected except `x-*` extension namespaces.",
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "br": {
+      "items": {
+        "$ref": "#/$defs/BranchingRatio"
+      },
+      "type": "array"
+    },
+    "edition": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[a-z0-9][a-z0-9_.-]*$",
+      "type": "string"
+    },
+    "license": {
+      "description": "SPDX license identifier (bundled hep-xsec-data packs strictly require CC-BY-4.0 or CC0-1.0).",
+      "minLength": 1,
+      "type": "string"
+    },
+    "process": {
+      "items": {
+        "$ref": "#/$defs/Process"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": "xsec-pack/0"
+    },
+    "source": {
+      "items": {
+        "$ref": "#/$defs/SourceEntry"
+      },
+      "type": "array"
+    },
+    "superseded_by": {
+      "description": "Optional newer pack edition identifier (triggers XS017 STALE_PACK_EDITION info lint).",
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "id",
+    "edition",
+    "license"
+  ],
+  "title": "hep-xsec Pack Manifest (xsec-pack/0)",
+  "type": "object"
+}
