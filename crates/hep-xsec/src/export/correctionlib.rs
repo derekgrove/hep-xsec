@@ -72,14 +72,24 @@ fn format_packs_provenance(packs: &BTreeMap<String, LockedPackRef>) -> String {
         .join(", ")
 }
 
+#[inline]
+fn normalize_zero(v: f64) -> f64 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
 /// Build a deterministic variation map (`nominal`, `<key>_up`/`<key>_down`, `total_up`/`total_down`)
 /// for a single sample's central quantity (`xsec_pb` or `lumi_weight`).
 ///
 /// Key naming rule per component:
 /// - Prefer the component's explicit `correlation` tag when unique within this sample and not
 ///   colliding with reserved names (`nominal`, `total`).
-/// - If two components in the same sample share a correlation tag, disambiguate cleanly as
-///   `<tag>_<component_name>` so no variation key is ever overwritten.
+/// - If two components in the same sample share a correlation tag, emit BOTH the combined linear
+///   `<tag>_up`/`<tag>_down` variations (so uniform tag lookup across samples never hits `KeyError`)
+///   AND the disambiguated per-component `<tag>_<component_name>_up`/`down` variations.
 /// - Untagged components use `<component_name>` (disambiguating reserved collisions).
 /// - Rejects non-signed downward uncertainties `>= 1.0` with [`XsecError::InvalidUncertainty`]
 ///   rather than emitting non-positive cross sections or weights.
@@ -101,6 +111,7 @@ fn build_variation_map(
             "non-signed sample '{sample_name}' has non-positive central value {base_val}"
         )));
     }
+    let base_val = normalize_zero(base_val);
 
     let mut vars = BTreeMap::new();
     vars.insert("nominal".to_string(), base_val);
@@ -111,15 +122,64 @@ fn build_variation_map(
     u.validate()?;
     let tot = u.total()?;
 
-    // Count raw candidate prefixes across components in this sample to detect collisions.
+    // Count raw candidate prefixes across components in this sample to detect collisions,
+    // and accumulate linear sums for any correlation tag shared by multiple components.
     let mut prefix_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut shared_tag_totals: BTreeMap<&str, (usize, f64, f64)> = BTreeMap::new();
     for (comp_name, comp) in &u.components {
         let raw_prefix = comp.correlation.as_deref().unwrap_or(comp_name.as_str());
         *prefix_counts.entry(raw_prefix).or_insert(0) += 1;
+        if let Some(tag) = comp.correlation.as_deref() {
+            shared_tag_totals
+                .entry(tag)
+                .and_modify(|(cnt, dn, up)| {
+                    *cnt += 1;
+                    *dn += comp.down;
+                    *up += comp.up;
+                })
+                .or_insert((1, comp.down, comp.up));
+        }
     }
 
     let mut used_prefixes: BTreeSet<String> =
         BTreeSet::from(["nominal".to_string(), "total".to_string()]);
+
+    // When two or more components on the same sample share a correlation tag, emit the combined
+    // linear `<tag>_up` and `<tag>_down` keys alongside the disambiguated per-component keys so
+    // workflows evaluating `<tag>_up` uniformly across all samples never hit a KeyError.
+    for (tag, (count, sum_dn, sum_up)) in shared_tag_totals {
+        if count < 2 {
+            continue;
+        }
+        if !signed && sum_dn >= 1.0 {
+            return Err(XsecError::InvalidUncertainty(format!(
+                "sample '{sample_name}' combined correlation tag '{tag}' has down uncertainty {sum_dn} (>= 1.0), which would emit a non-positive value"
+            )));
+        }
+        let comb_up = normalize_zero(base_val * (1.0 + sum_up));
+        let comb_dn = normalize_zero(base_val * (1.0 - sum_dn));
+        if !comb_up.is_finite() || !comb_dn.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "correctionlib_variation",
+                value: if !comb_up.is_finite() {
+                    comb_up
+                } else {
+                    comb_dn
+                },
+                reason: "variation value must be finite",
+            });
+        }
+        if !signed && (comb_up <= 0.0 || comb_dn <= 0.0) {
+            return Err(XsecError::InvalidUncertainty(format!(
+                "sample '{sample_name}' combined correlation tag '{tag}' produced non-positive variation (down={comb_dn}, up={comb_up})"
+            )));
+        }
+        if !used_prefixes.contains(tag) {
+            used_prefixes.insert(tag.to_string());
+            vars.insert(format!("{tag}_up"), comb_up);
+            vars.insert(format!("{tag}_down"), comb_dn);
+        }
+    }
 
     for (comp_name, comp) in &u.components {
         if !signed && comp.down >= 1.0 {
@@ -157,8 +217,8 @@ fn build_variation_map(
         }
         used_prefixes.insert(prefix.clone());
 
-        let up_val = base_val * (1.0 + comp.up);
-        let dn_val = base_val * (1.0 - comp.down);
+        let up_val = normalize_zero(base_val * (1.0 + comp.up));
+        let dn_val = normalize_zero(base_val * (1.0 - comp.down));
         if !up_val.is_finite() || !dn_val.is_finite() {
             return Err(XsecError::InvalidValue {
                 field: "correctionlib_variation",
@@ -181,8 +241,8 @@ fn build_variation_map(
             tot.down
         )));
     }
-    let tot_up = base_val * (1.0 + tot.up);
-    let tot_dn = base_val * (1.0 - tot.down);
+    let tot_up = normalize_zero(base_val * (1.0 + tot.up));
+    let tot_dn = normalize_zero(base_val * (1.0 - tot.down));
     if !tot_up.is_finite() || !tot_dn.is_finite() {
         return Err(XsecError::InvalidValue {
             field: "correctionlib_total_variation",
@@ -221,6 +281,7 @@ pub fn export_correctionlib_lock(
     lock: &LockFile,
     registry: Option<&PackRegistry>,
 ) -> Result<String> {
+    crate::ledger::verify_lock_hash(lock)?;
     if let Some(reg) = registry {
         lock.verify_lock_packs(reg)?;
     }
@@ -308,6 +369,7 @@ pub fn export_correctionlib_lock(
 /// Export a [`NormLedger`] as a `correctionlib` `schema_version: 2` `CorrectionSet` JSON string
 /// mapping `(sample, era, variation) -> lumi_weight`.
 pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
+    ledger.verify_hash()?;
     if ledger.payload.samples.is_empty() {
         return Err(XsecError::ExportError(
             "normalization ledger contains no samples to export to correctionlib".to_string(),
@@ -444,7 +506,7 @@ pub fn export_correctionlib_reweight(plan: &ReweightPlan, allow_partial: bool) -
                 reason: "must be finite",
             });
         }
-        exportable.insert(name.clone(), sf);
+        exportable.insert(name.clone(), normalize_zero(sf));
     }
 
     if exportable.is_empty() {
@@ -635,10 +697,12 @@ mod tests {
         let mut lock = make_synthetic_lock();
         lock.payload.samples.get_mut("TT_22EE").unwrap().unc =
             Some(TheoryUnc::new(TotalRule::Quadrature, None, bad_comps).unwrap());
+        let lock = LockFile::from_payload(lock.payload).unwrap();
         let err = export_correctionlib_lock(&lock, None).unwrap_err();
         assert!(matches!(err, XsecError::InvalidUncertainty(_)));
 
-        // Two components sharing a tag in the same sample disambiguate cleanly.
+        // Two components sharing a tag in the same sample disambiguate cleanly AND emit
+        // the combined linear `<tag>_up`/`<tag>_down` keys for uniform cross-sample lookup.
         let mut shared = BTreeMap::new();
         shared.insert(
             "scale_a".to_string(),
@@ -648,11 +712,28 @@ mod tests {
             "scale_b".to_string(),
             UncComponent::new(0.02, 0.03, Some("shared".into())).unwrap(),
         );
+        let mut lock = make_synthetic_lock();
         lock.payload.samples.get_mut("TT_22EE").unwrap().unc =
             Some(TheoryUnc::new(TotalRule::Quadrature, None, shared).unwrap());
+        let lock = LockFile::from_payload(lock.payload).unwrap();
         let json_str = export_correctionlib_lock(&lock, None).unwrap();
-        assert!(json_str.contains("shared_scale_a_up"));
-        assert!(json_str.contains("shared_scale_b_up"));
+        let v: Value = serde_json::from_str(&json_str).unwrap();
+        let vars: BTreeMap<String, f64> = v["corrections"][0]["data"]["content"][0]["value"]
+            ["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["key"].as_str().unwrap().to_string(),
+                    item["value"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert!(vars.contains_key("shared_scale_a_up"));
+        assert!(vars.contains_key("shared_scale_b_up"));
+        assert!((vars["shared_up"] - 923.6 * 1.07).abs() < 1e-9);
+        assert!((vars["shared_down"] - 923.6 * 0.93).abs() < 1e-9);
     }
 
     #[cfg(feature = "bundled-packs")]
@@ -717,27 +798,26 @@ params = { m_h = 125.045 }
                 refs: vec!["Czakon:2013goa".into()],
             },
         );
-        let ledger = NormLedger {
+        let ledger = NormLedger::from_payload(NormLedgerPayload {
             schema: "xsec-ledger/0".into(),
-            ledger_sha256: "b".repeat(64),
-            payload: NormLedgerPayload {
-                schema: "xsec-ledger/0".into(),
-                lock_sha256: "c".repeat(64),
-                packs: BTreeMap::new(),
-                eras_inv_pb: BTreeMap::from([("2022EE".into(), 26670.0)]),
-                samples,
-                total_expected_yield: 923.6 * 26670.0,
-                correlated_yield_shifts: BTreeMap::new(),
-                total_correlated_yield_shift: None,
-                suppressed_lints: Vec::new(),
-            },
-            meta: BTreeMap::new(),
-        };
+            lock_sha256: "c".repeat(64),
+            packs: BTreeMap::new(),
+            eras_inv_pb: BTreeMap::from([("2022EE".into(), 26670.0)]),
+            samples,
+            total_expected_yield: 923.6 * 26670.0,
+            correlated_yield_shifts: BTreeMap::new(),
+            total_correlated_yield_shift: None,
+            suppressed_lints: Vec::new(),
+        })
+        .unwrap();
 
         let out = export_correctionlib_ledger(&ledger).unwrap();
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["schema_version"], 2);
-        assert!(v["description"].as_str().unwrap().contains(&"b".repeat(64)));
+        assert!(v["description"]
+            .as_str()
+            .unwrap()
+            .contains(&ledger.ledger_sha256));
         assert!(v["description"].as_str().unwrap().contains(&"c".repeat(64)));
         let corr = &v["corrections"][0];
         assert_eq!(corr["name"], "lumi_weight");
