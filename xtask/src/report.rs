@@ -333,7 +333,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships four standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:"
+        "In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships five standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:"
     )?;
     writeln!(md)?;
     writeln!(md, "| Test Suite | Audit Coverage |")?;
@@ -341,6 +341,10 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(
         md,
         "| `public_provenance_audit.rs` | Honest per-pack/per-source SPDX licenses, parseable LaTeX-clean BibTeX, explicit `pdf`/`m_top` inputs, 100% `[origin]`/`symbol` coverage, 1-to-1 bit-exact (`to_bits()`) golden central + uncertainty matching, Analysis Note LaTeX `\\caption` SHA-256 stamping, override & suppressed-lint footnotes, 1-to-1 `\\cite{{...}}` <-> `.bib` resolution, and clean JSON/CSV exports. |"
+    )?;
+    writeln!(
+        md,
+        "| `public_explain_provenance.rs` | Provenance and derivation verification: 100% bundled source/locator/printed-digit audit, self-checking `Derivation::recompute_value()` bit-identity across scalar, exact-node, off-node, `BR^2`, override, and generator-anchored samples, standalone lock `explain` without a registry, honest missing-locator reporting (zero fabrication), LaTeX escaping hygiene, and five canonical text snapshots. |"
     )?;
     writeln!(
         md,
@@ -363,10 +367,16 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "Any physicist or Analysis Review Committee (ARC) referee can independently reproduce every check offline with zero network access:"
+        "Any physicist or Analysis Review Committee (ARC) referee can independently reproduce every check with pinned `Cargo.lock` dependencies (run `cargo fetch --locked` once on a fresh clone if you want to pass `--offline` afterwards):"
     )?;
     writeln!(md)?;
     writeln!(md, "```bash")?;
+    writeln!(
+        md,
+        "# 0. (Optional, once on a fresh clone) Pre-populate Cargo's cache for air-gapped runs:"
+    )?;
+    writeln!(md, "cargo fetch --locked")?;
+    writeln!(md)?;
     writeln!(
         md,
         "# 1. Inspect tool build provenance, mounted packs, and per-pack SHA-256 digests:"
@@ -383,9 +393,9 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 3. Run the 4 flagship public verification & credibility suites (~0.1 s):"
+        "# 3. Run the 5 flagship public verification & credibility suites (~0.1 s):"
     )?;
-    writeln!(md, "cargo test --offline -p hep-xsec --test 'public_*'")?;
+    writeln!(md, "cargo test --locked -p hep-xsec --test 'public_*'")?;
     writeln!(md)?;
     writeln!(
         md,
@@ -395,7 +405,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
         md,
         "#    1-to-1 golden central + uncertainty digits, and < 1.5 MB uncompressed budget:"
     )?;
-    writeln!(md, "cargo run --offline -p xtask -- verify-packs")?;
+    writeln!(md, "cargo run --locked -p xtask -- verify-packs")?;
     writeln!(md)?;
     writeln!(
         md,
@@ -403,11 +413,11 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "cargo run --offline -p xtask -- generate-schemas --check"
+        "cargo run --locked -p xtask -- generate-schemas --check"
     )?;
     writeln!(md)?;
     writeln!(md, "# 6. Regenerate this verification & provenance report:")?;
-    writeln!(md, "cargo run --offline -p xtask -- verification-report")?;
+    writeln!(md, "cargo run --locked -p xtask -- verification-report")?;
     writeln!(md)?;
     writeln!(
         md,
@@ -415,10 +425,10 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "#    all 4 public audit suites, xtask checks, and runnable Rust doctests):"
+        "#    all 5 public audit suites, xtask checks, and runnable Rust doctests):"
     )?;
-    writeln!(md, "cargo test --offline --workspace --all-targets")?;
-    writeln!(md, "cargo test --offline --doc --workspace")?;
+    writeln!(md, "cargo test --locked --workspace --all-targets")?;
+    writeln!(md, "cargo test --locked --doc --workspace")?;
     writeln!(md)?;
     writeln!(
         md,
@@ -426,7 +436,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "cargo test --offline -p hep-xsec --features test-preserve-order"
+        "cargo test --locked -p hep-xsec --features test-preserve-order"
     )?;
     writeln!(md)?;
     writeln!(
@@ -436,7 +446,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md, "cargo fmt --all -- --check")?;
     writeln!(
         md,
-        "cargo clippy --offline --workspace --all-targets --all-features -- -D warnings"
+        "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings"
     )?;
     writeln!(md, "```")?;
 

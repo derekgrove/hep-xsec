@@ -206,20 +206,24 @@ and their 1-to-1 golden transcription & derivation ledgers (`provenance/golden_v
 
 ## 5. Public Verification & Credibility Test Suites
 
-In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships four standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:
+In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships five standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:
 
 | Test Suite | Audit Coverage |
 | :--- | :--- |
 | `public_provenance_audit.rs` | Honest per-pack/per-source SPDX licenses, parseable LaTeX-clean BibTeX, explicit `pdf`/`m_top` inputs, 100% `[origin]`/`symbol` coverage, 1-to-1 bit-exact (`to_bits()`) golden central + uncertainty matching, Analysis Note LaTeX `\caption` SHA-256 stamping, override & suppressed-lint footnotes, 1-to-1 `\cite{...}` <-> `.bib` resolution, and clean JSON/CSV exports. |
+| `public_explain_provenance.rs` | Provenance and derivation verification: 100% bundled source/locator/printed-digit audit, self-checking `Derivation::recompute_value()` bit-identity across scalar, exact-node, off-node, `BR^2`, override, and generator-anchored samples, standalone lock `explain` without a registry, honest missing-locator reporting (zero fabrication), LaTeX escaping hygiene, and five canonical text snapshots. |
 | `public_physics_verification.rs` | PDG W/Z/tau/`ttbar` BR closure & `+4.7%` LO `1/9` vs. `0.1086` bias proof, LHCHWG `W+H + W-H = WH` correlated linear scale sums, `~+10%` Pauli identical-fermion interference in `H -> 4e` vs `H -> 2e2mu`, YR4 smoothness/monotonicity & strict `m_h` enforcement, colored + EWKino PCHIP accuracy (`< 1%`), N-D `OutOfSupport` guards, and full importer round-trips (`pmg`, `genxsec`, `xsdb`, `susy-wg`). |
 | `public_bug_regressions.rs` | Hall-of-Fame LHC bug regression gallery: `1000x` HT-binned typos (`check_table_str` + `XS008`/`XS011`/`XS013`), `1,647x` missing Higgs BRs, `2x–10x` matched LHE `XSECUP` (`XS009`), double-counting matrix (`XS003`), stale/unused overrides (`XS006`/`XS007`), campaign prefix collisions, mixed PDF/`m_top` (`XS016`), asymmetric HH `lnN` non-symmetrization, canonical hash & `must_reskim`, plus `XS012`/`XS014` (`zh`+`ggzh` overlap)/`XS017`/`XS018`/`XS019`. |
 | `public_repo_hygiene.rs` | Full official `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails in public assets, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` core library modules. |
 
 ## 6. Independent Verification Commands
 
-Any physicist or Analysis Review Committee (ARC) referee can independently reproduce every check offline with zero network access:
+Any physicist or Analysis Review Committee (ARC) referee can independently reproduce every check with pinned `Cargo.lock` dependencies (run `cargo fetch --locked` once on a fresh clone if you want to pass `--offline` afterwards):
 
 ```bash
+# 0. (Optional, once on a fresh clone) Pre-populate Cargo's cache for air-gapped runs:
+cargo fetch --locked
+
 # 1. Inspect tool build provenance, mounted packs, and per-pack SHA-256 digests:
 hep-xsec about
 
@@ -228,28 +232,28 @@ hep-xsec explain lhc-top:ttbar --sqrt-s 13.6
 hep-xsec explain pdg-br:w_to_lnu
 hep-xsec explain xsec.lock.json --all
 
-# 3. Run the 4 flagship public verification & credibility suites (~0.1 s):
-cargo test --offline -p hep-xsec --test 'public_*'
+# 3. Run the 5 flagship public verification & credibility suites (~0.1 s):
+cargo test --locked -p hep-xsec --test 'public_*'
 
 # 4. Verify per-source licenses, BibTeX LaTeX hygiene, derived BR recomputation,
 #    1-to-1 golden central + uncertainty digits, and < 1.5 MB uncompressed budget:
-cargo run --offline -p xtask -- verify-packs
+cargo run --locked -p xtask -- verify-packs
 
 # 5. Verify Draft 2020-12 JSON Schemas in schemas/ match the codebase:
-cargo run --offline -p xtask -- generate-schemas --check
+cargo run --locked -p xtask -- generate-schemas --check
 
 # 6. Regenerate this verification & provenance report:
-cargo run --offline -p xtask -- verification-report
+cargo run --locked -p xtask -- verification-report
 
 # 7. Run the complete workspace test suite (unit tests, Phase-0 invariants,
-#    all 4 public audit suites, xtask checks, and runnable Rust doctests):
-cargo test --offline --workspace --all-targets
-cargo test --offline --doc --workspace
+#    all 5 public audit suites, xtask checks, and runnable Rust doctests):
+cargo test --locked --workspace --all-targets
+cargo test --locked --doc --workspace
 
 # 8. Verify canonical lock determinism even under serde_json/preserve_order:
-cargo test --offline -p hep-xsec --features test-preserve-order
+cargo test --locked -p hep-xsec --features test-preserve-order
 
 # 9. Enforce formatting and zero compiler/clippy warnings:
 cargo fmt --all -- --check
-cargo clippy --offline --workspace --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 ```
