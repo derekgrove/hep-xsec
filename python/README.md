@@ -66,12 +66,16 @@ json_text = reloaded.export_json()
 Both `hep-xsec` and `python -m hep_xsec` expose the same command-line interface:
 
 ```bash
-hep-xsec --version
+hep-xsec -V
 python -m hep_xsec packs
+python -m hep_xsec packs show lhc-top@2022.07
 python -m hep_xsec lookup lhc-top:ttbar --sqrt-s 13.6
 python -m hep_xsec lookup lhc-higgs-wg:ggf --sqrt-s 13.6 --param m_h=125.09
-python -m hep_xsec lock xsec.toml -o xsec.lock.json --strict
-python -m hep_xsec export xsec.lock.json --format csv
+python -m hep_xsec lock xsec.toml -o xsec.lock.json --strict --explain
+python -m hep_xsec export xsec.lock.json -f csv
+python -m hep_xsec table xsec.lock.json -f latex --bib refs.bib
+python -m hep_xsec check my_table.csv
+python -m hep_xsec audit my_table.csv --against xsec.lock.json
 ```
 
 ## License

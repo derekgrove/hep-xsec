@@ -1,10 +1,13 @@
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use hep_xsec::diff::{diff_locks, DiffFormat};
 use hep_xsec::export::{
-    export_bibtex, export_table, LatexGroupBy, LatexOptions, LatexTableFormat, LatexUnits,
+    export_bibtex, export_table_resolved, LatexGroupBy, LatexOptions, LatexTableFormat, LatexUnits,
 };
 use hep_xsec::import::{audit_table_against_lock, check_table_str, TableFormat};
 use hep_xsec::{
@@ -95,6 +98,31 @@ fn unique_br_ids(pack: &Pack) -> Vec<String> {
     out
 }
 
+/// Validate that a pack- or manifest-referenced relative path cannot escape its base directory.
+fn validate_relative_path(rel: &str, kind: &str) -> PyResult<PathBuf> {
+    if rel.is_empty() || rel.contains('\0') {
+        return Err(PyValueError::new_err(format!(
+            "disallowed {kind} path '{rel}': must be a non-empty relative path"
+        )));
+    }
+    let p = Path::new(rel);
+    if p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(PyValueError::new_err(format!(
+            "disallowed {kind} path '{rel}': must be a relative path without '..' or root/prefix components"
+        )));
+    }
+    Ok(p.to_path_buf())
+}
+
+/// Extract `table` paths strictly from top-level `process[*].table` and `br[*].table`,
+/// ignoring `x-*` extension maps.
 fn collect_table_refs_from_json(value: &serde_json::Value) -> Vec<String> {
     let mut refs = BTreeSet::new();
     for section in ["process", "br"] {
@@ -109,13 +137,30 @@ fn collect_table_refs_from_json(value: &serde_json::Value) -> Vec<String> {
     refs.into_iter().collect()
 }
 
+/// Extract `table` paths strictly from top-level `process[*].table` and `br[*].table`,
+/// ignoring `x-*` extension maps.
+fn collect_table_refs_from_toml(value: &toml::Value) -> Vec<String> {
+    let mut refs = BTreeSet::new();
+    for section in ["process", "br"] {
+        if let Some(items) = value.get(section).and_then(toml::Value::as_array) {
+            for item in items {
+                if let Some(rel) = item.get("table").and_then(toml::Value::as_str) {
+                    refs.insert(rel.to_string());
+                }
+            }
+        }
+    }
+    refs.into_iter().collect()
+}
+
 fn load_sibling_tables(
     base_dir: &Path,
     table_refs: &[String],
 ) -> PyResult<BTreeMap<String, String>> {
     let mut tables = BTreeMap::new();
     for rel in table_refs {
-        let full = base_dir.join(rel);
+        let rel_path = validate_relative_path(rel, "table")?;
+        let full = base_dir.join(rel_path);
         match std::fs::read_to_string(&full) {
             Ok(content) => {
                 tables.insert(rel.clone(), content);
@@ -127,6 +172,32 @@ fn load_sibling_tables(
         }
     }
     Ok(tables)
+}
+
+fn load_pack_from_file(path: &Path) -> PyResult<Pack> {
+    let text = std::fs::read_to_string(path).map_err(|err| map_io_err(path, err))?;
+    let base_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let is_json = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+
+    if is_json {
+        let table_refs = serde_json::from_str::<serde_json::Value>(&text)
+            .map(|v| collect_table_refs_from_json(&v))
+            .unwrap_or_default();
+        let table_map = load_sibling_tables(base_dir, &table_refs)?;
+        Pack::from_json_str(&text, |name| table_map.get(name).map(String::as_str)).map_err(map_err)
+    } else {
+        let table_refs = toml::from_str::<toml::Value>(&text)
+            .map(|tv| collect_table_refs_from_toml(&tv))
+            .unwrap_or_default();
+        let table_map = load_sibling_tables(base_dir, &table_refs)?;
+        Pack::from_toml_str(&text, |name| table_map.get(name).map(String::as_str)).map_err(map_err)
+    }
 }
 
 fn lookup_outcome_to_py(out: LookupOutcome<'_>) -> PyResult<PyLookupResult> {
@@ -441,32 +512,9 @@ impl PyPack {
     /// Load a TOML or JSON pack file, resolving any referenced sibling CSV tables relative to its parent directory.
     #[classmethod]
     fn from_file(_cls: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
-        let text = std::fs::read_to_string(&path).map_err(|err| map_io_err(&path, err))?;
-        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let is_json = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-
-        if is_json {
-            let table_refs = serde_json::from_str::<serde_json::Value>(&text)
-                .map(|v| collect_table_refs_from_json(&v))
-                .unwrap_or_default();
-            let table_map = load_sibling_tables(base_dir, &table_refs)?;
-            let pack = Pack::from_json_str(&text, |name| table_map.get(name).map(String::as_str))
-                .map_err(map_err)?;
-            Ok(Self { inner: pack })
-        } else {
-            let table_refs = toml::from_str::<toml::Value>(&text)
-                .ok()
-                .and_then(|tv| serde_json::to_value(tv).ok())
-                .map(|v| collect_table_refs_from_json(&v))
-                .unwrap_or_default();
-            let table_map = load_sibling_tables(base_dir, &table_refs)?;
-            let pack = Pack::from_toml_str(&text, |name| table_map.get(name).map(String::as_str))
-                .map_err(map_err)?;
-            Ok(Self { inner: pack })
-        }
+        Ok(Self {
+            inner: load_pack_from_file(&path)?,
+        })
     }
 
     #[getter]
@@ -560,8 +608,13 @@ impl PyPackRegistry {
             let d = PyDict::new(py);
             d.set_item("id", &pack.id)?;
             d.set_item("edition", &pack.edition)?;
+            d.set_item("schema", &pack.schema)?;
             d.set_item("license", &pack.license)?;
             d.set_item("superseded_by", pack.superseded_by.as_deref())?;
+            d.set_item(
+                "sources",
+                pack.sources.keys().cloned().collect::<Vec<String>>(),
+            )?;
             d.set_item("process_count", pack.processes.len())?;
             d.set_item("br_count", pack.branching_ratios.len())?;
             d.set_item("process_ids", unique_process_ids(pack))?;
@@ -933,15 +986,26 @@ impl PyCatalog {
         self.lock.to_pretty_json().map_err(map_err)
     }
 
-    fn export_json(&self) -> PyResult<String> {
-        export::export_json(&self.lock).map_err(map_err)
+    #[pyo3(signature = (registry = None))]
+    fn export_json(&self, registry: Option<&PyPackRegistry>) -> PyResult<String> {
+        let reg = match registry {
+            Some(r) => &r.inner,
+            None => cached_bundled_registry()?,
+        };
+        export::export_json_resolved(&self.lock, reg).map_err(map_err)
     }
 
-    fn export_csv(&self) -> PyResult<String> {
-        export::export_csv(&self.lock).map_err(map_err)
+    #[pyo3(signature = (registry = None))]
+    fn export_csv(&self, registry: Option<&PyPackRegistry>) -> PyResult<String> {
+        let reg = match registry {
+            Some(r) => &r.inner,
+            None => cached_bundled_registry()?,
+        };
+        export::export_csv_resolved(&self.lock, reg).map_err(map_err)
     }
 
-    #[pyo3(signature = (*, format = "latex", group_by = "none", units = "auto", siunitx = false, longtable = false, caption = None))]
+    #[pyo3(signature = (*, format = "latex", group_by = "none", units = "auto", siunitx = false, longtable = false, caption = None, registry = None))]
+    #[allow(clippy::too_many_arguments)]
     fn to_latex(
         &self,
         format: &str,
@@ -950,6 +1014,7 @@ impl PyCatalog {
         siunitx: bool,
         longtable: bool,
         caption: Option<String>,
+        registry: Option<&PyPackRegistry>,
     ) -> PyResult<String> {
         let table_fmt = match format.to_ascii_lowercase().as_str() {
             "latex" | "tex" => LatexTableFormat::Latex,
@@ -988,11 +1053,59 @@ impl PyCatalog {
             longtable,
             caption,
         };
-        export_table(&self.lock, &opts).map_err(map_err)
+        let reg = match registry {
+            Some(r) => &r.inner,
+            None => cached_bundled_registry()?,
+        };
+        export_table_resolved(&self.lock, Some(reg), &opts).map_err(map_err)
     }
 
     fn to_bibtex(&self) -> String {
         export_bibtex(&self.lock)
+    }
+
+    fn explain(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            &mut out,
+            "Factor breakdown (lock {}):",
+            self.lock.lock_sha256
+        );
+        for s in self.lock.payload.samples.values() {
+            let proc = s.process.as_deref().unwrap_or("generator-anchored");
+            let xs = s
+                .xsec_pb
+                .map(|v| format!("{v:.6} pb"))
+                .unwrap_or_else(|| "deferred (off-node)".to_string());
+            let _ = writeln!(
+                &mut out,
+                "  {} ({} TeV, {proc}) => {xs}",
+                s.name,
+                f64::from(s.sqrt_s_gev) / 1000.0
+            );
+            if let Some(f) = &s.factors {
+                let _ = writeln!(
+                    &mut out,
+                    "      anchor={:.6} pb, br={:.6}, filter_eff={:.6}, mult={:.4}, k={:.4}, k_ew={:.4}",
+                    f.anchor_pb, f.br, f.filter_eff, f.multiplicity, f.k_factor, f.k_ew
+                );
+            }
+            if let Some(g) = s.generator_xsec_pb {
+                let ik = s
+                    .implied_k
+                    .map(|k| format!(", implied_k={k:.4}"))
+                    .unwrap_or_default();
+                let _ = writeln!(&mut out, "      generator={g:.6} pb{ik}");
+            }
+            if s.overridden {
+                let reason = s.override_reason.as_deref().unwrap_or("explicit override");
+                let _ = writeln!(&mut out, "      OVERRIDDEN: {reason}");
+            }
+            if !s.refs.is_empty() {
+                let _ = writeln!(&mut out, "      refs: {}", s.refs.join(", "));
+            }
+        }
+        out
     }
 
     fn __repr__(&self) -> String {
@@ -1019,22 +1132,43 @@ fn lookup(
 }
 
 #[pyfunction]
-#[pyo3(signature = (manifest_toml, *, registry = None, strict = false))]
+#[pyo3(signature = (manifest_toml, *, registry = None, strict = false, manifest_dir = None))]
 fn lock_manifest(
     manifest_toml: &str,
     registry: Option<&PyPackRegistry>,
     strict: bool,
+    manifest_dir: Option<PathBuf>,
 ) -> PyResult<(PyCatalog, PyLintReport)> {
     let manifest = AnalysisManifest::from_toml_str(manifest_toml).map_err(map_err)?;
     let options = LockOptions {
         strict,
         ..LockOptions::default()
     };
-    let built = match registry {
-        Some(reg) => build_lock(&manifest, &reg.inner, options).map_err(map_err)?,
-        None => {
-            let reg = cached_bundled_registry()?;
-            build_lock(&manifest, reg, options).map_err(map_err)?
+    let built = if let Some(base_dir) = manifest_dir.filter(|_| !manifest.overlays.is_empty()) {
+        let base = if base_dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            base_dir.as_path()
+        };
+        let mut reg = match registry {
+            Some(r) => r.inner.clone(),
+            None => cached_bundled_registry()?.clone(),
+        };
+        for overlay in &manifest.overlays {
+            let rel = validate_relative_path(overlay, "overlay")?;
+            let full = base.join(rel);
+            let pack = load_pack_from_file(&full)?;
+            reg.mount(pack).map_err(map_err)?;
+        }
+        reg.check_alias_uniqueness().map_err(map_err)?;
+        build_lock(&manifest, &reg, options).map_err(map_err)?
+    } else {
+        match registry {
+            Some(reg) => build_lock(&manifest, &reg.inner, options).map_err(map_err)?,
+            None => {
+                let reg = cached_bundled_registry()?;
+                build_lock(&manifest, reg, options).map_err(map_err)?
+            }
         }
     };
     Ok((
@@ -1064,14 +1198,14 @@ fn diff(old_lock: &PyCatalog, new_lock: &PyCatalog, format: &str) -> PyResult<St
 }
 
 #[pyfunction]
-#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-3, as_json = false))]
-fn check_table(
+#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-4, as_json = false))]
+fn check_table_with_status(
     table_str: &str,
     format: &str,
     against: Option<&PyCatalog>,
     rel_tol: f64,
     as_json: bool,
-) -> PyResult<String> {
+) -> PyResult<(String, bool)> {
     let tbl_fmt = match format.to_ascii_lowercase().as_str() {
         "auto" => TableFormat::Auto,
         "csv" => TableFormat::Csv,
@@ -1086,21 +1220,37 @@ fn check_table(
         Some(cat) => {
             let report = audit_table_against_lock(table_str, tbl_fmt, &cat.lock, rel_tol)
                 .map_err(map_err)?;
-            if as_json {
-                report.to_json_pretty().map_err(map_err)
+            let failed = report.has_mismatches();
+            let rendered = if as_json {
+                report.to_json_pretty().map_err(map_err)?
             } else {
-                Ok(report.to_text())
-            }
+                report.to_text()
+            };
+            Ok((rendered, failed))
         }
         None => {
             let report = check_table_str(table_str, tbl_fmt).map_err(map_err)?;
-            if as_json {
-                report.to_json_pretty().map_err(map_err)
+            let failed = report.has_errors();
+            let rendered = if as_json {
+                report.to_json_pretty().map_err(map_err)?
             } else {
-                Ok(report.to_text())
-            }
+                report.to_text()
+            };
+            Ok((rendered, failed))
         }
     }
+}
+
+#[pyfunction]
+#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-4, as_json = false))]
+fn check_table(
+    table_str: &str,
+    format: &str,
+    against: Option<&PyCatalog>,
+    rel_tol: f64,
+    as_json: bool,
+) -> PyResult<String> {
+    Ok(check_table_with_status(table_str, format, against, rel_tol, as_json)?.0)
 }
 
 #[pymodule]
@@ -1121,5 +1271,6 @@ fn _hep_xsec(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lock_manifest, m)?)?;
     m.add_function(wrap_pyfunction!(diff, m)?)?;
     m.add_function(wrap_pyfunction!(check_table, m)?)?;
+    m.add_function(wrap_pyfunction!(check_table_with_status, m)?)?;
     Ok(())
 }
