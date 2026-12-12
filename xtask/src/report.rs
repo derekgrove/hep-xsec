@@ -272,7 +272,15 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
+        "- **LHCHWG YR4 two-body BR total uncertainty prescription (`lhc-higgs-wg@yr4`):** Per CERN Yellow Report 4 (`arXiv:1610.07922`), parametric uncertainties (`PU(m_q)` and `PU(alpha_s)`) combine in quadrature and are added **linearly** to `THU` (`total = THU + sqrt(PU(m_q)^2 + PU(alpha_s)^2)`). All 7 two-body Higgs BR tables store exact YR4 `total_down`/`total_up` under `total_rule = \"given\"` while retaining `thu`, `pu_mq`, and `pu_alphas` columns for provenance breakdown (giving `-2.16/+2.18%` for `H -> ZZ` at `m_H = 125.00 GeV`, matching `H -> 4e`'s `2.18%`)."
+    )?;
+    writeln!(
+        md,
         "- **LHCHWG YR4 four-lepton BR (`lhc-higgs-wg@yr4`):** Direct extraction from the CERN YR4 branching-ratio tables (`CERNYellowReportPageBR`, `arXiv:1610.07922`) gives `BR(H -> 4e) = 3.280e-5`, `BR(H -> 2e2mu) = 5.947e-5`, and `BR(H -> 4l, l=e,mu) = 1.251e-4` at `m_H = 125.09 GeV` (`2 * 3.280e-5 + 5.947e-5 = 1.2507e-4`)."
+    )?;
+    writeln!(
+        md,
+        "- **LHCHWG VH scale correlation tags (`lhc-higgs-wg@{{yr4,interim-2024}}`):** `wh`, `wph`, and `wmh` share `\"higgs_wh_scale\"` (so `W+H + W-H = WH` adds linearly), while inclusive `zh` uses `\"higgs_zh_scale\"` so loop-induced `gg -> ZH` scale variations do not correlate 100% with Drell-Yan `qq -> WH`."
     )?;
     writeln!(
         md,
@@ -288,7 +296,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "- **Mixed input-scheme testability (`XS016`):** `lhc-top:ttw` explicitly records its published input scheme (`NNPDF3.1-luxqed`, `m_top = 173.2 GeV`, `arXiv:2306.16311` Table I), distinct from the `PDF4LHC21_40_pdfas` / `m_top = 172.5 GeV` scheme of `ttbar`, single-top, and `ttz`."
+        "- **Mixed input-scheme testability (`XS016`) & `ttW` PDF uncertainty:** `lhc-top:ttw` explicitly records its published input scheme (`NNPDF3.1-luxqed`, `m_top = 173.2 GeV`, `arXiv:2306.16311` / `PRL 131 (2023) 231901`), including scale (`±6.7%`), two-loop approximation (`±1.8%`), and PDF (`±1.8%`, `nnpdf31_luxqed`) uncertainties, distinct from the `PDF4LHC21_40_pdfas` / `m_top = 172.5 GeV` scheme of `ttbar`, single-top, and `ttz`."
     )?;
     writeln!(md)?;
 

@@ -413,6 +413,7 @@ value      = 745.3
 kind       = "rel_percent"
 total_rule = "quadrature"
 scale      = { down = 6.7, up = 6.7, correlation = "top_ttw_scale" }
+pdf        = { down = 1.8, up = 1.8, correlation = "nnpdf31_luxqed" }
 [process.unc.extra]
 twoloop_approx = { down = 1.8, up = 1.8 }
 
@@ -429,6 +430,7 @@ includes   = []
 source     = "vanBeekveld:2025tttt"
 unit       = "fb"
 value      = 10.16
+x-note     = "Scale uncertainty only, per Table 1 of arXiv:2505.10381 (PDF uncertainty not tabulated in that table)."
 [process.unc]
 kind       = "rel_percent"
 total_rule = "quadrature"
@@ -445,6 +447,7 @@ includes   = []
 source     = "vanBeekveld:2025tttt"
 unit       = "fb"
 value      = 12.00
+x-note     = "Scale uncertainty only, per Table 1 of arXiv:2505.10381 (PDF uncertainty not tabulated in that table)."
 [process.unc]
 kind       = "rel_percent"
 total_rule = "quadrature"

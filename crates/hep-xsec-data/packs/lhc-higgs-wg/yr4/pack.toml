@@ -66,7 +66,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/wh_13tev.csv"
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf_alphas = "pdf4lhc15" } }
 
 [[process]]
 id         = "wph"
@@ -81,7 +81,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/wph_13tev.csv"
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf_alphas = "pdf4lhc15" } }
 
 [[process]]
 id         = "wmh"
@@ -96,7 +96,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/wmh_13tev.csv"
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf_alphas = "pdf4lhc15" } }
 
 [[process]]
 id         = "zh"
@@ -111,7 +111,7 @@ unit       = "pb"
 axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp     = "linear"
 table      = "tables/zh_13tev.csv"
-unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_zh_scale", pdf_alphas = "pdf4lhc15" } }
 
 [[process]]
 id         = "ggzh"
@@ -218,7 +218,7 @@ br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_bb.csv"
-unc       = { kind = "rel_percent", total_rule = "quadrature" }
+unc       = { kind = "rel_percent", total_rule = "given" }
 
 [[br]]
 id        = "br_h_to_tautau"
@@ -227,7 +227,7 @@ br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_tautau.csv"
-unc       = { kind = "rel_percent", total_rule = "quadrature" }
+unc       = { kind = "rel_percent", total_rule = "given" }
 
 [[br]]
 id        = "br_h_to_mumu"
@@ -236,7 +236,7 @@ br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_mumu.csv"
-unc       = { kind = "rel_percent", total_rule = "quadrature" }
+unc       = { kind = "rel_percent", total_rule = "given" }
 
 [[br]]
 id        = "br_h_to_gamgam"
@@ -245,7 +245,7 @@ br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_gamgam.csv"
-unc       = { kind = "rel_percent", total_rule = "quadrature" }
+unc       = { kind = "rel_percent", total_rule = "given" }
 
 [[br]]
 id        = "br_h_to_zgam"
@@ -254,7 +254,7 @@ br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_zgam.csv"
-unc       = { kind = "rel_percent", total_rule = "quadrature" }
+unc       = { kind = "rel_percent", total_rule = "given" }
 
 [[br]]
 id        = "br_h_to_ww"
@@ -263,7 +263,7 @@ br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_ww.csv"
-unc       = { kind = "rel_percent", total_rule = "quadrature" }
+unc       = { kind = "rel_percent", total_rule = "given" }
 
 [[br]]
 id        = "br_h_to_zz"
@@ -272,7 +272,7 @@ br_source = "yr4"
 axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
 interp    = "linear"
 table     = "tables/br_h_to_zz.csv"
-unc       = { kind = "rel_percent", total_rule = "quadrature" }
+unc       = { kind = "rel_percent", total_rule = "given" }
 
 [[br]]
 id        = "br_h_to_4e"

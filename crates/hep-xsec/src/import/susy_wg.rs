@@ -79,6 +79,7 @@ pub fn import_susy_wg_json(
 
     let mut processes: Vec<ParsedSusyProcess> = Vec::new();
     for (idx, obj) in root_objs.iter().enumerate() {
+        check_embedded_energy(obj, sqrt_s_tev)?;
         let detected = match format {
             SusyWgFormat::Auto => detect_format(obj)?,
             other => other,
@@ -115,6 +116,8 @@ enum UncSchema {
     None,
     /// Single symmetric or asymmetric total uncertainty (`total_down`, `total_up`, `total_rule = "given"`).
     Total,
+    /// Scale-only uncertainty (`scale_down`, `scale_up`, `total_rule = "quadrature"`).
+    ScaleOnly,
     /// Split `scale` + `pdf` (`scale_down`, `scale_up`, `pdf_down`, `pdf_up`, `total_rule = "quadrature"`).
     SplitScalePdf,
     /// Split `scale` + `pdf_alphas` (`scale_down`, `scale_up`, `pdf_alphas_down`, `pdf_alphas_up`).
@@ -284,42 +287,214 @@ fn extract_process_ids(
     (primary, raw_ids)
 }
 
-fn parse_parameters(obj: &serde_json::Map<String, serde_json::Value>) -> Vec<ParsedAxis> {
+fn check_embedded_energy(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    expected_sqrt_s_tev: f64,
+) -> Result<()> {
+    let embedded_tev = extract_embedded_energy_tev(obj)?;
+    if let Some((key, found_tev)) = embedded_tev {
+        let rel_diff =
+            (found_tev - expected_sqrt_s_tev).abs() / expected_sqrt_s_tev.abs().max(1e-12);
+        if rel_diff > 0.01 {
+            return Err(XsecError::InvalidImport {
+                format: "susy-wg",
+                reason: format!(
+                    "embedded energy '{key}' ({found_tev} TeV) disagrees with caller sqrt_s_tev={expected_sqrt_s_tev} TeV by {:.2}%",
+                    rel_diff * 100.0
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn extract_embedded_energy_tev(
+    obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<(&str, f64)>> {
+    let gev_keys = [
+        "energy_GeV",
+        "energy_gev",
+        "Ecom [GeV]",
+        "ecom_GeV",
+        "ecom_gev",
+        "sqrt_s_GeV",
+        "sqrt_s_gev",
+    ];
+    for &key in &gev_keys {
+        if let Some(val) = obj.get(key) {
+            if let Some(tev) = parse_energy_value_to_tev(val, Some(false))? {
+                return Ok(Some((key, tev)));
+            }
+        }
+    }
+
+    let tev_keys = [
+        "energy_TeV",
+        "energy_tev",
+        "Ecom [TeV]",
+        "ecom_TeV",
+        "ecom_tev",
+        "sqrt_s_TeV",
+        "sqrt_s_tev",
+    ];
+    for &key in &tev_keys {
+        if let Some(val) = obj.get(key) {
+            if let Some(tev) = parse_energy_value_to_tev(val, Some(true))? {
+                return Ok(Some((key, tev)));
+            }
+        }
+    }
+
+    for &key in &["energy", "Ecom", "ecom"] {
+        if let Some(val) = obj.get(key) {
+            if let Some(tev) = parse_energy_value_to_tev(val, None)? {
+                return Ok(Some((key, tev)));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn parse_energy_value_to_tev(
+    val: &serde_json::Value,
+    assume_tev: Option<bool>,
+) -> Result<Option<f64>> {
+    match val {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(n) => {
+            let v = n.as_f64().ok_or_else(|| XsecError::InvalidImport {
+                format: "susy-wg",
+                reason: format!("non-representable energy value '{n}'"),
+            })?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err(XsecError::InvalidImport {
+                    format: "susy-wg",
+                    reason: format!("invalid embedded energy value '{v}'"),
+                });
+            }
+            let tev = match assume_tev {
+                Some(true) => v,
+                Some(false) => v / 1000.0,
+                None => {
+                    if v >= 500.0 {
+                        v / 1000.0
+                    } else {
+                        v
+                    }
+                }
+            };
+            Ok(Some(tev))
+        }
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let lc = trimmed.to_ascii_lowercase();
+            let (num_str, is_tev) = if lc.ends_with("tev") {
+                let split = trimmed.len() - 3;
+                (trimmed[..split].trim(), Some(true))
+            } else if lc.ends_with("gev") {
+                let split = trimmed.len() - 3;
+                (trimmed[..split].trim(), Some(false))
+            } else {
+                (trimmed, assume_tev)
+            };
+            let v: f64 = num_str.parse().map_err(|_| XsecError::InvalidImport {
+                format: "susy-wg",
+                reason: format!("cannot parse embedded energy '{trimmed}'"),
+            })?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err(XsecError::InvalidImport {
+                    format: "susy-wg",
+                    reason: format!("invalid embedded energy '{trimmed}'"),
+                });
+            }
+            let tev = match is_tev {
+                Some(true) => v,
+                Some(false) => v / 1000.0,
+                None => {
+                    if v >= 500.0 {
+                        v / 1000.0
+                    } else {
+                        v
+                    }
+                }
+            };
+            Ok(Some(tev))
+        }
+        other => Err(XsecError::InvalidImport {
+            format: "susy-wg",
+            reason: format!("unexpected JSON type for embedded energy: {other}"),
+        }),
+    }
+}
+
+fn parse_parameters(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    ndim: usize,
+) -> Vec<ParsedAxis> {
     let Some(serde_json::Value::Array(arr)) = obj.get("parameters") else {
         return Vec::new();
     };
+
+    // Handle nested list-of-lists used in real `fuenfundachtzig/xsec` files:
+    // - `[["m_slep"]]` -> 1D axis `m_slep`
+    // - `[["m_gl"], ["m_sq"]]` -> 2D axes `m_gl`, `m_sq`
+    // - `[["m_gl", "m_sq"]]` on 2D data -> flatten to `m_gl`, `m_sq`
+    // - `[["m_c1", "m_n2"]]` on 1D degenerate-mass data -> 1D axis `m_c1`
+    if arr.len() == 1 {
+        if let Some(serde_json::Value::Array(inner)) = arr.first() {
+            if ndim > 1 && inner.len() == ndim {
+                return parse_parameter_slice(inner);
+            }
+        }
+    }
+
+    parse_parameter_slice(arr)
+}
+
+fn parse_parameter_slice(arr: &[serde_json::Value]) -> Vec<ParsedAxis> {
     let mut axes = Vec::new();
     for (idx, item) in arr.iter().enumerate() {
-        match item {
-            serde_json::Value::String(name) if !name.trim().is_empty() => {
-                axes.push(ParsedAxis {
-                    name: sanitize_slug(name.trim(), &format!("m{}", idx + 1)),
-                    unit: Some("GeV".to_string()),
-                });
-            }
-            serde_json::Value::Object(m) => {
-                let raw_name = m
-                    .get("name")
-                    .or_else(|| m.get("id"))
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                let name = if raw_name.trim().is_empty() {
-                    format!("m{}", idx + 1)
-                } else {
-                    sanitize_slug(raw_name.trim(), &format!("m{}", idx + 1))
-                };
-                let unit = m
-                    .get("unit")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|u| u.trim().to_string())
-                    .filter(|u| !u.is_empty())
-                    .or_else(|| Some("GeV".to_string()));
-                axes.push(ParsedAxis { name, unit });
-            }
-            _ => {}
+        if let Some(axis) = parse_parameter_item(item, idx) {
+            axes.push(axis);
         }
     }
     axes
+}
+
+fn parse_parameter_item(item: &serde_json::Value, idx: usize) -> Option<ParsedAxis> {
+    match item {
+        serde_json::Value::String(name) if !name.trim().is_empty() => Some(ParsedAxis {
+            name: sanitize_slug(name.trim(), &format!("m{}", idx + 1)),
+            unit: Some("GeV".to_string()),
+        }),
+        serde_json::Value::Object(m) => {
+            let raw_name = m
+                .get("name")
+                .or_else(|| m.get("id"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let name = if raw_name.trim().is_empty() {
+                format!("m{}", idx + 1)
+            } else {
+                sanitize_slug(raw_name.trim(), &format!("m{}", idx + 1))
+            };
+            let unit = m
+                .get("unit")
+                .and_then(serde_json::Value::as_str)
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty())
+                .or_else(|| Some("GeV".to_string()));
+            Some(ParsedAxis { name, unit })
+        }
+        serde_json::Value::Array(inner) => {
+            inner.iter().find_map(|sub| parse_parameter_item(sub, idx))
+        }
+        _ => None,
+    }
 }
 
 fn parse_mass_key_list(raw_key: &str) -> Result<Vec<MassMeV>> {
@@ -394,6 +569,33 @@ fn parse_unc_kind_hint(obj: &serde_json::Map<String, serde_json::Value>) -> Opti
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum FieldUncUnit {
+    Rel,
+    RelPercent,
+    AbsSameUnit,
+    AbsUnit(XsecUnit),
+}
+
+impl FieldUncUnit {
+    fn from_hint(hint: Option<UncKind>) -> Self {
+        match hint {
+            Some(UncKind::Rel) => Self::Rel,
+            Some(UncKind::RelPercent) => Self::RelPercent,
+            Some(UncKind::Abs) | None => Self::AbsSameUnit,
+        }
+    }
+
+    fn to_rel(self, mag: f64, xsec: f64, xsec_unit: XsecUnit) -> f64 {
+        match self {
+            Self::Rel => mag,
+            Self::RelPercent => mag * 0.01,
+            Self::AbsSameUnit => mag / xsec,
+            Self::AbsUnit(u) => (mag * u.to_pb_factor()) / (xsec * xsec_unit.to_pb_factor()),
+        }
+    }
+}
+
 struct ExtractedDatum {
     xsec: f64,
     unit: XsecUnit,
@@ -407,6 +609,7 @@ fn extract_datum_from_value(
     default_unit: XsecUnit,
     default_unc_kind: Option<UncKind>,
 ) -> Result<ExtractedDatum> {
+    let default_field_unit = FieldUncUnit::from_hint(default_unc_kind);
     match val {
         serde_json::Value::Number(_) | serde_json::Value::String(_) => {
             let xsec = parse_json_f64(val, "xsec")?;
@@ -420,7 +623,7 @@ fn extract_datum_from_value(
                 xsec,
                 unit: default_unit,
                 schema: UncSchema::None,
-                kind: default_unc_kind.unwrap_or(UncKind::Abs),
+                kind: UncKind::Rel,
                 unc_values: Vec::new(),
             })
         }
@@ -446,27 +649,39 @@ fn extract_datum_from_value(
                     xsec,
                     unit: default_unit,
                     schema: UncSchema::None,
-                    kind: default_unc_kind.unwrap_or(UncKind::Abs),
+                    kind: UncKind::Rel,
                     unc_values: Vec::new(),
                 }),
                 2 => {
-                    let u = parse_json_f64(&arr[1], "unc")?.abs();
+                    let u = default_field_unit.to_rel(
+                        parse_json_f64(&arr[1], "unc")?.abs(),
+                        xsec,
+                        default_unit,
+                    );
                     Ok(ExtractedDatum {
                         xsec,
                         unit: default_unit,
                         schema: UncSchema::Total,
-                        kind: default_unc_kind.unwrap_or(UncKind::Abs),
+                        kind: UncKind::Rel,
                         unc_values: vec![u, u],
                     })
                 }
                 3 => {
-                    let dn = parse_json_f64(&arr[1], "unc_down")?.abs();
-                    let up = parse_json_f64(&arr[2], "unc_up")?.abs();
+                    let dn = default_field_unit.to_rel(
+                        parse_json_f64(&arr[1], "unc_down")?.abs(),
+                        xsec,
+                        default_unit,
+                    );
+                    let up = default_field_unit.to_rel(
+                        parse_json_f64(&arr[2], "unc_up")?.abs(),
+                        xsec,
+                        default_unit,
+                    );
                     Ok(ExtractedDatum {
                         xsec,
                         unit: default_unit,
                         schema: UncSchema::Total,
-                        kind: default_unc_kind.unwrap_or(UncKind::Abs),
+                        kind: UncKind::Rel,
                         unc_values: vec![dn, up],
                     })
                 }
@@ -513,128 +728,274 @@ fn extract_datum_from_object(
         });
     }
 
-    // Schema 3: Split scale + PDF (or scale + pdf_alphas).
-    if let Some((sd, su, kind_scale)) = extract_pair(
+    let default_field_unit = FieldUncUnit::from_hint(default_unc_kind);
+
+    // Schema 3: Split scale + PDF (or scale + pdf_alphas), normalizing every component explicitly to UncKind::Rel!
+    let scale_pair = extract_rel_pair(
         map,
+        xsec,
+        unit,
         &[
-            ("unc_scale_down_pb", "unc_scale_up_pb", UncKind::Abs),
-            ("unc_scale_down_fb", "unc_scale_up_fb", UncKind::Abs),
-            ("unc_scale_down_rel", "unc_scale_up_rel", UncKind::Rel),
-            ("scale_down_rel", "scale_up_rel", UncKind::Rel),
-            ("scale_down_pb", "scale_up_pb", UncKind::Abs),
             (
-                "unc_scale_down",
-                "unc_scale_up",
-                default_unc_kind.unwrap_or(UncKind::Abs),
+                "unc_scale_down_pb",
+                "unc_scale_up_pb",
+                FieldUncUnit::AbsUnit(XsecUnit::Pb),
             ),
             (
-                "scale_down",
-                "scale_up",
-                default_unc_kind.unwrap_or(UncKind::Abs),
+                "unc_scale_down_fb",
+                "unc_scale_up_fb",
+                FieldUncUnit::AbsUnit(XsecUnit::Fb),
             ),
+            (
+                "unc_scale_down_nb",
+                "unc_scale_up_nb",
+                FieldUncUnit::AbsUnit(XsecUnit::Nb),
+            ),
+            (
+                "unc_scale_down_mb",
+                "unc_scale_up_mb",
+                FieldUncUnit::AbsUnit(XsecUnit::Mb),
+            ),
+            ("unc_scale_down_rel", "unc_scale_up_rel", FieldUncUnit::Rel),
+            (
+                "unc_scale_down_pct",
+                "unc_scale_up_pct",
+                FieldUncUnit::RelPercent,
+            ),
+            (
+                "unc_scale_down_percent",
+                "unc_scale_up_percent",
+                FieldUncUnit::RelPercent,
+            ),
+            ("scale_down_rel", "scale_up_rel", FieldUncUnit::Rel),
+            (
+                "scale_down_pb",
+                "scale_up_pb",
+                FieldUncUnit::AbsUnit(XsecUnit::Pb),
+            ),
+            (
+                "scale_down_fb",
+                "scale_up_fb",
+                FieldUncUnit::AbsUnit(XsecUnit::Fb),
+            ),
+            ("unc_scale_down", "unc_scale_up", default_field_unit),
+            ("scale_down", "scale_up", default_field_unit),
         ],
         &[
-            ("unc_scale_pb", UncKind::Abs),
-            ("unc_scale_rel", UncKind::Rel),
-            ("unc_scale", default_unc_kind.unwrap_or(UncKind::Abs)),
-            ("scale", default_unc_kind.unwrap_or(UncKind::Abs)),
+            ("unc_scale_pb", FieldUncUnit::AbsUnit(XsecUnit::Pb)),
+            ("unc_scale_fb", FieldUncUnit::AbsUnit(XsecUnit::Fb)),
+            ("unc_scale_rel", FieldUncUnit::Rel),
+            ("unc_scale_pct", FieldUncUnit::RelPercent),
+            ("unc_scale_percent", FieldUncUnit::RelPercent),
+            ("unc_scale", default_field_unit),
+            ("scale", default_field_unit),
         ],
-    )? {
-        if let Some((pd, pu, _)) = extract_pair(
+    )?;
+
+    if let Some((sd, su)) = scale_pair {
+        if let Some((pd, pu)) = extract_rel_pair(
             map,
+            xsec,
+            unit,
             &[
-                ("unc_pdfas_down_pb", "unc_pdfas_up_pb", UncKind::Abs),
+                (
+                    "unc_pdfas_down_pb",
+                    "unc_pdfas_up_pb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Pb),
+                ),
+                (
+                    "unc_pdfas_down_fb",
+                    "unc_pdfas_up_fb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Fb),
+                ),
                 (
                     "unc_pdf_alphas_down_pb",
                     "unc_pdf_alphas_up_pb",
-                    UncKind::Abs,
+                    FieldUncUnit::AbsUnit(XsecUnit::Pb),
                 ),
-                ("unc_pdfas_down_rel", "unc_pdfas_up_rel", UncKind::Rel),
-                ("pdf_alphas_down", "pdf_alphas_up", kind_scale),
+                (
+                    "unc_pdf_alphas_down_fb",
+                    "unc_pdf_alphas_up_fb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Fb),
+                ),
+                ("unc_pdfas_down_rel", "unc_pdfas_up_rel", FieldUncUnit::Rel),
+                (
+                    "unc_pdf_alphas_down_rel",
+                    "unc_pdf_alphas_up_rel",
+                    FieldUncUnit::Rel,
+                ),
+                (
+                    "unc_pdfas_down_pct",
+                    "unc_pdfas_up_pct",
+                    FieldUncUnit::RelPercent,
+                ),
+                (
+                    "unc_pdfas_down_percent",
+                    "unc_pdfas_up_percent",
+                    FieldUncUnit::RelPercent,
+                ),
+                ("pdf_alphas_down", "pdf_alphas_up", default_field_unit),
             ],
             &[
-                ("unc_pdfas_pb", UncKind::Abs),
-                ("unc_pdf_alphas_pb", UncKind::Abs),
-                ("unc_pdfas", kind_scale),
+                ("unc_pdfas_pb", FieldUncUnit::AbsUnit(XsecUnit::Pb)),
+                ("unc_pdfas_fb", FieldUncUnit::AbsUnit(XsecUnit::Fb)),
+                ("unc_pdf_alphas_pb", FieldUncUnit::AbsUnit(XsecUnit::Pb)),
+                ("unc_pdf_alphas_fb", FieldUncUnit::AbsUnit(XsecUnit::Fb)),
+                ("unc_pdfas_rel", FieldUncUnit::Rel),
+                ("unc_pdf_alphas_rel", FieldUncUnit::Rel),
+                ("unc_pdfas_pct", FieldUncUnit::RelPercent),
+                ("unc_pdfas_percent", FieldUncUnit::RelPercent),
+                ("unc_pdfas", default_field_unit),
             ],
         )? {
             return Ok(ExtractedDatum {
                 xsec,
                 unit,
                 schema: UncSchema::SplitScalePdfAlphas,
-                kind: kind_scale,
+                kind: UncKind::Rel,
                 unc_values: vec![sd, su, pd, pu],
             });
         }
-        if let Some((pd, pu, _)) = extract_pair(
+        if let Some((pd, pu)) = extract_rel_pair(
             map,
+            xsec,
+            unit,
             &[
-                ("unc_pdf_down_pb", "unc_pdf_up_pb", UncKind::Abs),
-                ("unc_pdf_down_fb", "unc_pdf_up_fb", UncKind::Abs),
-                ("unc_pdf_down_rel", "unc_pdf_up_rel", UncKind::Rel),
-                ("pdf_down_rel", "pdf_up_rel", UncKind::Rel),
-                ("pdf_down_pb", "pdf_up_pb", UncKind::Abs),
-                ("unc_pdf_down", "unc_pdf_up", kind_scale),
-                ("pdf_down", "pdf_up", kind_scale),
+                (
+                    "unc_pdf_down_pb",
+                    "unc_pdf_up_pb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Pb),
+                ),
+                (
+                    "unc_pdf_down_fb",
+                    "unc_pdf_up_fb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Fb),
+                ),
+                (
+                    "unc_pdf_down_nb",
+                    "unc_pdf_up_nb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Nb),
+                ),
+                (
+                    "unc_pdf_down_mb",
+                    "unc_pdf_up_mb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Mb),
+                ),
+                ("unc_pdf_down_rel", "unc_pdf_up_rel", FieldUncUnit::Rel),
+                (
+                    "unc_pdf_down_pct",
+                    "unc_pdf_up_pct",
+                    FieldUncUnit::RelPercent,
+                ),
+                (
+                    "unc_pdf_down_percent",
+                    "unc_pdf_up_percent",
+                    FieldUncUnit::RelPercent,
+                ),
+                ("pdf_down_rel", "pdf_up_rel", FieldUncUnit::Rel),
+                (
+                    "pdf_down_pb",
+                    "pdf_up_pb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Pb),
+                ),
+                (
+                    "pdf_down_fb",
+                    "pdf_up_fb",
+                    FieldUncUnit::AbsUnit(XsecUnit::Fb),
+                ),
+                ("unc_pdf_down", "unc_pdf_up", default_field_unit),
+                ("pdf_down", "pdf_up", default_field_unit),
             ],
             &[
-                ("unc_pdf_pb", UncKind::Abs),
-                ("unc_pdf_rel", UncKind::Rel),
-                ("unc_pdf", kind_scale),
-                ("pdf", kind_scale),
+                ("unc_pdf_pb", FieldUncUnit::AbsUnit(XsecUnit::Pb)),
+                ("unc_pdf_fb", FieldUncUnit::AbsUnit(XsecUnit::Fb)),
+                ("unc_pdf_rel", FieldUncUnit::Rel),
+                ("unc_pdf_pct", FieldUncUnit::RelPercent),
+                ("unc_pdf_percent", FieldUncUnit::RelPercent),
+                ("unc_pdf", default_field_unit),
+                ("pdf", default_field_unit),
             ],
         )? {
             return Ok(ExtractedDatum {
                 xsec,
                 unit,
                 schema: UncSchema::SplitScalePdf,
-                kind: kind_scale,
+                kind: UncKind::Rel,
                 unc_values: vec![sd, su, pd, pu],
             });
         }
     }
 
     // Schema 2 & 1: Asymmetric or symmetric total uncertainty.
-    if let Some((td, tu, kind)) = extract_pair(
+    if let Some((td, tu)) = extract_rel_pair(
         map,
+        xsec,
+        unit,
         &[
-            ("unc_down_pb", "unc_up_pb", UncKind::Abs),
-            ("unc_down_fb", "unc_up_fb", UncKind::Abs),
-            ("unc_down_rel", "unc_up_rel", UncKind::Rel),
-            ("rel_unc_down", "rel_unc_up", UncKind::Rel),
-            ("unc_down_pct", "unc_up_pct", UncKind::RelPercent),
-            ("unc_down_percent", "unc_up_percent", UncKind::RelPercent),
             (
-                "unc_down",
-                "unc_up",
-                default_unc_kind.unwrap_or(UncKind::Abs),
+                "unc_down_pb",
+                "unc_up_pb",
+                FieldUncUnit::AbsUnit(XsecUnit::Pb),
             ),
-            ("down", "up", default_unc_kind.unwrap_or(UncKind::Abs)),
             (
-                "err_down",
-                "err_up",
-                default_unc_kind.unwrap_or(UncKind::Abs),
+                "unc_down_fb",
+                "unc_up_fb",
+                FieldUncUnit::AbsUnit(XsecUnit::Fb),
             ),
+            (
+                "unc_down_nb",
+                "unc_up_nb",
+                FieldUncUnit::AbsUnit(XsecUnit::Nb),
+            ),
+            (
+                "unc_down_mb",
+                "unc_up_mb",
+                FieldUncUnit::AbsUnit(XsecUnit::Mb),
+            ),
+            ("unc_down_rel", "unc_up_rel", FieldUncUnit::Rel),
+            ("rel_unc_down", "rel_unc_up", FieldUncUnit::Rel),
+            ("unc_down_pct", "unc_up_pct", FieldUncUnit::RelPercent),
+            (
+                "unc_down_percent",
+                "unc_up_percent",
+                FieldUncUnit::RelPercent,
+            ),
+            ("unc_down", "unc_up", default_field_unit),
+            ("down", "up", default_field_unit),
+            ("err_down", "err_up", default_field_unit),
         ],
         &[
-            ("unc_pb", UncKind::Abs),
-            ("unc_fb", UncKind::Abs),
-            ("unc_abs", UncKind::Abs),
-            ("unc_rel", UncKind::Rel),
-            ("rel_unc", UncKind::Rel),
-            ("unc_pct", UncKind::RelPercent),
-            ("unc_percent", UncKind::RelPercent),
-            ("unc", default_unc_kind.unwrap_or(UncKind::Abs)),
-            ("err", default_unc_kind.unwrap_or(UncKind::Abs)),
-            ("std", default_unc_kind.unwrap_or(UncKind::Abs)),
+            ("unc_pb", FieldUncUnit::AbsUnit(XsecUnit::Pb)),
+            ("unc_fb", FieldUncUnit::AbsUnit(XsecUnit::Fb)),
+            ("unc_nb", FieldUncUnit::AbsUnit(XsecUnit::Nb)),
+            ("unc_mb", FieldUncUnit::AbsUnit(XsecUnit::Mb)),
+            ("unc_abs", FieldUncUnit::AbsSameUnit),
+            ("unc_rel", FieldUncUnit::Rel),
+            ("rel_unc", FieldUncUnit::Rel),
+            ("unc_pct", FieldUncUnit::RelPercent),
+            ("unc_percent", FieldUncUnit::RelPercent),
+            ("unc", default_field_unit),
+            ("err", default_field_unit),
+            ("std", default_field_unit),
         ],
     )? {
         return Ok(ExtractedDatum {
             xsec,
             unit,
             schema: UncSchema::Total,
-            kind,
+            kind: UncKind::Rel,
             unc_values: vec![td, tu],
+        });
+    }
+
+    // Scale-only leaf (scale uncertainty without PDF or total uncertainty).
+    if let Some((sd, su)) = scale_pair {
+        return Ok(ExtractedDatum {
+            xsec,
+            unit,
+            schema: UncSchema::ScaleOnly,
+            kind: UncKind::Rel,
+            unc_values: vec![sd, su],
         });
     }
 
@@ -642,27 +1003,29 @@ fn extract_datum_from_object(
         xsec,
         unit,
         schema: UncSchema::None,
-        kind: default_unc_kind.unwrap_or(UncKind::Abs),
+        kind: UncKind::Rel,
         unc_values: Vec::new(),
     })
 }
 
-fn extract_pair(
+fn extract_rel_pair(
     map: &serde_json::Map<String, serde_json::Value>,
-    asym_keys: &[(&str, &str, UncKind)],
-    sym_keys: &[(&str, UncKind)],
-) -> Result<Option<(f64, f64, UncKind)>> {
-    for &(dn_k, up_k, kind) in asym_keys {
+    xsec: f64,
+    xsec_unit: XsecUnit,
+    asym_keys: &[(&str, &str, FieldUncUnit)],
+    sym_keys: &[(&str, FieldUncUnit)],
+) -> Result<Option<(f64, f64)>> {
+    for &(dn_k, up_k, field_unit) in asym_keys {
         if let (Some(dn_v), Some(up_v)) = (map.get(dn_k), map.get(up_k)) {
-            let dn = parse_json_f64(dn_v, dn_k)?.abs();
-            let up = parse_json_f64(up_v, up_k)?.abs();
-            return Ok(Some((dn, up, kind)));
+            let dn = field_unit.to_rel(parse_json_f64(dn_v, dn_k)?.abs(), xsec, xsec_unit);
+            let up = field_unit.to_rel(parse_json_f64(up_v, up_k)?.abs(), xsec, xsec_unit);
+            return Ok(Some((dn, up)));
         }
     }
-    for &(sym_k, kind) in sym_keys {
+    for &(sym_k, field_unit) in sym_keys {
         if let Some(v) = map.get(sym_k) {
-            let u = parse_json_f64(v, sym_k)?.abs();
-            return Ok(Some((u, u, kind)));
+            let u = field_unit.to_rel(parse_json_f64(v, sym_k)?.abs(), xsec, xsec_unit);
+            return Ok(Some((u, u)));
         }
     }
     Ok(None)
@@ -699,11 +1062,12 @@ fn parse_fuenfundachtzig(
         });
     }
 
+    let ndim = raw_points[0].0.len();
     build_parsed_process(
         slug,
         raw_ids,
         order,
-        parse_parameters(obj),
+        parse_parameters(obj, ndim),
         raw_points,
         "fuenfundachtzig",
     )
@@ -739,7 +1103,6 @@ fn parse_hepi(
     let (base_slug, raw_ids) = extract_process_ids(obj, idx);
     let default_unit = parse_unit_str(obj.get("unit").and_then(serde_json::Value::as_str));
     let default_unc_kind = parse_unc_kind_hint(obj);
-    let declared_axes = parse_parameters(obj);
 
     let data = obj
         .get("data")
@@ -761,6 +1124,7 @@ fn parse_hepi(
         let multi = by_order.len() > 1;
         let mut out = Vec::with_capacity(by_order.len());
         for (ord_label, pts) in by_order {
+            let ndim = pts[0].0.len();
             let slug = if multi {
                 format!("{base_slug}_{}", sanitize_slug(&ord_label, "ord"))
             } else {
@@ -771,7 +1135,7 @@ fn parse_hepi(
                 slug,
                 raw_ids.clone(),
                 order,
-                declared_axes.clone(),
+                parse_parameters(obj, ndim),
                 pts,
                 "hepi",
             )?);
@@ -791,11 +1155,12 @@ fn parse_hepi(
                 reason: "no grid points found in HEPi 'data'".to_string(),
             });
         }
+        let ndim = raw_points[0].0.len();
         Ok(vec![build_parsed_process(
             base_slug,
             raw_ids,
             order,
-            declared_axes,
+            parse_parameters(obj, ndim),
             raw_points,
             "hepi",
         )?])
@@ -1007,6 +1372,10 @@ fn emit_susy_pack(
                 columns.push("total_down".to_string());
                 columns.push("total_up".to_string());
             }
+            UncSchema::ScaleOnly => {
+                columns.push("scale_down".to_string());
+                columns.push("scale_up".to_string());
+            }
             UncSchema::SplitScalePdf => {
                 columns.push("scale_down".to_string());
                 columns.push("scale_up".to_string());
@@ -1069,7 +1438,9 @@ fn emit_susy_pack(
             };
             let rule_str = match proc.unc_schema {
                 UncSchema::Total => "given",
-                UncSchema::SplitScalePdf | UncSchema::SplitScalePdfAlphas => "quadrature",
+                UncSchema::ScaleOnly
+                | UncSchema::SplitScalePdf
+                | UncSchema::SplitScalePdfAlphas => "quadrature",
                 UncSchema::None => unreachable!(),
             };
             let _ = writeln!(
@@ -1377,5 +1748,127 @@ mod tests {
             .unwrap();
         assert!(res.exact_node);
         assert_eq!(res.xsec.pb().to_bits(), 3.1_f64.to_bits());
+    }
+
+    #[test]
+    fn mixed_pb_and_rel_unc_preserves_pdf_kind_and_converts_fb_cleanly() {
+        // Mixed: xsec_pb + unc_scale_*_pb + unc_pdf_*_rel -> must NOT discard kind_pdf!
+        let mixed_json = r#"{
+            "process_id": "synth_mixed_kind",
+            "order": "NLO+NLL",
+            "parameters": [["m_slep"]],
+            "data": {
+                "200p0": { "xsec_pb": 10.0, "unc_scale_down_pb": -0.5, "unc_scale_up_pb": 0.4, "unc_pdf_down_rel": -0.025, "unc_pdf_up_rel": 0.030 },
+                "300p0": { "xsec_pb": 2.0, "unc_scale_down_pb": -0.1, "unc_scale_up_pb": 0.08, "unc_pdf_down_rel": -0.030, "unc_pdf_up_rel": 0.035 }
+            }
+        }"#;
+        let out = import_susy_wg_json(
+            mixed_json,
+            "susy-mixed",
+            "2026.01",
+            13.0,
+            SusyWgFormat::Auto,
+        )
+        .unwrap();
+        let pack = Pack::from_toml_str(&out.pack_toml, |_| None).unwrap();
+        assert_eq!(pack.processes[0].axis_names(), vec!["m_slep"]);
+        let eval = pack.processes[0]
+            .evaluate(&BTreeMap::from([("m_slep".to_string(), 200.0)]))
+            .unwrap();
+        assert!((eval.unc.components["scale"].down - 0.05).abs() < 1e-12);
+        assert!((eval.unc.components["scale"].up - 0.04).abs() < 1e-12);
+        assert!((eval.unc.components["pdf"].down - 0.025).abs() < 1e-12);
+        assert!((eval.unc.components["pdf"].up - 0.030).abs() < 1e-12);
+
+        // Mixed units: xsec_pb paired with unc_fb / unc_scale_*_fb converts fb -> pb!
+        let fb_unc_json = r#"{
+            "process_id": "synth_fb_unc",
+            "order": "NLO+NLL",
+            "parameters": ["m_stop"],
+            "data": {
+                "500": { "xsec_pb": 2.0, "unc_fb": 100.0 },
+                "600": { "xsec_pb": 1.0, "unc_fb": 60.0 }
+            }
+        }"#;
+        let out_fb = import_susy_wg_json(
+            fb_unc_json,
+            "susy-fb-unc",
+            "2026.01",
+            13.0,
+            SusyWgFormat::Fuenfundachtzig,
+        )
+        .unwrap();
+        let pack_fb = Pack::from_toml_str(&out_fb.pack_toml, |_| None).unwrap();
+        let eval_fb = pack_fb.processes[0]
+            .evaluate(&BTreeMap::from([("m_stop".to_string(), 500.0)]))
+            .unwrap();
+        let tot = eval_fb.unc.total().unwrap();
+        // 100 fb / 2.0 pb = 0.1 pb / 2.0 pb = 0.05 (NOT 50.0!)
+        assert!((tot.down - 0.05).abs() < 1e-12);
+        assert!((tot.up - 0.05).abs() < 1e-12);
+    }
+
+    #[test]
+    fn scale_only_leaves_are_preserved_not_dropped() {
+        let scale_only_json = r#"{
+            "process_id": "synth_scale_only",
+            "order": "NLO",
+            "parameters": ["m_gl"],
+            "data": {
+                "1000": { "xsec_pb": 0.40, "unc_scale_down_fb": -40.0, "unc_scale_up_fb": 32.0 },
+                "1200": { "xsec_pb": 0.10, "unc_scale_down_fb": -12.0, "unc_scale_up_fb": 9.0 }
+            }
+        }"#;
+        let out = import_susy_wg_json(
+            scale_only_json,
+            "susy-scale-only",
+            "2026.01",
+            13.0,
+            SusyWgFormat::Auto,
+        )
+        .unwrap();
+        let pack = Pack::from_toml_str(&out.pack_toml, |_| None).unwrap();
+        let eval = pack.processes[0]
+            .evaluate(&BTreeMap::from([("m_gl".to_string(), 1000.0)]))
+            .unwrap();
+        assert!(eval.unc.components.contains_key("scale"));
+        // 40 fb / 0.40 pb = 0.04 pb / 0.40 pb = 0.10
+        assert!((eval.unc.components["scale"].down - 0.10).abs() < 1e-12);
+        assert!((eval.unc.components["scale"].up - 0.08).abs() < 1e-12);
+    }
+
+    #[test]
+    fn embedded_energy_mismatch_is_rejected() {
+        let json_13 = r#"{
+            "process_id": "synth_e13",
+            "energy_GeV": 13000,
+            "data": { "500": { "xsec_pb": 1.0, "unc_pb": 0.1 } }
+        }"#;
+        assert!(
+            import_susy_wg_json(json_13, "susy-e", "2026.01", 13.0, SusyWgFormat::Auto).is_ok()
+        );
+        assert!(matches!(
+            import_susy_wg_json(json_13, "susy-e", "2026.01", 13.6, SusyWgFormat::Auto),
+            Err(XsecError::InvalidImport {
+                format: "susy-wg",
+                ..
+            })
+        ));
+
+        let json_ecom = r#"{
+            "process_id": "synth_ecom",
+            "Ecom [GeV]": 13600,
+            "data": { "500": { "xsec_pb": 1.0, "unc_pb": 0.1 } }
+        }"#;
+        assert!(
+            import_susy_wg_json(json_ecom, "susy-e", "2026.01", 13.6, SusyWgFormat::Auto).is_ok()
+        );
+        assert!(matches!(
+            import_susy_wg_json(json_ecom, "susy-e", "2026.01", 13.0, SusyWgFormat::Auto),
+            Err(XsecError::InvalidImport {
+                format: "susy-wg",
+                ..
+            })
+        ));
     }
 }

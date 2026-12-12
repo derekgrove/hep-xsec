@@ -9,12 +9,12 @@ from the curated, open-licensed (`CC-BY-4.0` / `CC0-1.0`) physics reference pack
 | Pack | Edition | License | Processes | Unique Slugs | BRs | CSV Tables | Uncompressed Bytes | Superseded By |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
 | `pdg-br` | `2026` | `CC-BY-4.0` | 0 | 0 | 25 | 0 | 5899 | — |
-| `lhc-top` | `2022.07` | `CC-BY-4.0` | 17 | 9 | 0 | 0 | 15421 | — |
-| `lhc-higgs-wg` | `yr4` | `CC-BY-4.0` | 12 | 12 | 13 | 24 | 42944 | lhc-higgs-wg@r5-2026 |
+| `lhc-top` | `2022.07` | `CC-BY-4.0` | 17 | 9 | 0 | 0 | 15727 | — |
+| `lhc-higgs-wg` | `yr4` | `CC-BY-4.0` | 12 | 12 | 13 | 24 | 45709 | lhc-higgs-wg@r5-2026 |
 | `lhc-higgs-wg` | `interim-2024` | `CC-BY-4.0` | 12 | 12 | 0 | 1 | 11618 | lhc-higgs-wg@r5-2026 |
 
 - **Totals:** 4 bundled packs, 11 primary bibliographic sources, 41 process records, 38 branching ratios, 25 CSV tables.
-- **Uncompressed footprint:** `packs/` = 75882 bytes, `provenance/` = 75095 bytes, **total = 150977 bytes (147.4 KB)** — well under the `1500000` byte (1.5 MB) cap.
+- **Uncompressed footprint:** `packs/` = 78953 bytes, `provenance/` = 75095 bytes, **total = 154048 bytes (150.4 KB)** — well under the `1500000` byte (1.5 MB) cap.
 - **Provenance ledger coverage:** **100% 1-to-1** across all 41 bundled processes (`golden_values.toml`: 97 `[[golden]]` + 12 `[[golden_param]]` exact-node checks) and all 38 bundled branching ratios (`golden_br.toml`: 77 `[[golden_br]]` exact checks).
 
 ## 2. Licensing & Primary-Source Policy
@@ -175,11 +175,13 @@ from the curated, open-licensed (`CC-BY-4.0` / `CC0-1.0`) physics reference pack
 
 ## 4. Primary-Source Transcription Notes
 
+- **LHCHWG YR4 two-body BR total uncertainty prescription (`lhc-higgs-wg@yr4`):** Per CERN Yellow Report 4 (`arXiv:1610.07922`), parametric uncertainties (`PU(m_q)` and `PU(alpha_s)`) combine in quadrature and are added **linearly** to `THU` (`total = THU + sqrt(PU(m_q)^2 + PU(alpha_s)^2)`). All 7 two-body Higgs BR tables store exact YR4 `total_down`/`total_up` under `total_rule = "given"` while retaining `thu`, `pu_mq`, and `pu_alphas` columns for provenance breakdown (giving `-2.16/+2.18%` for `H -> ZZ` at `m_H = 125.00 GeV`, matching `H -> 4e`'s `2.18%`).
 - **LHCHWG YR4 four-lepton BR (`lhc-higgs-wg@yr4`):** Direct extraction from the CERN YR4 branching-ratio tables (`CERNYellowReportPageBR`, `arXiv:1610.07922`) gives `BR(H -> 4e) = 3.280e-5`, `BR(H -> 2e2mu) = 5.947e-5`, and `BR(H -> 4l, l=e,mu) = 1.251e-4` at `m_H = 125.09 GeV` (`2 * 3.280e-5 + 5.947e-5 = 1.2507e-4`).
+- **LHCHWG VH scale correlation tags (`lhc-higgs-wg@{yr4,interim-2024}`):** `wh`, `wph`, and `wmh` share `"higgs_wh_scale"` (so `W+H + W-H = WH` adds linearly), while inclusive `zh` uses `"higgs_zh_scale"` so loop-induced `gg -> ZH` scale variations do not correlate 100% with Drell-Yan `qq -> WH`.
 - **PDG 2026 tau & top BRs (`pdg-br@2026`):** W and Z boson branching ratios remain unchanged from PDG 2024 (`Phys. Rev. D 110, 030001 (2024)`), while top quark and tau lepton branching ratios reflect the PDG 2026 summary tables (`Int. J. Mod. Phys. A 41, 2630011 (2026)`, including `tau -> e nu nubar = 0.1785 +/- 0.0004` and `tau -> mu nu nubar = 0.1737 +/- 0.0004`).
 - **LHCTopWG single-top s-channel (`lhc-top@2022.07`):** Recorded to the full 3-decimal printed precision of `SingleTopNNLORef` (`11.073 pb` at 13 TeV; `11.778 pb` at 13.6 TeV).
 - **LHCTopWG four-top (`lhc-top@2022.07:tttt`):** Adopts the LHCTopWG `FourTopReferenceCrossSections` recommendation from van Beekveld et al., `JHEP 10 (2025) 209` (`arXiv:2505.10381`, SCOAP3 `CC-BY-4.0`, Table 1, `mu_0 = Q/2`): `10.16 fb (+15.7% / -14.8%)` at 13 TeV and `12.00 fb (+15.8% / -14.9%)` at 13.6 TeV.
-- **Mixed input-scheme testability (`XS016`):** `lhc-top:ttw` explicitly records its published input scheme (`NNPDF3.1-luxqed`, `m_top = 173.2 GeV`, `arXiv:2306.16311` Table I), distinct from the `PDF4LHC21_40_pdfas` / `m_top = 172.5 GeV` scheme of `ttbar`, single-top, and `ttz`.
+- **Mixed input-scheme testability (`XS016`) & `ttW` PDF uncertainty:** `lhc-top:ttw` explicitly records its published input scheme (`NNPDF3.1-luxqed`, `m_top = 173.2 GeV`, `arXiv:2306.16311` / `PRL 131 (2023) 231901`), including scale (`±6.7%`), two-loop approximation (`±1.8%`), and PDF (`±1.8%`, `nnpdf31_luxqed`) uncertainties, distinct from the `PDF4LHC21_40_pdfas` / `m_top = 172.5 GeV` scheme of `ttbar`, single-top, and `ttz`.
 
 ## 5. Public Verification & Credibility Test Suites
 

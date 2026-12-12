@@ -68,7 +68,9 @@ impl PmgRow {
             xsec_fb: None,
             xsec_nb: None,
             xsec_mb: None,
-            signed: eff.is_signed(),
+            // Only strictly negative interference rows are marked signed; unfilled 0.0 pb
+            // placeholders stay unsigned so XS001 catches them in build_lock.
+            signed: eff.pb() < 0.0,
             source: source.to_string(),
             matching,
             lhe_level: false,
@@ -115,6 +117,22 @@ impl PmgDatabase {
             let xsec_pb_val: f64 = parse_pmg_required_f64(cols[2], line_no, "crossSection")?;
             let gen_filt_eff = parse_pmg_required_f64(cols[3], line_no, "genFiltEff")?;
             let k_factor = parse_pmg_required_f64(cols[4], line_no, "kFactor")?;
+            if gen_filt_eff < 0.0 || (xsec_pb_val != 0.0 && gen_filt_eff <= 0.0) {
+                return Err(XsecError::InvalidPmg {
+                    line: line_no,
+                    reason: format!(
+                        "invalid non-positive genFiltEff '{gen_filt_eff}' for crossSection={xsec_pb_val}"
+                    ),
+                });
+            }
+            if k_factor < 0.0 || (xsec_pb_val != 0.0 && k_factor <= 0.0) {
+                return Err(XsecError::InvalidPmg {
+                    line: line_no,
+                    reason: format!(
+                        "invalid non-positive kFactor '{k_factor}' for crossSection={xsec_pb_val}"
+                    ),
+                });
+            }
             let rel_uncert_up = parse_pmg_unc_f64(cols[5], line_no, "relUncertUP")?.abs();
             let rel_uncert_down = parse_pmg_unc_f64(cols[6], line_no, "relUncertDOWN")?.abs();
             let generator_name = cols[7].to_string();
@@ -128,6 +146,12 @@ impl PmgDatabase {
             };
 
             let key = PmgKey { dsid, etag };
+            if rows.contains_key(&key) {
+                return Err(XsecError::InvalidPmg {
+                    line: line_no,
+                    reason: format!("duplicate (dsid, etag) key ({}, '{}')", key.dsid, key.etag),
+                });
+            }
             let row = PmgRow {
                 key: key.clone(),
                 physics_short,
@@ -279,6 +303,12 @@ fn infer_pmg_matching(generator_name: &str, physics_short: &str) -> MatchingSche
         MatchingScheme::Mlm
     } else if combined.contains("ckkw") || combined.contains("sherpa") {
         MatchingScheme::Ckkw
+    } else if combined.contains("madgraph")
+        || combined.contains("amcatnlo")
+        || combined.contains("mg5")
+    {
+        // MadGraph+Pythia8 without explicit "mlm"/"fxfx" tag cannot be assumed unmatched!
+        MatchingScheme::Unknown
     } else if combined.contains("powheg")
         || combined.contains("pythia")
         || combined.contains("herwig")
@@ -488,5 +518,83 @@ mod tests {
             PmgDatabase::parse_str(bad_xsec),
             Err(XsecError::InvalidPmg { line: 1, .. })
         ));
+    }
+
+    #[test]
+    fn pmg_edge_guards_duplicates_factors_zero_witness_and_madgraph_unknown() {
+        // 1. Duplicate identical (dsid, etag) rejected instead of silently overwriting.
+        let dup = "\
+410470 ttbar_a 729.77 0.54382 1.1 0.04 -0.05 PowhegPythia8EvtGen e6337
+410470 ttbar_b 800.00 0.54382 1.1 0.04 -0.05 PowhegPythia8EvtGen e6337
+";
+        assert!(matches!(
+            PmgDatabase::parse_str(dup),
+            Err(XsecError::InvalidPmg { line: 2, .. })
+        ));
+
+        // 2. Non-positive genFiltEff or kFactor rejected on non-zero cross-section rows.
+        let bad_fe = "410470 ttbar 729.77 0.0 1.0 0.04 -0.05 PowhegPythia8EvtGen e6337\n";
+        assert!(matches!(
+            PmgDatabase::parse_str(bad_fe),
+            Err(XsecError::InvalidPmg { line: 1, .. })
+        ));
+        let bad_kf = "410470 ttbar 729.77 1.0 -1.0 0.04 -0.05 PowhegPythia8EvtGen e6337\n";
+        assert!(matches!(
+            PmgDatabase::parse_str(bad_kf),
+            Err(XsecError::InvalidPmg { line: 1, .. })
+        ));
+
+        // 3. Zero PMG placeholder row is NOT marked signed in GeneratorWitness -> triggers XS001!
+        let db = PmgDatabase::parse_str(SYNTHETIC_PMG).unwrap();
+        let zero_row = db.get(7008802, "e8551").unwrap();
+        let gw_zero = zero_row
+            .to_generator_witness("ATLAS:PMGxsecDB:mc23")
+            .unwrap();
+        assert!(!gw_zero.signed, "0.0 pb placeholder must not be signed");
+        let manifest = AnalysisManifest {
+            schema: "xsec-analysis/0".to_string(),
+            packs: vec![],
+            overlays: vec![],
+            defaults: AnalysisDefaults {
+                sqrt_s_tev: Some(13.6),
+                params: BTreeMap::new(),
+            },
+            lint: BTreeMap::new(),
+            routes: vec![],
+            samples: vec![SampleSpec {
+                name: "zero_pmg".to_string(),
+                dataset: None,
+                campaign: Some("mc23".to_string()),
+                sqrt_s_tev: None,
+                cc: None,
+                process: None,
+                params: BTreeMap::new(),
+                declared_xsec_pb: None,
+                br: vec![],
+                filter_eff: None,
+                multiplicity: None,
+                k_factor: None,
+                k_ew: None,
+                partition: None,
+                region: None,
+                generator: Some(gw_zero),
+                allow_lints: vec![],
+            }],
+            families: vec![],
+            overrides: vec![],
+        };
+        let res = build_lock(&manifest, &PackRegistry::new(), LockOptions::default()).unwrap();
+        assert!(res.lint_report.has_rule(LintRule::ZeroOrNonFiniteXsec));
+
+        // 4. MadGraphPythia8EvtGen without explicit "mlm"/"fxfx" classifies as Unknown, not None!
+        let mg_line =
+            "500100 MGPy8EG_A14_Zjets 100.0 1.0 1.0 0.02 -0.02 MadGraphPythia8EvtGen e8000\n";
+        let mg_db = PmgDatabase::parse_str(mg_line).unwrap();
+        let mg_gw = mg_db
+            .get(500100, "e8000")
+            .unwrap()
+            .to_generator_witness("ATLAS:PMGxsecDB:mc21")
+            .unwrap();
+        assert_eq!(mg_gw.matching, MatchingScheme::Unknown);
     }
 }

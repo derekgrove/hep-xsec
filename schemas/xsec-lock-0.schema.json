@@ -18,6 +18,70 @@
       ],
       "type": "object"
     },
+    "BrTerm": {
+      "oneOf": [
+        {
+          "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`).",
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "value": {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            }
+          },
+          "required": [
+            "value",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DeferredRecipe": {
+      "additionalProperties": false,
+      "description": "Exact deferred multiplication recipe persisted for off-node samples so resolved export applies BRs, filter efficiency, multiplicity, and k-factors without storing interpolated floats in xsec-lock/0.",
+      "properties": {
+        "br": {
+          "items": {
+            "$ref": "#/$defs/BrTerm"
+          },
+          "type": "array"
+        },
+        "filter_eff": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number"
+        },
+        "k_ew": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "k_factor": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "multiplicity": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "filter_eff",
+        "multiplicity",
+        "k_factor",
+        "k_ew"
+      ],
+      "type": "object"
+    },
     "LockPayload": {
       "additionalProperties": false,
       "properties": {
@@ -104,6 +168,9 @@
         },
         "dataset": {
           "type": "string"
+        },
+        "deferred_recipe": {
+          "$ref": "#/$defs/DeferredRecipe"
         },
         "exact_node": {
           "type": "boolean"
@@ -232,7 +299,7 @@
           "type": "string"
         },
         "see_also": {
-          "format": "uri",
+          "minLength": 1,
           "type": "string"
         },
         "url": {

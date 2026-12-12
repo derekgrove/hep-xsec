@@ -113,7 +113,7 @@ fn def_source_entry() -> Value {
             "doi": { "type": "string", "minLength": 1 },
             "arxiv": { "type": "string", "minLength": 1 },
             "url": { "type": "string", "format": "uri" },
-            "see_also": { "type": "string", "format": "uri" },
+            "see_also": { "type": "string", "minLength": 1 },
             "bibtex": { "type": "string", "minLength": 1 }
         }
     })
@@ -275,7 +275,7 @@ fn def_pack_process() -> Value {
             "signed": { "type": "boolean", "default": false },
             "value": { "type": "number" },
             "unc": {
-                "oneOf": [
+                "anyOf": [
                     { "$ref": "#/$defs/ScalarUnc" },
                     { "$ref": "#/$defs/GridUncSpec" }
                 ]
@@ -297,6 +297,22 @@ fn def_pack_process() -> Value {
                 }
             },
             "table": { "type": "string", "minLength": 1 }
+        },
+        "if": {
+            "required": ["axes"],
+            "properties": {
+                "axes": { "type": "array", "minItems": 1 }
+            }
+        },
+        "then": {
+            "properties": {
+                "unc": { "$ref": "#/$defs/GridUncSpec" }
+            }
+        },
+        "else": {
+            "properties": {
+                "unc": { "$ref": "#/$defs/ScalarUnc" }
+            }
         }
     })
 }
@@ -313,7 +329,7 @@ fn def_pack_br() -> Value {
             "br_source": { "type": "string", "default": "pdg" },
             "value": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
             "unc": {
-                "oneOf": [
+                "anyOf": [
                     { "$ref": "#/$defs/ScalarUnc" },
                     { "$ref": "#/$defs/GridUncSpec" }
                 ]
@@ -336,6 +352,22 @@ fn def_pack_br() -> Value {
                 }
             },
             "table": { "type": "string", "minLength": 1 }
+        },
+        "if": {
+            "required": ["axes"],
+            "properties": {
+                "axes": { "type": "array", "minItems": 1 }
+            }
+        },
+        "then": {
+            "properties": {
+                "unc": { "$ref": "#/$defs/GridUncSpec" }
+            }
+        },
+        "else": {
+            "properties": {
+                "unc": { "$ref": "#/$defs/ScalarUnc" }
+            }
         }
     })
 }
@@ -419,6 +451,27 @@ fn def_sample_spec() -> Value {
     })
 }
 
+fn def_br_term() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "string",
+                "minLength": 1,
+                "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`)."
+            },
+            {
+                "type": "object",
+                "required": ["value", "source"],
+                "additionalProperties": false,
+                "properties": {
+                    "value": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                    "source": { "type": "string", "minLength": 1 }
+                }
+            }
+        ]
+    })
+}
+
 fn def_analysis_defs() -> Value {
     json!({
         "ChargeConjugate": def_charge_conjugate(),
@@ -473,24 +526,7 @@ fn def_analysis_defs() -> Value {
                 }
             }
         },
-        "BrTerm": {
-            "oneOf": [
-                {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": "Pack branching-ratio identifier (e.g. `pdg-br:w_to_lnu`, `lhc-higgs-wg:br_h_to_4e`)."
-                },
-                {
-                    "type": "object",
-                    "required": ["value", "source"],
-                    "additionalProperties": false,
-                    "properties": {
-                        "value": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
-                        "source": { "type": "string", "minLength": 1 }
-                    }
-                }
-            ]
-        },
+        "BrTerm": def_br_term(),
         "LintSuppression": {
             "type": "object",
             "required": ["rule", "reason"],
@@ -623,6 +659,7 @@ fn def_locked_sample() -> Value {
             "xsec_pb": { "type": "number" },
             "generator_xsec_pb": { "type": "number" },
             "factors": { "$ref": "#/$defs/LockedFactors" },
+            "deferred_recipe": { "$ref": "#/$defs/DeferredRecipe" },
             "implied_k": { "type": "number" },
             "unc": { "$ref": "#/$defs/TheoryUnc" },
             "overridden": { "type": "boolean" },
@@ -640,6 +677,23 @@ fn def_lock_defs() -> Value {
         "Order": def_order(),
         "SourceEntry": def_source_entry(),
         "TotalRule": def_total_rule(),
+        "BrTerm": def_br_term(),
+        "DeferredRecipe": {
+            "type": "object",
+            "description": "Exact deferred multiplication recipe persisted for off-node samples so resolved export applies BRs, filter efficiency, multiplicity, and k-factors without storing interpolated floats in xsec-lock/0.",
+            "required": ["filter_eff", "multiplicity", "k_factor", "k_ew"],
+            "additionalProperties": false,
+            "properties": {
+                "br": {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/BrTerm" }
+                },
+                "filter_eff": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                "multiplicity": { "type": "number", "exclusiveMinimum": 0 },
+                "k_factor": { "type": "number", "exclusiveMinimum": 0 },
+                "k_ew": { "type": "number", "exclusiveMinimum": 0 }
+            }
+        },
         "AsymRel": {
             "type": "object",
             "required": ["down", "up"],

@@ -113,6 +113,7 @@ pub enum TableAuditStatus {
     MissingInLock,
     MissingInTable,
     InvalidTableValue,
+    DuplicateTableKey,
 }
 
 /// One sample comparison row inside [`TableAuditReport`].
@@ -168,6 +169,7 @@ impl TableAuditReport {
                 TableAuditStatus::MissingInLock => "MISSING_IN_LOCK",
                 TableAuditStatus::MissingInTable => "MISSING_IN_TABLE",
                 TableAuditStatus::InvalidTableValue => "INVALID_TABLE_VALUE",
+                TableAuditStatus::DuplicateTableKey => "DUPLICATE_TABLE_KEY",
             };
             let t_str = row
                 .table_xsec_pb
@@ -211,13 +213,16 @@ fn format_compact_pb(v: f64) -> String {
 /// 3. Unphysical / unit-outlier magnitudes (`> 1e11 pb` or `< 1e-12 pb`, `XS011`, Warn),
 /// 4. Automatic HT/pT/mass binned-family monotonicity spikes (`XS013`, Warn).
 pub fn check_table_str(input: &str, format: TableFormat) -> Result<TableCheckReport> {
-    let rows = parse_table_rows(input, format)?;
+    let parsed = parse_table_rows_with_conflicts(input, format)?;
+    let mut rows = Vec::with_capacity(parsed.len());
     let mut findings = Vec::new();
 
-    // 1. Check XS001 (non-positive / non-finite / unparseable) & XS011 (magnitude outliers).
+    // 1. Check XS001 (non-positive / non-finite / unparseable), unit conflicts (XS011),
+    //    and XS011 magnitude outliers.
     // 2. Check duplicate sample keys (`TBL_DUPLICATE_KEY`).
-    let mut seen_names: BTreeMap<&str, usize> = BTreeMap::new();
-    for row in &rows {
+    let mut seen_names: BTreeMap<String, usize> = BTreeMap::new();
+    for item in parsed {
+        let row = item.row;
         if let Some(&first_line) = seen_names.get(row.name.as_str()) {
             findings.push(TableFinding {
                 severity: LintLevel::Deny,
@@ -229,56 +234,69 @@ pub fn check_table_str(input: &str, format: TableFormat) -> Result<TableCheckRep
                 ),
             });
         } else {
-            seen_names.insert(row.name.as_str(), row.line);
+            seen_names.insert(row.name.clone(), row.line);
         }
 
-        match row.xsec_pb {
-            None => {
-                findings.push(TableFinding {
-                    severity: LintLevel::Deny,
-                    code: "XS001".to_string(),
-                    row: Some(row.name.clone()),
-                    message: format!(
-                        "unparseable or non-finite cross section '{}' at line/entry {}",
-                        row.raw_value, row.line
-                    ),
-                });
-            }
-            Some(v) if !v.is_finite() || v <= 0.0 => {
-                findings.push(TableFinding {
-                    severity: LintLevel::Deny,
-                    code: "XS001".to_string(),
-                    row: Some(row.name.clone()),
-                    message: format!(
-                        "non-positive or non-finite cross section {} pb (raw '{}') at line/entry {}",
-                        v, row.raw_value, row.line
-                    ),
-                });
-            }
-            Some(v) => {
-                if v > MAX_PLAUSIBLE_XSEC_PB {
+        if let Some((inline_unit, col_unit)) = item.unit_conflict {
+            findings.push(TableFinding {
+                severity: LintLevel::Deny,
+                code: "XS011".to_string(),
+                row: Some(row.name.clone()),
+                message: format!(
+                    "conflicting units at line/entry {}: inline cell unit '{}' disagrees with explicit unit column '{}' (raw '{}')",
+                    row.line, inline_unit, col_unit, row.raw_value
+                ),
+            });
+        } else {
+            match row.xsec_pb {
+                None => {
                     findings.push(TableFinding {
-                        severity: LintLevel::Warn,
-                        code: "XS011".to_string(),
+                        severity: LintLevel::Deny,
+                        code: "XS001".to_string(),
                         row: Some(row.name.clone()),
                         message: format!(
-                            "cross section {:.4e} pb exceeds plausible LHC total pp scale ({:.0e} pb); check units",
-                            v, MAX_PLAUSIBLE_XSEC_PB
-                        ),
-                    });
-                } else if v < MIN_PLAUSIBLE_XSEC_PB {
-                    findings.push(TableFinding {
-                        severity: LintLevel::Warn,
-                        code: "XS011".to_string(),
-                        row: Some(row.name.clone()),
-                        message: format!(
-                            "cross section {:.4e} pb is below {:.0e} pb; check units (pb vs mb/nb slip?)",
-                            v, MIN_PLAUSIBLE_XSEC_PB
+                            "unparseable or non-finite cross section '{}' at line/entry {}",
+                            row.raw_value, row.line
                         ),
                     });
                 }
+                Some(v) if !v.is_finite() || v <= 0.0 => {
+                    findings.push(TableFinding {
+                        severity: LintLevel::Deny,
+                        code: "XS001".to_string(),
+                        row: Some(row.name.clone()),
+                        message: format!(
+                            "non-positive or non-finite cross section {} pb (raw '{}') at line/entry {}",
+                            v, row.raw_value, row.line
+                        ),
+                    });
+                }
+                Some(v) => {
+                    if v > MAX_PLAUSIBLE_XSEC_PB {
+                        findings.push(TableFinding {
+                            severity: LintLevel::Warn,
+                            code: "XS011".to_string(),
+                            row: Some(row.name.clone()),
+                            message: format!(
+                                "cross section {:.4e} pb exceeds plausible LHC total pp scale ({:.0e} pb); check units",
+                                v, MAX_PLAUSIBLE_XSEC_PB
+                            ),
+                        });
+                    } else if v < MIN_PLAUSIBLE_XSEC_PB {
+                        findings.push(TableFinding {
+                            severity: LintLevel::Warn,
+                            code: "XS011".to_string(),
+                            row: Some(row.name.clone()),
+                            message: format!(
+                                "cross section {:.4e} pb is below {:.0e} pb; check units (pb vs mb/nb slip?)",
+                                v, MIN_PLAUSIBLE_XSEC_PB
+                            ),
+                        });
+                    }
+                }
             }
         }
+        rows.push(row);
     }
 
     // 3. Automatic HT / pT / mass binned-family monotonicity spike detection (`XS013`).
@@ -364,8 +382,24 @@ pub fn audit_table_against_lock(
         let locked = lock.payload.samples.get(&name);
         match table_by_name.get(&name) {
             Some(t_list) => {
+                let is_duplicate = t_list.len() > 1;
                 for tr in t_list {
                     let valid_table = tr.xsec_pb.filter(|v| v.is_finite() && *v > 0.0);
+                    if is_duplicate {
+                        let lock_pb = locked.and_then(|ls| ls.xsec_pb);
+                        let ratio = match (valid_table, lock_pb) {
+                            (Some(tx), Some(lx)) if lx.is_finite() && lx != 0.0 => Some(tx / lx),
+                            _ => None,
+                        };
+                        audit_rows.push(TableAuditRow {
+                            name: name.clone(),
+                            table_xsec_pb: tr.xsec_pb,
+                            lock_xsec_pb: lock_pb,
+                            ratio,
+                            status: TableAuditStatus::DuplicateTableKey,
+                        });
+                        continue;
+                    }
                     match (valid_table, locked) {
                         (None, Some(ls)) => {
                             audit_rows.push(TableAuditRow {
@@ -453,7 +487,22 @@ pub fn audit_table_against_lock(
     })
 }
 
+struct ParsedTableRow {
+    row: TableRow,
+    unit_conflict: Option<(XsecUnit, XsecUnit)>,
+}
+
 fn parse_table_rows(input: &str, format: TableFormat) -> Result<Vec<TableRow>> {
+    Ok(parse_table_rows_with_conflicts(input, format)?
+        .into_iter()
+        .map(|p| p.row)
+        .collect())
+}
+
+fn parse_table_rows_with_conflicts(
+    input: &str,
+    format: TableFormat,
+) -> Result<Vec<ParsedTableRow>> {
     let cleaned = input.trim_start_matches('\u{feff}');
     let detected = match format {
         TableFormat::Auto => {
@@ -481,7 +530,7 @@ enum UncColKind {
     AbsPb,
 }
 
-fn parse_csv_table(input: &str) -> Result<Vec<TableRow>> {
+fn parse_csv_table(input: &str) -> Result<Vec<ParsedTableRow>> {
     let mut lines_iter = input.lines().enumerate().filter(|(_, l)| {
         let t = l.trim();
         !t.is_empty() && !t.starts_with('#')
@@ -579,7 +628,8 @@ fn parse_csv_table(input: &str) -> Result<Vec<TableRow>> {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
 
-        let (unit, xsec_pb) = parse_xsec_cell(&raw_value, default_unit, explicit_unit);
+        let (unit, xsec_pb, unit_conflict) =
+            parse_xsec_cell(&raw_value, default_unit, explicit_unit);
 
         let (unc_down_rel, unc_up_rel) = match (unc_down_col, unc_up_col, unc_col) {
             (Some((di, dk)), Some((ui, uk)), _) => {
@@ -600,14 +650,17 @@ fn parse_csv_table(input: &str) -> Result<Vec<TableRow>> {
             _ => (None, None),
         };
 
-        rows.push(TableRow {
-            name,
-            xsec_pb,
-            raw_value,
-            unit,
-            unc_down_rel,
-            unc_up_rel,
-            line: line_no,
+        rows.push(ParsedTableRow {
+            row: TableRow {
+                name,
+                xsec_pb,
+                raw_value,
+                unit,
+                unc_down_rel,
+                unc_up_rel,
+                line: line_no,
+            },
+            unit_conflict,
         });
     }
 
@@ -658,24 +711,20 @@ impl<'de> Deserialize<'de> for RawJsonTable {
     }
 }
 
-fn parse_json_table(input: &str) -> Result<Vec<TableRow>> {
+fn parse_json_table(input: &str) -> Result<Vec<ParsedTableRow>> {
     let raw: RawJsonTable = serde_json::from_str(input)?;
     match raw {
         RawJsonTable::Array(arr) => parse_json_array_rows(&arr),
         RawJsonTable::ObjectEntries(entries) => {
-            // Support wrapper objects like `{"samples": [...]}` / `{"rows": [...]}` / `{"records": [...]}` / `{"data": [...]}`.
+            // Support wrapper objects like `{"samples": [...]}` / `{"rows": [...]}` / `{"records": [...]}` / `{"data": [...]}`
+            // even when sibling metadata keys hold numbers or objects (e.g. `{"version": 1, "meta": {...}, "samples": [...]}`).
             if let Some((_, serde_json::Value::Array(arr))) = entries.iter().find(|(k, v)| {
                 matches!(
                     k.to_ascii_lowercase().as_str(),
                     "samples" | "rows" | "records" | "data"
                 ) && v.is_array()
             }) {
-                // Only unwrap as a container if there are no numeric sample values alongside it.
-                let has_sample_numbers =
-                    entries.iter().any(|(_, v)| v.is_number() || v.is_object());
-                if !has_sample_numbers {
-                    return parse_json_array_rows(arr);
-                }
+                return parse_json_array_rows(arr);
             }
 
             let mut rows = Vec::with_capacity(entries.len());
@@ -687,15 +736,19 @@ fn parse_json_table(input: &str) -> Result<Vec<TableRow>> {
                     }
                     other => {
                         let raw_value = json_scalar_to_raw(&other);
-                        let (unit, xsec_pb) = parse_xsec_json_val(&other, XsecUnit::Pb, None);
-                        rows.push(TableRow {
-                            name,
-                            xsec_pb,
-                            raw_value,
-                            unit,
-                            unc_down_rel: None,
-                            unc_up_rel: None,
-                            line: entry_no,
+                        let (unit, xsec_pb, unit_conflict) =
+                            parse_xsec_json_val(&other, XsecUnit::Pb, None);
+                        rows.push(ParsedTableRow {
+                            row: TableRow {
+                                name,
+                                xsec_pb,
+                                raw_value,
+                                unit,
+                                unc_down_rel: None,
+                                unc_up_rel: None,
+                                line: entry_no,
+                            },
+                            unit_conflict,
                         });
                     }
                 }
@@ -705,7 +758,7 @@ fn parse_json_table(input: &str) -> Result<Vec<TableRow>> {
     }
 }
 
-fn parse_json_array_rows(arr: &[serde_json::Value]) -> Result<Vec<TableRow>> {
+fn parse_json_array_rows(arr: &[serde_json::Value]) -> Result<Vec<ParsedTableRow>> {
     let mut rows = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
         let obj = item.as_object().ok_or_else(|| XsecError::InvalidImport {
@@ -721,7 +774,7 @@ fn parse_json_object_row(
     key_name: Option<String>,
     obj: &serde_json::Map<String, serde_json::Value>,
     entry_no: usize,
-) -> Result<TableRow> {
+) -> Result<ParsedTableRow> {
     let name = match key_name {
         Some(n) => n,
         None => obj
@@ -768,13 +821,13 @@ fn parse_json_object_row(
         classify_xsec_col(&klc).map(|u| (v, u))
     });
 
-    let (raw_value, unit, xsec_pb) = match found_xsec {
+    let (raw_value, unit, xsec_pb, unit_conflict) = match found_xsec {
         Some((val, default_unit)) => {
             let raw = json_scalar_to_raw(val);
-            let (u, xpb) = parse_xsec_json_val(val, default_unit, explicit_unit_str);
-            (raw, u, xpb)
+            let (u, xpb, conflict) = parse_xsec_json_val(val, default_unit, explicit_unit_str);
+            (raw, u, xpb, conflict)
         }
-        None => (String::new(), XsecUnit::Pb, None),
+        None => (String::new(), XsecUnit::Pb, None, None),
     };
 
     let sym_unc = obj.iter().find_map(|(k, v)| {
@@ -798,14 +851,17 @@ fn parse_json_object_row(
         (None, None, None) => (None, None),
     };
 
-    Ok(TableRow {
-        name,
-        xsec_pb,
-        raw_value,
-        unit,
-        unc_down_rel,
-        unc_up_rel,
-        line: entry_no,
+    Ok(ParsedTableRow {
+        row: TableRow {
+            name,
+            xsec_pb,
+            raw_value,
+            unit,
+            unc_down_rel,
+            unc_up_rel,
+            line: entry_no,
+        },
+        unit_conflict,
     })
 }
 
@@ -871,29 +927,35 @@ fn parse_xsec_cell(
     raw: &str,
     default_unit: XsecUnit,
     explicit_unit_col: Option<&str>,
-) -> (XsecUnit, Option<f64>) {
-    let unit = match explicit_unit_col {
+) -> (XsecUnit, Option<f64>, Option<(XsecUnit, XsecUnit)>) {
+    let explicit_col_unit = match explicit_unit_col {
         Some(u_str) => match parse_unit_name(u_str) {
-            Some(u) => u,
-            None => return (default_unit, None),
+            Some(u) => Some(u),
+            None => return (default_unit, None, None),
         },
-        None => default_unit,
+        None => None,
     };
+    let unit = explicit_col_unit.unwrap_or(default_unit);
 
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return (unit, None);
+        return (unit, None, None);
     }
 
     let (num_part, inline_unit) = split_inline_unit(trimmed);
-    let eff_unit = match (explicit_unit_col, inline_unit) {
+    if let (Some(col_u), Some(in_u)) = (explicit_col_unit, inline_unit) {
+        if in_u != col_u {
+            return (col_u, None, Some((in_u, col_u)));
+        }
+    }
+    let eff_unit = match (explicit_col_unit, inline_unit) {
         (None, Some(u)) => u,
         _ => unit,
     };
 
     match num_part.parse::<f64>() {
-        Ok(v) if v.is_finite() => (eff_unit, Some(v * eff_unit.to_pb_factor())),
-        _ => (eff_unit, None),
+        Ok(v) if v.is_finite() => (eff_unit, Some(v * eff_unit.to_pb_factor()), None),
+        _ => (eff_unit, None, None),
     }
 }
 
@@ -901,21 +963,21 @@ fn parse_xsec_json_val(
     val: &serde_json::Value,
     default_unit: XsecUnit,
     explicit_unit_col: Option<&str>,
-) -> (XsecUnit, Option<f64>) {
+) -> (XsecUnit, Option<f64>, Option<(XsecUnit, XsecUnit)>) {
     let unit = match explicit_unit_col {
         Some(u_str) => match parse_unit_name(u_str) {
             Some(u) => u,
-            None => return (default_unit, None),
+            None => return (default_unit, None, None),
         },
         None => default_unit,
     };
     match val {
         serde_json::Value::Number(n) => match n.as_f64() {
-            Some(v) if v.is_finite() => (unit, Some(v * unit.to_pb_factor())),
-            _ => (unit, None),
+            Some(v) if v.is_finite() => (unit, Some(v * unit.to_pb_factor()), None),
+            _ => (unit, None, None),
         },
         serde_json::Value::String(s) => parse_xsec_cell(s, default_unit, explicit_unit_col),
-        _ => (unit, None),
+        _ => (unit, None, None),
     }
 }
 
@@ -1055,28 +1117,32 @@ fn extract_kinematic_family(name: &str) -> Option<(String, f64)> {
 
     // Pass 1: Range bins (`HT-1000to1500`, `Pt_170to300`, `HT2000toInf`, `MLL-50to120`, etc.).
     for i in 0..bytes.len() {
-        if !is_marker_start(bytes, i) {
+        if !name.is_char_boundary(i) || !is_marker_start(bytes, i) {
             continue;
         }
         for &marker in RANGE_MARKERS {
             if let Some((lo, end)) = match_range_at(name, i, marker) {
-                let prefix = &name[..i];
-                let suffix = &name[end..];
-                return Some((format!("{prefix}<{marker}_BIN>{suffix}"), lo));
+                if name.is_char_boundary(end) {
+                    let prefix = &name[..i];
+                    let suffix = &name[end..];
+                    return Some((format!("{prefix}<{marker}_BIN>{suffix}"), lo));
+                }
             }
         }
     }
 
     // Pass 2: Single-mass points (`Gluino_M-1000`, `Zprime_M2000`, `Stop_mass-800`).
     for i in 0..bytes.len() {
-        if !is_strict_delim_start(bytes, i) {
+        if !name.is_char_boundary(i) || !is_strict_delim_start(bytes, i) {
             continue;
         }
         for &marker in SINGLE_MARKERS {
             if let Some((val, end)) = match_single_at(name, i, marker) {
-                let prefix = &name[..i];
-                let suffix = &name[end..];
-                return Some((format!("{prefix}<{marker}_MASS>{suffix}"), val));
+                if name.is_char_boundary(end) {
+                    let prefix = &name[..i];
+                    let suffix = &name[end..];
+                    return Some((format!("{prefix}<{marker}_MASS>{suffix}"), val));
+                }
             }
         }
     }
@@ -1099,7 +1165,9 @@ fn is_marker_start(bytes: &[u8], idx: usize) -> bool {
 fn match_range_at(s: &str, start: usize, marker: &str) -> Option<(f64, usize)> {
     let bytes = s.as_bytes();
     let mlen = marker.len();
-    if start + mlen > bytes.len() || !s[start..start + mlen].eq_ignore_ascii_case(marker) {
+    if start + mlen > bytes.len()
+        || !bytes[start..start + mlen].eq_ignore_ascii_case(marker.as_bytes())
+    {
         return None;
     }
     let mut pos = start + mlen;
@@ -1113,7 +1181,7 @@ fn match_range_at(s: &str, start: usize, marker: &str) -> Option<(f64, usize)> {
     pos = after_lo;
 
     // Range separator: case-insensitive "to" (always allowed) or '-'/'_' (with hi > lo guard).
-    let is_to_sep = pos + 2 <= bytes.len() && s[pos..pos + 2].eq_ignore_ascii_case("to");
+    let is_to_sep = pos + 2 <= bytes.len() && bytes[pos..pos + 2].eq_ignore_ascii_case(b"to");
     let is_dash_sep = pos < bytes.len() && matches!(bytes[pos], b'-' | b'_');
 
     if is_to_sep {
@@ -1125,7 +1193,7 @@ fn match_range_at(s: &str, start: usize, marker: &str) -> Option<(f64, usize)> {
     }
 
     // Parse upper bound: either "Inf" (case-insensitive) or a numeric upper edge > lo.
-    let end = if pos + 3 <= bytes.len() && s[pos..pos + 3].eq_ignore_ascii_case("inf") {
+    let end = if pos + 3 <= bytes.len() && bytes[pos..pos + 3].eq_ignore_ascii_case(b"inf") {
         let after_inf = pos + 3;
         if after_inf < bytes.len() && bytes[after_inf].is_ascii_alphanumeric() {
             return None;
@@ -1142,13 +1210,18 @@ fn match_range_at(s: &str, start: usize, marker: &str) -> Option<(f64, usize)> {
         after_hi
     };
 
+    if !s.is_char_boundary(end) {
+        return None;
+    }
     Some((lo, end))
 }
 
 fn match_single_at(s: &str, start: usize, marker: &str) -> Option<(f64, usize)> {
     let bytes = s.as_bytes();
     let mlen = marker.len();
-    if start + mlen > bytes.len() || !s[start..start + mlen].eq_ignore_ascii_case(marker) {
+    if start + mlen > bytes.len()
+        || !bytes[start..start + mlen].eq_ignore_ascii_case(marker.as_bytes())
+    {
         return None;
     }
     let mut pos = start + mlen;
@@ -1165,6 +1238,9 @@ fn match_single_at(s: &str, start: usize, marker: &str) -> Option<(f64, usize)> 
         return None;
     }
     if after < bytes.len() && bytes[after].is_ascii_alphanumeric() {
+        return None;
+    }
+    if !s.is_char_boundary(after) {
         return None;
     }
     Some((val, after))
@@ -1190,7 +1266,7 @@ fn parse_bin_number(s: &str, start: usize) -> Option<(f64, usize, usize)> {
         }
     }
 
-    let raw = s[start..pos].replace('p', ".");
+    let raw = s.get(start..pos)?.replace('p', ".");
     let val = raw.parse::<f64>().ok()?;
     if !val.is_finite() {
         return None;
@@ -1438,5 +1514,99 @@ generator = { xsec_pb = 415.0, source = "genxsec", matching = "none" }
             audit_table_against_lock(&exp_json, TableFormat::Auto, &locked, 1e-9).unwrap();
         assert!(!audit_exp.has_mismatches());
         assert_eq!(audit_exp.rows.len(), 3);
+
+        // Duplicate matching keys in the input table MUST be flagged (never silently overwritten or matched)!
+        let dup_csv = format!(
+            "name,xsec_pb\n\
+             TTto2L2Nu_22EE,{exact_2l}\n\
+             TTto2L2Nu_22EE,{exact_2l}\n\
+             TTtoLNu2Q_22EE,{}\n\
+             TTto4Q_22EE,{}\n",
+            locked.payload.samples["TTtoLNu2Q_22EE"].xsec_pb.unwrap(),
+            locked.payload.samples["TTto4Q_22EE"].xsec_pb.unwrap()
+        );
+        let audit_dup =
+            audit_table_against_lock(&dup_csv, TableFormat::Csv, &locked, 1e-4).unwrap();
+        assert!(audit_dup.has_mismatches());
+        let dup_rows: Vec<&TableAuditRow> = audit_dup
+            .rows
+            .iter()
+            .filter(|r| r.name == "TTto2L2Nu_22EE")
+            .collect();
+        assert_eq!(dup_rows.len(), 2);
+        assert!(dup_rows
+            .iter()
+            .all(|r| r.status == TableAuditStatus::DuplicateTableKey));
+        assert!(audit_dup.to_text().contains("DUPLICATE_TABLE_KEY"));
+    }
+
+    #[test]
+    fn unicode_physics_sample_names_never_panic() {
+        let csv = "\
+name,xsec,unit
+M→γγ,0.11,pb
+H_HT-100→200,5.0,pb
+H_HT-100to200_γγ,4.2,pb
+H_HT-200to400_γγ,1.1,pb
+Z→μ⁺μ⁻_M-500,0.85,pb
+";
+        let rep = check_table_str(csv, TableFormat::Csv).expect("unicode CSV parses cleanly");
+        assert_eq!(rep.rows.len(), 5);
+        assert!(!rep.has_errors(), "unexpected errors: {:?}", rep.findings);
+        assert!(
+            rep.findings.is_empty(),
+            "unexpected findings: {:?}",
+            rep.findings
+        );
+    }
+
+    #[test]
+    fn conflicting_inline_and_column_units_flag_xs011_error() {
+        let csv = "\
+name,xsec,unit
+ConflictSample,1500 fb,pb
+ConsistentSample,1500 fb,fb
+";
+        let rep = check_table_str(csv, TableFormat::Csv).unwrap();
+        assert!(rep.has_errors());
+        let conflict = rep
+            .findings
+            .iter()
+            .find(|f| f.row.as_deref() == Some("ConflictSample"))
+            .expect("conflict finding emitted");
+        assert_eq!(conflict.code, "XS011");
+        assert_eq!(conflict.severity, LintLevel::Deny);
+        assert!(rep
+            .rows
+            .iter()
+            .find(|r| r.name == "ConflictSample")
+            .unwrap()
+            .xsec_pb
+            .is_none());
+        let ok = rep
+            .rows
+            .iter()
+            .find(|r| r.name == "ConsistentSample")
+            .unwrap();
+        assert!((ok.xsec_pb.unwrap() - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn json_wrapper_unwraps_even_with_numeric_and_object_metadata() {
+        let wrapped = r#"{
+            "version": 1,
+            "metadata": { "campaign": "Summer22EE", "lumi_fb": 26.67 },
+            "samples": [
+                { "name": "TT_2L2Nu", "xsec_pb": 97.5 },
+                { "name": "DY_50", "xsec": "6225.4 pb" }
+            ]
+        }"#;
+        let rep = check_table_str(wrapped, TableFormat::Json).unwrap();
+        assert!(!rep.has_errors());
+        assert_eq!(rep.rows.len(), 2);
+        assert_eq!(rep.rows[0].name, "TT_2L2Nu");
+        assert!((rep.rows[0].xsec_pb.unwrap() - 97.5).abs() < 1e-12);
+        assert_eq!(rep.rows[1].name, "DY_50");
+        assert!((rep.rows[1].xsec_pb.unwrap() - 6225.4).abs() < 1e-12);
     }
 }

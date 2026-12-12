@@ -27,6 +27,24 @@
     },
     "BranchingRatio": {
       "additionalProperties": false,
+      "else": {
+        "properties": {
+          "unc": {
+            "$ref": "#/$defs/ScalarUnc"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "axes": {
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "axes"
+        ]
+      },
       "patternProperties": {
         "^x-": {}
       },
@@ -74,7 +92,7 @@
           "type": "string"
         },
         "unc": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/ScalarUnc"
             },
@@ -93,6 +111,13 @@
         "id",
         "source"
       ],
+      "then": {
+        "properties": {
+          "unc": {
+            "$ref": "#/$defs/GridUncSpec"
+          }
+        }
+      },
       "type": "object"
     },
     "ChargeConjugate": {
@@ -217,6 +242,24 @@
     },
     "Process": {
       "additionalProperties": false,
+      "else": {
+        "properties": {
+          "unc": {
+            "$ref": "#/$defs/ScalarUnc"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "axes": {
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "axes"
+        ]
+      },
       "patternProperties": {
         "^x-": {}
       },
@@ -297,7 +340,7 @@
           "type": "string"
         },
         "unc": {
-          "oneOf": [
+          "anyOf": [
             {
               "$ref": "#/$defs/ScalarUnc"
             },
@@ -321,6 +364,13 @@
         "source",
         "unit"
       ],
+      "then": {
+        "properties": {
+          "unc": {
+            "$ref": "#/$defs/GridUncSpec"
+          }
+        }
+      },
       "type": "object"
     },
     "ScalarUnc": {
@@ -390,7 +440,7 @@
           "type": "string"
         },
         "see_also": {
-          "format": "uri",
+          "minLength": 1,
           "type": "string"
         },
         "url": {
