@@ -1,0 +1,33 @@
+cff-version: 1.2.0
+title: "hep-xsec: Offline-first, typed particle physics cross-section toolkit"
+message: >-
+  If you use hep-xsec in your analysis or publication, please cite this software
+  alongside the primary physics papers and working-group reports for the cross
+  sections you use (generated automatically via `hep-xsec table <lock.json> --bib refs.bib`).
+type: software
+version: 0.2.0
+date-released: "2026-12-12"
+authors:
+  - given-names: Derek
+    family-names: Grove
+    affiliation: CERN
+repository-code: "https://gitlab.cern.ch/dgrove/hep-xsec"
+url: "https://gitlab.cern.ch/dgrove/hep-xsec"
+license: "MIT OR Apache-2.0"
+keywords:
+  - high-energy-physics
+  - particle-physics
+  - lhc
+  - cross-sections
+  - provenance
+  - lockfile
+  - correctionlib
+  - combine
+  - pyhf
+  - rust
+  - python
+abstract: >-
+  Offline-first, memory-safe particle physics cross-section lookup, validation,
+  normalization-ledger, safe reweighting, and deterministic SHA-256 lockfile engine
+  with self-verifying mathematical provenance and exporters for LaTeX/BibTeX,
+  correctionlib v2, CMS Combine/pyhf, and hep-fig.

@@ -6,9 +6,11 @@ Zero third-party test dependencies: runs cleanly under both
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import math
+import pickle
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from pathlib import Path
 
 import hep_xsec as hx
 import hep_xsec._cli as hx_cli
+import hep_xsec._hep_xsec as hx_ext
 
 
 CUSTOM_PACK_TOML = """\
@@ -1614,6 +1617,371 @@ def explain_output_identical_between_rust_and_python_cli(
             else:
                 tc.assertEqual(py_res.stdout, rs_res.stdout, f"stdout mismatch for {case}")
             tc.assertEqual(py_res.stderr, rs_res.stderr, f"stderr mismatch for {case}")
+
+
+class TestV02ExceptionsPicklingHashingStubsAndSums(unittest.TestCase):
+    def test_exception_hierarchy_and_backward_compatibility(self) -> None:
+        # Base hierarchy preserves ValueError and KeyError backward compatibility.
+        self.assertTrue(issubclass(hx.XsecError, ValueError))
+        self.assertTrue(issubclass(hx.UnknownProcessError, hx.XsecError))
+        self.assertTrue(issubclass(hx.UnknownProcessError, KeyError))
+        self.assertTrue(issubclass(hx.UnknownProcessError, ValueError))
+        self.assertTrue(issubclass(hx.UnknownBranchingRatioError, hx.XsecError))
+        self.assertTrue(issubclass(hx.UnknownBranchingRatioError, KeyError))
+        self.assertTrue(issubclass(hx.UnknownBranchingRatioError, ValueError))
+
+        for exc_cls in (
+            hx.InvalidValueError,
+            hx.InvalidUncertaintyError,
+            hx.OutOfBoundsError,
+            hx.OutOfSupportError,
+            hx.InvalidLockError,
+            hx.InvalidLedgerError,
+            hx.LedgerLockMismatchError,
+            hx.ReweightBlockedError,
+            hx.ExportError,
+            hx.LintDeniedError,
+        ):
+            self.assertTrue(issubclass(exc_cls, hx.XsecError), exc_cls.__name__)
+            self.assertTrue(issubclass(exc_cls, ValueError), exc_cls.__name__)
+
+        self.assertTrue(issubclass(hx.LedgerLockMismatchError, hx.InvalidLedgerError))
+
+        # Verify actual Rust errors raise the exact specific subclasses.
+        with self.assertRaises(hx.UnknownProcessError) as ctx_proc:
+            hx.lookup("lhc-top:does_not_exist", sqrt_s=13.6)
+        self.assertIsInstance(ctx_proc.exception, KeyError)
+        self.assertIsInstance(ctx_proc.exception, hx.XsecError)
+        self.assertIn("does_not_exist", str(ctx_proc.exception))
+
+        with self.assertRaises(hx.UnknownBranchingRatioError) as ctx_br:
+            hx.explain_br("pdg-br:does_not_exist")
+        self.assertIsInstance(ctx_br.exception, KeyError)
+        self.assertIsInstance(ctx_br.exception, hx.XsecError)
+
+        with self.assertRaises(hx.InvalidValueError):
+            hx.lookup("lhc-top:ttbar", sqrt_s=13600.0)
+
+        with self.assertRaises(hx.InvalidUncertaintyError):
+            hx.AsymRel(-0.1, 0.2)
+
+        with self.assertRaises(hx.InvalidUncertaintyError):
+            hx.AsymRel(1.0, 0.2).to_combine_lnn()
+
+        with self.assertRaises(hx.OutOfBoundsError):
+            hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=500.0)
+
+        cat, _ = hx.lock(SAMPLE_MANIFEST_A)
+        tampered = cat.to_canonical_json().replace("TTto2L2Nu_22EE", "TAMPERED")
+        with self.assertRaises(hx.InvalidLockError):
+            hx.Catalog.from_lock_json(tampered)
+
+        # ReweightBlockedError & LintDeniedError custom attributes + pickle roundtrip.
+        rb_err = hx.ReweightBlockedError("blocked", blocked_samples=["S1", "S2"])
+        self.assertEqual(rb_err.blocked_samples, ["S1", "S2"])
+        for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+            rb_rt = pickle.loads(pickle.dumps(rb_err, protocol=proto))
+            self.assertIsInstance(rb_rt, hx.ReweightBlockedError)
+            self.assertEqual(rb_rt.blocked_samples, ["S1", "S2"])
+            self.assertEqual(str(rb_rt), "blocked")
+
+        _, warn_rep = hx.lock(
+            """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "NoWitnessTT"
+process = "lhc-top:ttbar"
+""",
+            strict=True,
+            check=False,
+        )
+        ld_err = hx.LintDeniedError("denied", report=warn_rep)
+        self.assertEqual(ld_err.report, warn_rep)
+        for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+            ld_rt = pickle.loads(pickle.dumps(ld_err, protocol=proto))
+            self.assertIsInstance(ld_rt, hx.LintDeniedError)
+            self.assertEqual(ld_rt.report, warn_rep)
+            self.assertEqual(str(ld_rt), "denied")
+
+    def _assert_eq_hash_pickle(self, obj: object, other: object) -> None:
+        self.assertEqual(obj, obj)
+        self.assertNotEqual(obj, other)
+        # Comparing against unrelated Python types must return False (never TypeError).
+        self.assertFalse(obj == 42)
+        self.assertTrue(obj != 42)
+        self.assertFalse(obj == "unrelated")
+        self.assertFalse(obj is None)
+
+        h0 = hash(obj)
+        self.assertIn(obj, {obj, other, 42})
+        for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+            restored = pickle.loads(pickle.dumps(obj, protocol=proto))
+            self.assertEqual(restored, obj, f"pickle mismatch at protocol={proto}")
+            self.assertEqual(
+                hash(restored), h0, f"hash mismatch after pickle protocol={proto}"
+            )
+            self.assertEqual({obj: "ok"}[restored], "ok")
+
+    def test_pickling_hashing_and_equality_on_value_objects(self) -> None:
+        # CrossSection (explicit units, no .value, no float(), -0.0 == +0.0 hash invariant).
+        xs_a = hx.CrossSection.from_pb(923.6)
+        xs_b = hx.CrossSection.from_fb(923.6 * 1e3)
+        self.assertEqual(xs_a, xs_b)
+        self.assertEqual(hash(xs_a), hash(xs_b))
+        self.assertFalse(hasattr(xs_a, "value"))
+        with self.assertRaises(TypeError):
+            float(xs_a)  # type: ignore[arg-type]
+        self._assert_eq_hash_pickle(xs_a, hx.CrossSection.from_pb(52.17))
+
+        xs_neg0 = hx.CrossSection.from_pb_signed(-0.0)
+        xs_pos0 = hx.CrossSection.from_pb_signed(0.0)
+        self.assertEqual(xs_neg0, xs_pos0)
+        self.assertEqual(hash(xs_neg0), hash(xs_pos0))
+
+        # AsymRel (including -0.0 vs +0.0 hash consistency).
+        ar_a = hx.AsymRel(0.05, 0.04)
+        ar_b = hx.AsymRel(0.06, 0.04)
+        self._assert_eq_hash_pickle(ar_a, ar_b)
+        ar_neg0 = hx.AsymRel(-0.0, 0.0)
+        ar_pos0 = hx.AsymRel(0.0, -0.0)
+        self.assertEqual(ar_neg0, ar_pos0)
+        self.assertEqual(hash(ar_neg0), hash(ar_pos0))
+
+        # UncComponent
+        uc_a = hx.UncComponent(0.03, 0.02, "scale_tag")
+        uc_b = hx.UncComponent(0.03, 0.02, None)
+        self._assert_eq_hash_pickle(uc_a, uc_b)
+
+        # LookupResult, TheoryUnc, Provenance
+        tt = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
+        ggf = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.09)
+        self._assert_eq_hash_pickle(tt.unc, ggf.unc)
+        self._assert_eq_hash_pickle(tt.provenance, ggf.provenance)
+        self._assert_eq_hash_pickle(tt, ggf)
+
+        # Catalog, LockedSample, LintReport, LintDiagnostic, SuppressedLint
+        cat_a, _ = hx.lock(SAMPLE_MANIFEST_A)
+        cat_b, rep_b = hx.lock(
+            """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "NoWitnessTT"
+process = "lhc-top:ttbar"
+[[sample]]
+name = "SuppressedTT"
+process = "lhc-top:ttbar"
+allow_lints = [{ rule = "XS010", reason = "Signal benchmark" }]
+""",
+            check=False,
+        )
+        self._assert_eq_hash_pickle(cat_a, cat_b)
+        self._assert_eq_hash_pickle(cat_a["TTto2L2Nu_22EE"], cat_a["TTtoLNu2Q_22EE"])
+        self._assert_eq_hash_pickle(rep_b, hx.lock(SAMPLE_MANIFEST_A)[1])
+        self.assertGreaterEqual(len(rep_b.diagnostics), 1)
+        self.assertGreaterEqual(len(rep_b.suppressed), 1)
+        self._assert_eq_hash_pickle(
+            rep_b.diagnostics[0],
+            hx.lock(
+                """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "OtherNoWitness"
+process = "lhc-top:ttbar"
+""",
+                check=False,
+            )[1].diagnostics[0],
+        )
+        self._assert_eq_hash_pickle(
+            rep_b.suppressed[0],
+            hx.lock(
+                """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "OtherSup"
+process = "lhc-top:ttbar"
+allow_lints = [{ rule = "XS010", reason = "Other reason" }]
+""",
+                check=False,
+            )[1].suppressed[0],
+        )
+
+    def test_sum_processes_with_provenance_and_cross_pack_guard(self) -> None:
+        wph = hx.lookup("lhc-higgs-wg:wph", sqrt_s=13.6, m_h=125.09)
+        wmh = hx.lookup("lhc-higgs-wg:wmh", sqrt_s=13.6, m_h=125.09)
+
+        xs_from_res, unc_from_res, prov_from_res = hx.sum_processes([wph, wmh])
+        self.assertIsInstance(xs_from_res, hx.CrossSection)
+        self.assertIsInstance(unc_from_res, hx.TheoryUnc)
+        self.assertIsInstance(prov_from_res, hx.Provenance)
+        self.assertAlmostEqual(xs_from_res.pb, wph.pb + wmh.pb, places=12)
+        self.assertTrue(prov_from_res.check_exact)
+        self.assertAlmostEqual(prov_from_res.check_recomputed, xs_from_res.pb, places=12)
+        prov_json = json.loads(prov_from_res.to_json())
+        self.assertEqual(prov_json["derivation"]["kind"], "sum")
+        self.assertEqual(len(prov_json["derivation"]["terms"]), 2)
+
+        # Equivalent query forms: strings + shared kwargs, tuples, and dicts.
+        xs_str, unc_str, _ = hx.sum_processes(
+            ["lhc-higgs-wg:wph", "lhc-higgs-wg:wmh"], sqrt_s=13.6, m_h=125.09
+        )
+        xs_tup, unc_tup, _ = hx.sum_processes(
+            [
+                ("lhc-higgs-wg:wph", 13.6, {"m_h": 125.09}),
+                ("lhc-higgs-wg:wmh", 13.6, {"m_h": 125.09}),
+            ]
+        )
+        xs_map, unc_map, _ = hx.sum_processes(
+            [
+                {"process": "lhc-higgs-wg:wph", "sqrt_s": 13.6, "params": {"m_h": 125.09}},
+                {"process": "lhc-higgs-wg:wmh", "sqrt_s": 13.6, "params": {"m_h": 125.09}},
+            ]
+        )
+        self.assertEqual(xs_str, xs_from_res)
+        self.assertEqual(unc_str, unc_from_res)
+        self.assertEqual(xs_tup, xs_from_res)
+        self.assertEqual(unc_tup, unc_from_res)
+        self.assertEqual(xs_map, xs_from_res)
+        self.assertEqual(unc_map, unc_from_res)
+
+        # Cross-pack sum with untagged component is rejected unless declared.
+        p1 = hx.Pack.from_toml_str(
+            """\
+schema = "xsec-pack/0"
+id = "pack-a"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "A:2026"
+[[process]]
+id = "sig"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "A:2026"
+unit = "pb"
+value = 10.0
+unc = { kind = "rel", total_rule = "quadrature", scale = { down = 0.1, up = 0.1 } }
+"""
+        )
+        p2 = hx.Pack.from_toml_str(
+            """\
+schema = "xsec-pack/0"
+id = "pack-b"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "B:2026"
+[[process]]
+id = "sig"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "B:2026"
+unit = "pb"
+value = 20.0
+unc = { kind = "rel", total_rule = "quadrature", scale = { down = 0.05, up = 0.05 } }
+"""
+        )
+        with self.assertRaises(hx.InvalidUncertaintyError):
+            hx.sum_processes(["pack-a:sig", "pack-b:sig"], sqrt_s=13.6, packs=[p1, p2])
+
+        xs_cross, unc_cross, prov_cross = hx.sum_processes(
+            ["pack-a:sig", "pack-b:sig"],
+            sqrt_s=13.6,
+            packs=[p1, p2],
+            declared_cross_pack_tags=["scale"],
+        )
+        self.assertAlmostEqual(xs_cross.pb, 30.0, places=12)
+        self.assertAlmostEqual(
+            unc_cross.total.up, math.hypot(1.0, 1.0) / 30.0, places=12
+        )
+        self.assertTrue(prov_cross.check_exact)
+
+    def test_catalog_table_rounding_and_provenance_appendix_flags(self) -> None:
+        cat, _ = hx.lock(SAMPLE_MANIFEST_A)
+        tex_sig = cat.table(format="latex", rounding="sigfig")
+        tex_pdg = cat.table(format="latex", rounding="pdg", provenance_appendix=True)
+        tex_top = hx.table(cat, format="latex", rounding="pdg", provenance_appendix=True)
+        self.assertEqual(tex_pdg, tex_top)
+        self.assertIn(cat.lock_sha256, tex_sig)
+        self.assertIn(cat.lock_sha256, tex_pdg)
+        with self.assertRaises(hx.InvalidValueError):
+            cat.table(rounding="invalid_mode")
+
+    def test_pyi_stub_completeness_and_all_exports(self) -> None:
+        # 1. __all__ has no duplicates, is sorted, and every symbol exists on hx.
+        self.assertEqual(hx.__all__, sorted(set(hx.__all__)))
+        for name in hx.__all__:
+            self.assertTrue(hasattr(hx, name), f"hx.__all__ entry missing: {name}")
+
+        # 2. Parse _hep_xsec.pyi AST and verify 1-to-1 coverage with _hep_xsec runtime module.
+        pyi_path = Path(hx.__file__).with_name("_hep_xsec.pyi")
+        self.assertTrue(pyi_path.is_file(), f"missing stub file: {pyi_path}")
+        tree = ast.parse(pyi_path.read_text(encoding="utf-8"), filename=str(pyi_path))
+
+        stub_classes: dict[str, set[str]] = {}
+        stub_funcs: set[str] = set()
+        stub_vars: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                members: set[str] = set()
+                for item in node.body:
+                    if isinstance(item, ast.FunctionDef):
+                        members.add(item.name)
+                    elif isinstance(item, ast.AnnAssign) and isinstance(
+                        item.target, ast.Name
+                    ):
+                        members.add(item.target.id)
+                stub_classes[node.name] = members
+            elif isinstance(node, ast.FunctionDef):
+                stub_funcs.add(node.name)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                stub_vars.add(node.target.id)
+
+        stub_top = set(stub_classes) | stub_funcs | stub_vars
+        runtime_top = {
+            name
+            for name in dir(hx_ext)
+            if not (name.startswith("__") and name.endswith("__")) or name == "__version__"
+        }
+        self.assertEqual(
+            stub_top,
+            runtime_top,
+            f"Mismatch between _hep_xsec.pyi and _hep_xsec runtime: "
+            f"missing_in_stub={runtime_top - stub_top}, extra_in_stub={stub_top - runtime_top}",
+        )
+
+        # Verify every public method/property of every PyClass matches its stub.
+        for cls_name, stub_members in stub_classes.items():
+            cls_obj = getattr(hx_ext, cls_name)
+            if issubclass(cls_obj, BaseException):
+                continue
+            runtime_public = {
+                name
+                for name in cls_obj.__dict__
+                if not name.startswith("_")
+                or name in ("__getitem__", "__contains__", "__len__")
+            }
+            stub_public = {
+                name
+                for name in stub_members
+                if not name.startswith("_")
+                or name in ("__getitem__", "__contains__", "__len__")
+            }
+            self.assertEqual(
+                stub_public,
+                runtime_public,
+                f"Member mismatch on {cls_name}: "
+                f"missing_in_stub={runtime_public - stub_public}, extra_in_stub={stub_public - runtime_public}",
+            )
 
 
 if __name__ == "__main__":

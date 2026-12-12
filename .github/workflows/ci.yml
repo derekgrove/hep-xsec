@@ -1,6 +1,7 @@
 # Continuous integration for `hep-xsec`: formatting, clippy, Rust tests (MSRV 1.91 & stable
-# on Linux & macOS), pack & schema verification, wasm32 build, and abi3-py39 Python extension
-# builds & unittest suites across Python 3.9, 3.11, and 3.13.
+# on Linux & macOS), pack & schema verification, wasm32 build, abi3-py39 Python extension
+# builds across Python 3.9/3.11/3.13, free-threaded CPython (3.13t/3.14t) builds verifying
+# `gil_used = false`, and PEP 803 `abi3t` compile verification.
 name: ci
 
 on:
@@ -70,8 +71,10 @@ jobs:
           rustup default stable
       - name: Check formatting (Python extension)
         run: cargo fmt --manifest-path python/Cargo.toml -- --check
-      - name: Clippy (Python extension)
-        run: cargo clippy --locked --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
+      - name: Clippy (Python extension — abi3-py39 & PEP 803 abi3t readiness)
+        run: |
+          cargo clippy --locked --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
+          cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features abi3t,pyo3/extension-module -- -D warnings
       - name: Build and install Python extension (zero dependencies)
         run: |
           python -m pip install --upgrade pip
@@ -107,3 +110,48 @@ jobs:
           .sdist-venv/bin/hep-xsec about --json > /dev/null
           .sdist-venv/bin/hep-xsec explain lhc-top:ttbar --sqrt-s 13.6 > /dev/null
           rm -rf .sdist-venv dist-sdist
+
+  # Free-threaded CPython (PEP 703) builds verifying `#[pymodule(gil_used = false)]` keeps the GIL
+  # disabled at runtime on CPython 3.13t / 3.14t. Note: PyO3 0.30.1 builds version-specific
+  # cp313t/cp314t extensions via `--no-default-features --features pyo3/extension-module`, and
+  # `--features abi3t` targets PEP 803 `abi3t-py315` once CPython 3.15t runners are available.
+  python-free-threaded:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        python: ["3.13t", "3.14t"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "${{ matrix.python }}" }
+      - name: Verify interpreter is free-threaded (GIL disabled)
+        run: python -c "import sys; assert not sys._is_gil_enabled(), 'expected free-threaded Python'"
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - name: Clippy (Python extension — free-threaded)
+        run: cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features pyo3/extension-module -- -D warnings
+      - name: Build and install free-threaded wheel (zero dependencies)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "maturin>=1.15,<2"
+          maturin build --release --locked --no-default-features --features pyo3/extension-module --out dist -m python/Cargo.toml
+          whl_list="$(unzip -l dist/*.whl)"
+          if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
+            echo "Error: top-level LICENSES/ or NOTICE found in wheel (must reside under *.dist-info/licenses/)" >&2
+            exit 1
+          fi
+          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/NOTICE$'
+          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/Apache-2\.0\.txt$'
+          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
+          python -m pip install --no-index --no-deps --find-links dist hep-xsec
+      - name: Verify importing hep_xsec keeps GIL disabled
+        run: |
+          python -c "import sys, hep_xsec as hx; assert not sys._is_gil_enabled(), 'hep_xsec re-enabled the GIL!'; assert hx.lookup('lhc-top:ttbar', sqrt_s=13.6).pb == 923.6"
+      - name: Test Python bindings (free-threaded)
+        working-directory: python
+        run: python -m unittest discover -v tests

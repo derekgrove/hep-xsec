@@ -3,7 +3,7 @@
 [package]
 name = "hep-xsec-py"
 version = "0.1.0"
-description = "Python bindings (abi3-py39) for hep-xsec"
+description = "Python bindings (abi3-py39 + free-threaded/abi3t ready) for hep-xsec"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
 repository = "https://gitlab.cern.ch/dgrove/hep-xsec"
 edition = "2021"
@@ -18,9 +18,15 @@ unsafe_code = "forbid"
 name = "_hep_xsec"
 crate-type = ["cdylib"]
 
+[features]
+default = ["abi3-py39"]
+abi3-py39 = ["pyo3/abi3-py39"]
+abi3t = ["pyo3/abi3t-py315"]
+free-threaded = []
+
 [dependencies]
 hep-xsec = { path = "../crates/hep-xsec", default-features = false, features = ["bundled-packs", "cli"] }
-pyo3 = { version = "0.30.1", features = ["abi3-py39"] }
+pyo3 = { version = "0.30.1" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 

@@ -1,15 +1,17 @@
 # `hep-xsec` (Python)
 
-Zero-dependency `abi3-py39` Python bindings and CLI for the pure-Rust `hep-xsec` particle physics cross-section lookup, validation, interpolation, and deterministic lockfile engine.
+Zero-dependency `abi3-py39` and free-threaded (`gil_used = false` / `cp313t` / `cp314t` / PEP 803 `abi3t`-ready) Python bindings and CLI for the pure-Rust `hep-xsec` particle physics cross-section lookup, validation, normalization-ledger, reweighting, and deterministic lockfile engine.
 
 - **Zero mandatory Python dependencies** (`dependencies = []`, `requires-python >= 3.9`).
 - **Offline-first & typed:** explicit unit accessors (`.pb`, `.fb`, `.nb`, `.mb`) — no bare `.value` attribute and no implicit `float(result)` coercion.
-- **Structured asymmetric uncertainties:** `.unc.total`, `.unc.components`, `.unc.to_combine_lnn()`, and `.unc.to_pyhf_normsys()`.
-- **Deterministic SHA-256 lockfiles:** compile `xsec-analysis/0` manifests into `xsec-lock/0` catalogs verified by SHA-256 and export directly to JSON or comment-free CSV.
+- **Typed exception hierarchy:** `XsecError(ValueError)` base with specific subclasses (`UnknownProcessError(XsecError, KeyError)`, `UnknownBranchingRatioError(XsecError, KeyError)`, `InvalidValueError`, `InvalidUncertaintyError`, `OutOfBoundsError`, `OutOfSupportError`, `InvalidLockError`, `InvalidLedgerError`, `LedgerLockMismatchError`, `ReweightBlockedError`, `ExportError`, `LintDeniedError`) preserving 100% `except ValueError:` and `except KeyError:` compatibility.
+- **Picklable, hashable, immutable value objects:** full `pickle`, `hash()`, and `==` support across `CrossSection`, `AsymRel`, `UncComponent`, `TheoryUnc`, `LookupResult`, `Provenance`, `Catalog`, `LockedSample`, `NormLedger`, `LedgerSample`, `YieldShift`, `CorrelatedYieldShift`, `ReweightPlan`, `ReweightEntry`, and lint reports for `multiprocessing` / Dask / Coffea workflows.
+- **Structured asymmetric uncertainties & correlated sums:** `.unc.total`, `.unc.components`, `.unc.to_combine_lnn()`, `.unc.to_pyhf_normsys()`, and `hx.sum_processes(...)` with verified `Derivation::Sum` provenance.
+- **Deterministic lockfiles, normalization ledgers & safe reweighting:** compile `xsec-analysis/0` manifests into `xsec-lock/0` catalogs, build `xsec-ledger/0` normalization ledgers with negative-weight `sum_gen_weights` vs. `n_events_raw` guards (`XS020`/`XS021`), plan safe `reweight` factors with `must_reskim` enforcement, and export directly to JSON, CSV, `correctionlib` v2 JSON, CMS Combine / `hep-combine` / `pyhf`, `hep-fig` `curve1d`, and PDG-rounded Analysis Note LaTeX tables with optional provenance appendices.
 
 ## Quick Start
 
-### Process Lookup
+### Process Lookup & Correlated Sums
 
 ```python
 import hep_xsec as hx
@@ -25,6 +27,12 @@ print(tt.unc.to_pyhf_normsys())   # {"hi": ..., "lo": ...}
 # 1D grid process (Higgs lookups require explicit m_h — no silent default!)
 ggf = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.09)
 print(ggf.pb, ggf.exact_node, ggf.order_label, ggf.refs)
+
+# Correlated process sum with verified Derivation::Sum provenance
+wph = hx.lookup("lhc-higgs-wg:wph", sqrt_s=13.6, m_h=125.09)
+wmh = hx.lookup("lhc-higgs-wg:wmh", sqrt_s=13.6, m_h=125.09)
+wh_xsec, wh_unc, wh_prov = hx.sum_processes([wph, wmh])
+print(wh_xsec.pb, wh_unc.total, wh_prov.check_exact)
 ```
 
 ### Custom Packs & Registries
@@ -40,7 +48,7 @@ reg.mount(pack)
 res = reg.lookup("my-pack:signal", sqrt_s=13.6, m_x=500.0)
 ```
 
-### Deterministic Lockfiles & ARC-Frozen Catalogs
+### Deterministic Lockfiles, Ledgers, Reweighting & Ecosystem Exports
 
 ```python
 import hep_xsec as hx
@@ -52,28 +60,38 @@ sample = cat["TTto2L2Nu_22EE"]
 print(sample.pb, sample.fb, sample.implied_k, sample.refs)
 print(cat.lock_sha256)
 
-# Save & reload with automatic SHA-256 verification
-with open("xsec.lock.json", "w", encoding="utf-8") as fh:
-    fh.write(cat.to_pretty_json() + "\n")
+# Analysis Note LaTeX table with PDG Rule-354 rounding & provenance appendix
+tex = cat.table(format="latex", rounding="pdg", provenance_appendix=True)
 
-reloaded = hx.Catalog.from_lock("xsec.lock.json")
-csv_text = reloaded.export_csv()
-json_text = reloaded.export_json()
+# Normalization ledger (xsec-ledger/0) & downstream exports
+led, led_report = hx.ledger("ledger.toml", cat, strict=True)
+clib_json = hx.export_correctionlib(led)
+combine_card = hx.export_combine(led, datacard=True, bin_name="sr_2l", signal_processes=["ggF"])
+fig_json = hx.export_fig("lhc-higgs-wg:ggf", sqrt_s=13.6, unit="pb")
+
+# Safe lock-to-lock or ledger-to-ledger reweight planner
+plan = hx.reweight(cat_old, cat_new)
+if not plan.any_must_reskim:
+    rw_clib = plan.export_correctionlib()
 ```
 
 ### CLI
 
-Both `hep-xsec` and `python -m hep_xsec` expose the same command-line interface:
+Both `hep-xsec` and `python -m hep_xsec` expose the same unified Rust command-line interface:
 
 ```bash
 hep-xsec -V
 python -m hep_xsec packs
-python -m hep_xsec packs show lhc-top@2022.07
+python -m hep_xsec packs show lhc-top@2026.12
 python -m hep_xsec lookup lhc-top:ttbar --sqrt-s 13.6
 python -m hep_xsec lookup lhc-higgs-wg:ggf --sqrt-s 13.6 --param m_h=125.09
 python -m hep_xsec lock xsec.toml -o xsec.lock.json --strict --explain
-python -m hep_xsec export xsec.lock.json -f csv
-python -m hep_xsec table xsec.lock.json -f latex --bib refs.bib
+python -m hep_xsec ledger ledger.toml --lock xsec.lock.json --strict -o ledger.lock.json
+python -m hep_xsec reweight old.lock.json new.lock.json --format correctionlib -o reweight.clib.json
+python -m hep_xsec export xsec.lock.json -f correctionlib -o xsec.clib.json
+python -m hep_xsec export ledger.lock.json -f combine-datacard --bin-name sr --signal ggF -o card.txt
+python -m hep_xsec export -f fig --process lhc-higgs-wg:ggf --sqrt-s 13.6 -o ggf_curve.fig.json
+python -m hep_xsec table xsec.lock.json -f latex --rounding pdg --provenance-appendix --bib refs.bib
 python -m hep_xsec check my_table.csv
 python -m hep_xsec audit my_table.csv --against xsec.lock.json
 ```
