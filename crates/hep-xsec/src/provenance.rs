@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
+use crate::export::bib::bibtex_cite_key;
 use crate::export::latex::escape_latex;
 use crate::lock::LockedPackRef;
 use crate::process::{AxisScale, IncludeTag, InterpMethod, SourceEntry};
@@ -867,13 +868,39 @@ impl Derivation {
                         upper.value(),
                         format_val_with_unit(*value, *unit)
                     )
-                } else if let Some((d0, d1)) = pchip_slopes {
-                    format!(
-                        "exp(H_pchip(ln({}), ln({}), t={t:.6}, d0={d0:.6}, d1={d1:.6})) [{m_str}, {sc_str}] = {}",
-                        lower.value(),
-                        upper.value(),
-                        format_val_with_unit(*value, *unit)
-                    )
+                } else if *method == InterpMethod::Pchip {
+                    if let Some((d0, d1)) = pchip_slopes {
+                        let y0 = lower.value();
+                        let y1 = upper.value();
+                        let (h00, h10, h01, h11) = hermite_basis(*t);
+                        let bracket_meta = match (lower.coord(axis), upper.coord(axis)) {
+                            (Some(x0), Some(x1)) => {
+                                match (axis_transform(*scale, x0), axis_transform(*scale, x1)) {
+                                    (Ok(u0), Ok(u1)) => {
+                                        let h = u1 - u0;
+                                        format!(
+                                        "x0={x0}, x1={x1}, t={t:.6}, h={h:.6}, d0={d0:.6}, d1={d1:.6}"
+                                    )
+                                    }
+                                    _ => format!(
+                                        "x0={x0}, x1={x1}, t={t:.6}, d0={d0:.6}, d1={d1:.6}"
+                                    ),
+                                }
+                            }
+                            _ => format!("t={t:.6}, d0={d0:.6}, d1={d1:.6}"),
+                        };
+                        format!(
+                            "exp(h00(t)*ln({y0}) + h10(t)*h*d0 + h01(t)*ln({y1}) + h11(t)*h*d1) [{m_str}, {sc_str}; {bracket_meta}; h00={h00:.6}, h10={h10:.6}, h01={h01:.6}, h11={h11:.6}] = {}",
+                            format_val_with_unit(*value, *unit)
+                        )
+                    } else {
+                        format!(
+                            "exp((1 - {t:.6}) * ln({}) + {t:.6} * ln({})) [{m_str}, {sc_str}] = {}",
+                            lower.value(),
+                            upper.value(),
+                            format_val_with_unit(*value, *unit)
+                        )
+                    }
                 } else {
                     format!(
                         "exp((1 - {t:.6}) * ln({}) + {t:.6} * ln({})) [{m_str}, {sc_str}] = {}",
@@ -940,11 +967,25 @@ impl Derivation {
                 inner,
                 value,
             } => {
-                let (inner_lhs, _) = inner.format_plain_expr();
-                (
-                    format!("{inner_lhs} * ({factor} {to}/{from})"),
-                    format!("{} {from} * {factor} = {} {to}", inner.value(), value),
-                )
+                let (inner_lhs, inner_rhs) = inner.format_plain_expr();
+                if matches!(
+                    inner.as_ref(),
+                    Self::Interpolated {
+                        method: InterpMethod::Pchip,
+                        pchip_slopes: Some(_),
+                        ..
+                    }
+                ) {
+                    (
+                        format!("{inner_lhs} * ({factor} {to}/{from})"),
+                        format!("{inner_rhs}; * {factor} {to}/{from} = {value} {to}"),
+                    )
+                } else {
+                    (
+                        format!("{inner_lhs} * ({factor} {to}/{from})"),
+                        format!("{} {from} * {factor} = {} {to}", inner.value(), value),
+                    )
+                }
             }
             Self::GeneratorAnchor {
                 sample,
@@ -1095,8 +1136,10 @@ impl Derivation {
                 pack_id,
                 edition,
                 entry_id,
+                method,
                 axis,
                 query,
+                scale,
                 t,
                 lower,
                 upper,
@@ -1104,7 +1147,6 @@ impl Derivation {
                 unit,
                 value,
                 symbol,
-                ..
             } => {
                 let sym = symbol.clone().unwrap_or_else(|| {
                     format!(
@@ -1120,13 +1162,38 @@ impl Derivation {
                         upper.value(),
                         format_val_latex(*value, *unit)
                     )
-                } else if let Some((d0, d1)) = pchip_slopes {
-                    format!(
-                        "\\exp\\!\\left(H_{{\\mathrm{{PCHIP}}}}(\\ln {},\\,\\ln {},\\,t={t:.6},\\,d_0={d0:.6},\\,d_1={d1:.6})\\right) = {}",
-                        lower.value(),
-                        upper.value(),
-                        format_val_latex(*value, *unit)
-                    )
+                } else if *method == InterpMethod::Pchip {
+                    if let Some((d0, d1)) = pchip_slopes {
+                        let y0 = lower.value();
+                        let y1 = upper.value();
+                        let params_tex = match (lower.coord(axis), upper.coord(axis)) {
+                            (Some(x0), Some(x1)) => {
+                                match (axis_transform(*scale, x0), axis_transform(*scale, x1)) {
+                                    (Ok(u0), Ok(u1)) => {
+                                        let h = u1 - u0;
+                                        format!(
+                                        "x_0={x0},\\;x_1={x1},\\;t={t:.6},\\;h={h:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"
+                                    )
+                                    }
+                                    _ => format!(
+                                    "x_0={x0},\\;x_1={x1},\\;t={t:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"
+                                ),
+                                }
+                            }
+                            _ => format!("t={t:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"),
+                        };
+                        format!(
+                            "\\exp\\!\\left(h_{{00}}(t)\\ln {y0} + h_{{10}}(t)\\,h\\,d_0 + h_{{01}}(t)\\ln {y1} + h_{{11}}(t)\\,h\\,d_1\\right) \\quad ({params_tex}) = {}",
+                            format_val_latex(*value, *unit)
+                        )
+                    } else {
+                        format!(
+                            "\\exp\\!\\left((1 - {t:.6})\\ln {} + {t:.6}\\ln {}\\right) = {}",
+                            lower.value(),
+                            upper.value(),
+                            format_val_latex(*value, *unit)
+                        )
+                    }
                 } else {
                     format!(
                         "\\exp\\!\\left((1 - {t:.6})\\ln {} + {t:.6}\\ln {}\\right) = {}",
@@ -1205,15 +1272,33 @@ impl Derivation {
                 inner,
                 value,
             } => {
-                let (inner_lhs, _) = inner.format_latex_expr();
-                (
-                    format!("{inner_lhs} \\times {factor}\\,\\mathrm{{{to}/{from}}}"),
-                    format!(
-                        "{}\\,\\mathrm{{{from}}} \\times {factor} = {}\\,\\mathrm{{{to}}}",
-                        inner.value(),
-                        value
-                    ),
-                )
+                let (inner_lhs, inner_rhs) = inner.format_latex_expr();
+                if matches!(
+                    inner.as_ref(),
+                    Self::Interpolated {
+                        method: InterpMethod::Pchip,
+                        pchip_slopes: Some(_),
+                        ..
+                    }
+                ) {
+                    (
+                        format!("{inner_lhs} \\times {factor}\\,\\mathrm{{{to}/{from}}}"),
+                        format!(
+                            "{inner_rhs} \\implies {}\\,\\mathrm{{{from}}} \\times {factor} = {}\\,\\mathrm{{{to}}}",
+                            inner.value(),
+                            value
+                        ),
+                    )
+                } else {
+                    (
+                        format!("{inner_lhs} \\times {factor}\\,\\mathrm{{{to}/{from}}}"),
+                        format!(
+                            "{}\\,\\mathrm{{{from}}} \\times {factor} = {}\\,\\mathrm{{{to}}}",
+                            inner.value(),
+                            value
+                        ),
+                    )
+                }
             }
             Self::GeneratorAnchor {
                 sample,
@@ -1575,9 +1660,92 @@ impl ExplainReport {
         )
     }
 
-    /// Render a `pdflatex`-ready LaTeX appendix subsection block (`\begin{align*}` + variable/source table).
+    /// Render a `pdflatex`-ready LaTeX appendix subsection block (`\subsubsection*{...}` +
+    /// `\begin{align*}` + `booktabs` `\begin{tabular}{lll}` + uncertainty summary + `\cite{...}` keys
+    /// matching [`crate::export::bib::bibtex_cite_key`]) ready for embedding in
+    /// `hep-xsec table --provenance-appendix`.
     pub fn render_latex_appendix_block(&self) -> String {
-        self.render_latex()
+        let mut out = String::new();
+        let energy_suffix = self
+            .sqrt_s_tev
+            .map(|e| format!(" ({e}~TeV)"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            &mut out,
+            "\\subsubsection*{{{}{energy_suffix}}}",
+            escape_latex(&self.title)
+        );
+        if let Some(sha) = &self.lock_sha256 {
+            let _ = writeln!(&mut out, "% lock_sha256: {sha}");
+        }
+
+        let (tex_lhs, tex_rhs) = self.derivation.format_latex_expr();
+        let _ = writeln!(&mut out, "\\begin{{align*}}");
+        let _ = writeln!(&mut out, "  {tex_lhs} &= {tex_rhs}");
+        let _ = writeln!(&mut out, "\\end{{align*}}");
+
+        let mut rows = Vec::new();
+        self.derivation.collect_variables(&mut rows);
+        if !rows.is_empty() {
+            out.push('\n');
+            let _ = writeln!(&mut out, "\\begin{{tabular}}{{lll}}");
+            let _ = writeln!(&mut out, "\\toprule");
+            let _ = writeln!(&mut out, "Variable & Value & Origin \\\\");
+            let _ = writeln!(&mut out, "\\midrule");
+            for r in &rows {
+                let _ = writeln!(
+                    &mut out,
+                    "{} & {} & {} \\\\",
+                    escape_latex(&r.variable),
+                    escape_latex(&r.value),
+                    escape_latex(&r.origin)
+                );
+            }
+            let _ = writeln!(&mut out, "\\bottomrule");
+            let _ = writeln!(&mut out, "\\end{{tabular}}");
+        }
+
+        if let Some(u) = &self.unc {
+            out.push('\n');
+            let _ = writeln!(
+                &mut out,
+                "\\noindent\\textbf{{Uncertainty:}} $+{:.2}\\% / -{:.2}\\%$ (\\texttt{{{}}}).",
+                u.total_up_rel * 100.0,
+                u.total_down_rel * 100.0,
+                total_rule_label(u.total_rule)
+            );
+            if !u.notes.is_empty() {
+                let escaped_notes: Vec<String> = u.notes.iter().map(|n| escape_latex(n)).collect();
+                let _ = writeln!(
+                    &mut out,
+                    "\\noindent\\textbf{{Notes:}} {}.",
+                    escaped_notes.join("; ")
+                );
+            }
+        }
+
+        let cite_keys = self.collect_appendix_cite_keys();
+        if !cite_keys.is_empty() {
+            out.push('\n');
+            let joined = cite_keys.into_iter().collect::<Vec<_>>().join(",");
+            let _ = writeln!(
+                &mut out,
+                "\\noindent\\textbf{{References:}} \\cite{{{joined}}}."
+            );
+        }
+
+        out
+    }
+
+    fn collect_appendix_cite_keys(&self) -> BTreeSet<String> {
+        let mut keys = BTreeSet::new();
+        for k in self.sources.keys() {
+            if !k.trim().is_empty() {
+                keys.insert(bibtex_cite_key(k));
+            }
+        }
+        collect_non_pack_source_keys(&self.derivation, &mut keys);
+        keys
     }
 
     /// Serialize this explanation report to pretty-printed JSON with `"schema": "xsec-explain/unstable"`.
@@ -1722,4 +1890,178 @@ fn pow_i32(base: f64, exp: i32) -> Result<f64> {
         });
     }
     Ok(out)
+}
+
+#[inline]
+fn hermite_basis(t: f64) -> (f64, f64, f64, f64) {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    (h00, h10, h01, h11)
+}
+
+fn collect_non_pack_source_keys(deriv: &Derivation, out: &mut BTreeSet<String>) {
+    match deriv {
+        Derivation::Override { source, .. } => {
+            let trimmed = source.trim();
+            if !trimmed.is_empty() && trimmed != "override" {
+                out.insert(bibtex_cite_key(trimmed));
+            }
+        }
+        Derivation::GeneratorAnchor { source, .. } => {
+            let trimmed = source.trim();
+            if !trimmed.is_empty() && trimmed != "generator" {
+                out.insert(bibtex_cite_key(trimmed));
+            }
+        }
+        Derivation::Transcribed {
+            pack_id,
+            source_key,
+            ..
+        } if pack_id.is_empty() => {
+            let trimmed = source_key.trim();
+            if !trimmed.is_empty() {
+                out.insert(bibtex_cite_key(trimmed));
+            }
+        }
+        Derivation::Product { factors, .. } => {
+            for f in factors {
+                collect_non_pack_source_keys(&f.node, out);
+            }
+        }
+        Derivation::Sum { terms, .. } => {
+            for t in terms {
+                collect_non_pack_source_keys(t, out);
+            }
+        }
+        Derivation::UnitConversion { inner, .. } => collect_non_pack_source_keys(inner, out),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::bib::{bibtex_cite_key, cited_keys};
+    use crate::interp::Grid1D;
+    use crate::process::{AxisSpec, GridDatum};
+    use crate::units::CrossSection;
+
+    #[test]
+    fn pchip_derivation_displays_explicit_hermite_formula_and_recomputes() {
+        let grid = Grid1D::new(
+            AxisSpec {
+                name: "m_phi".to_string(),
+                unit: Some("GeV".to_string()),
+                scale: AxisScale::Linear,
+            },
+            InterpMethod::Pchip,
+            vec![100.0, 200.0, 300.0, 400.0, 500.0],
+            vec![10.0, 4.0, 1.8, 0.9, 0.5]
+                .into_iter()
+                .map(|v| GridDatum {
+                    xsec: CrossSection::from_pb(v).unwrap(),
+                    unc: TheoryUnc::zero(),
+                })
+                .collect(),
+        )
+        .unwrap();
+
+        let eval = grid.eval("test_proc", 250.0).unwrap();
+        assert!(!eval.exact_node);
+        assert!(eval.provenance.recompute_value().is_ok());
+
+        let rep = ExplainReport::from_derivation(
+            "test_proc_250",
+            Some(13.6),
+            eval.provenance,
+            None,
+            BTreeMap::new(),
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(rep.check_exact);
+
+        let txt = rep.render_text();
+        assert!(
+            txt.contains("h00(t)*ln(4) + h10(t)*h*d0 + h01(t)*ln(1.8) + h11(t)*h*d1"),
+            "missing explicit Hermite formula in text:\n{txt}"
+        );
+        assert!(txt.contains("x0=200, x1=300, t=0.500000, h=100.000000, d0="));
+        assert!(txt.contains("d1="));
+
+        let tex = rep.render_latex();
+        assert!(
+            tex.contains(
+                "h_{00}(t)\\ln 4 + h_{10}(t)\\,h\\,d_0 + h_{01}(t)\\ln 1.8 + h_{11}(t)\\,h\\,d_1"
+            ),
+            "missing explicit Hermite formula in LaTeX:\n{tex}"
+        );
+        assert!(tex.contains("x_0=200,\\;x_1=300,\\;t=0.500000,\\;h=100.000000,\\;d_0="));
+    }
+
+    #[cfg(feature = "bundled-packs")]
+    #[test]
+    fn appendix_block_has_subsubsection_booktabs_and_matching_cite_keys() {
+        let reg = crate::bundled_registry().unwrap();
+        let manifest = crate::AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TTTo2L2Nu_Run3_22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "GenXSec Analyzer", matching = "none" }
+
+[[sample]]
+name = "TT_Override_100pct"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 923.6, source = "GenXSec Analyzer", matching = "none" }
+
+[[override]]
+sample = "TT_Override_100pct"
+set = { xsec_pb = 100.0 }
+reason = "ARC #1 benchmark 100%"
+source = "AN 2026-001"
+"#,
+        )
+        .unwrap();
+        let lock = crate::build_lock(&manifest, &reg, crate::LockOptions::new())
+            .unwrap()
+            .lock;
+        let all_bib_keys = cited_keys(&lock);
+
+        for sname in ["TTTo2L2Nu_Run3_22EE", "TT_Override_100pct"] {
+            let rep = lock.payload.samples[sname]
+                .explain(&lock, Some(&reg))
+                .unwrap();
+            let block = rep.render_latex_appendix_block();
+            assert!(block.contains("\\subsubsection*{"));
+            assert!(block.contains("\\begin{align*}"));
+            assert!(block.contains("\\begin{tabular}{lll}"));
+            assert!(block.contains("\\toprule"));
+            assert!(block.contains("\\midrule"));
+            assert!(block.contains("\\bottomrule"));
+            assert!(block.contains("\\cite{"));
+            // Verify every cited key in the appendix block exists in `cited_keys(&lock)`.
+            let cite_start = block.find("\\cite{").unwrap() + "\\cite{".len();
+            let cite_end = cite_start + block[cite_start..].find('}').unwrap();
+            for key in block[cite_start..cite_end].split(',') {
+                assert!(
+                    all_bib_keys.contains(key),
+                    "appendix key '{key}' missing from lock BibTeX keys {all_bib_keys:?}"
+                );
+            }
+            if sname == "TT_Override_100pct" {
+                assert!(block.contains(&bibtex_cite_key("AN 2026-001")));
+            }
+        }
+    }
 }

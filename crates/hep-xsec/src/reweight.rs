@@ -6,12 +6,18 @@
 //! changes).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
-use crate::ledger::NormLedger;
-use crate::lock::{LockFile, PackRegistry};
-use crate::provenance::{Derivation, ExplainReport};
+use crate::ledger::{verify_lock_hash, LedgerSample, NormLedger};
+use crate::lock::{LockFile, LockedPackRef, LockedSample, PackRegistry};
+use crate::process::SourceEntry;
+use crate::provenance::{Derivation, ExplainReport, ProductFactor};
+use crate::units::SignedNormPolicy;
+
+const REWEIGHT_SCHEMA: &str = "xsec-reweight/0";
 
 /// Explicit reason why a sample transition cannot be safely reweighted and requires a reskim.
 #[non_exhaustive]
@@ -111,59 +117,1450 @@ pub struct ReweightPlan {
 }
 
 impl ReweightPlan {
-    pub fn from_json_str(_input: &str) -> Result<Self> {
-        Err(XsecError::InvalidLock(
-            "ReweightPlan::from_json_str not yet implemented".to_string(),
-        ))
+    /// Parse and validate a serialized `xsec-reweight/0` plan from JSON.
+    pub fn from_json_str(input: &str) -> Result<Self> {
+        let val: serde_json::Value = serde_json::from_str(input)?;
+        if let Some(schema_str) = val.get("schema").and_then(serde_json::Value::as_str) {
+            if schema_str != REWEIGHT_SCHEMA {
+                return Err(XsecError::InvalidLock(format!(
+                    "unsupported reweight plan schema '{schema_str}', expected '{REWEIGHT_SCHEMA}'"
+                )));
+            }
+        }
+        let plan: Self = serde_json::from_value(val)?;
+        if plan.schema != REWEIGHT_SCHEMA {
+            return Err(XsecError::InvalidLock(format!(
+                "unsupported reweight plan schema '{}', expected '{REWEIGHT_SCHEMA}'",
+                plan.schema
+            )));
+        }
+        for (key, entry) in &plan.entries {
+            if entry.name != *key || entry.name.trim().is_empty() {
+                return Err(XsecError::InvalidLock(format!(
+                    "reweight entry key '{key}' does not match entry.name '{}'",
+                    entry.name
+                )));
+            }
+            if entry.must_reskim && entry.scale_factor.is_some() {
+                return Err(XsecError::InvalidLock(format!(
+                    "blocked reweight entry '{}' must not carry a scale_factor",
+                    entry.name
+                )));
+            }
+            if let Some(sf) = entry.scale_factor {
+                if !sf.is_finite() || sf <= 0.0 {
+                    return Err(XsecError::InvalidLock(format!(
+                        "reweight entry '{}' has invalid scale_factor={sf}",
+                        entry.name
+                    )));
+                }
+            }
+        }
+        let recomputed_blocked = plan.entries.values().any(|e| e.must_reskim);
+        if plan.any_must_reskim != recomputed_blocked {
+            return Err(XsecError::InvalidLock(
+                "reweight plan any_must_reskim disagrees with entry flags".to_string(),
+            ));
+        }
+        Ok(plan)
     }
 
+    /// Format a human-readable audit report summarizing every sample transition and safety verdict.
     pub fn format_text(&self) -> String {
-        String::new()
+        let mut out = String::new();
+        let kind_label = match self.kind {
+            ReweightKind::LockXsec => "lock_xsec",
+            ReweightKind::LedgerWeight => "ledger_weight",
+        };
+        let _ = writeln!(
+            &mut out,
+            "Reweight plan ({kind_label}): {} -> {}",
+            short_hash(&self.old_sha256),
+            short_hash(&self.new_sha256)
+        );
+        if self.any_must_reskim {
+            let _ = writeln!(
+                &mut out,
+                "BLOCKED: MUST RESKIM — {} sample(s) cannot be reweighted in-place: [{}]",
+                self.blocked_samples.len(),
+                self.blocked_samples.join(", ")
+            );
+        }
+        if self.entries.is_empty() {
+            let _ = writeln!(&mut out, "No samples.");
+            return out;
+        }
+        for entry in self.entries.values() {
+            let tag = match entry.status {
+                ReweightStatus::Unchanged => "[=]",
+                ReweightStatus::Safe => "[~]",
+                ReweightStatus::MustReskim => "[!]",
+            };
+            let old_s = format_opt_val(entry.old_value);
+            let new_s = format_opt_val(entry.new_value);
+            if entry.must_reskim {
+                let reason_strs: Vec<String> = entry.reasons.iter().map(format_reason).collect();
+                let _ = writeln!(
+                    &mut out,
+                    "  {tag} {}: {old_s} -> {new_s}  [MUST RESKIM: {}]",
+                    entry.name,
+                    reason_strs.join("; ")
+                );
+            } else if let Some(sf) = entry.scale_factor {
+                let pct = (sf - 1.0) * 100.0;
+                let _ = writeln!(
+                    &mut out,
+                    "  {tag} {}: {old_s} -> {new_s}  (scale_factor={sf:.6}, {pct:+.2}%)",
+                    entry.name
+                );
+            }
+        }
+        out
     }
 
     pub fn to_json_pretty(&self) -> Result<String> {
         Ok(serde_json::to_string_pretty(self)?)
     }
 
-    /// Export safe reweight factors as CSV. Refuses with [`XsecError::ReweightBlocked`] when
-    /// `self.any_must_reskim` is true unless `allow_partial` is explicitly set.
-    pub fn to_csv(&self, _allow_partial: bool) -> Result<String> {
-        Err(XsecError::InvalidLock(
-            "ReweightPlan::to_csv not yet implemented".to_string(),
-        ))
+    /// Export safe reweight factors as comment-free RFC-4180 CSV (`sample,status,old_value,new_value,scale_factor`).
+    ///
+    /// Refuses with [`XsecError::ReweightBlocked`] when `self.any_must_reskim` is true unless
+    /// `allow_partial` is explicitly set (in which case only non-blocked samples are emitted).
+    pub fn to_csv(&self, allow_partial: bool) -> Result<String> {
+        if self.any_must_reskim && !allow_partial {
+            return Err(XsecError::ReweightBlocked {
+                count: self.blocked_samples.len(),
+                samples: self.blocked_samples.clone(),
+            });
+        }
+        let mut out = String::from("sample,status,old_value,new_value,scale_factor\n");
+        for entry in self.entries.values() {
+            if entry.must_reskim {
+                continue;
+            }
+            let status_str = match entry.status {
+                ReweightStatus::Unchanged => "unchanged",
+                ReweightStatus::Safe => "safe",
+                ReweightStatus::MustReskim => "must_reskim",
+            };
+            let old_s = entry.old_value.map(format_csv_f64).unwrap_or_default();
+            let new_s = entry.new_value.map(format_csv_f64).unwrap_or_default();
+            let sf_s = entry.scale_factor.map(format_csv_f64).unwrap_or_default();
+            let _ = writeln!(
+                &mut out,
+                "{},{status_str},{old_s},{new_s},{sf_s}",
+                escape_csv_field(&entry.name)
+            );
+        }
+        Ok(out)
     }
 
     /// Build a self-verifying [`ExplainReport`] for one reweight factor `r_s = new / old`.
     pub fn explain_sample(
         &self,
-        _sample_name: &str,
-        _old_lock: Option<&LockFile>,
-        _new_lock: Option<&LockFile>,
-        _registry: Option<&PackRegistry>,
+        sample_name: &str,
+        old_lock: Option<&LockFile>,
+        new_lock: Option<&LockFile>,
+        registry: Option<&PackRegistry>,
     ) -> Result<ExplainReport> {
-        Err(XsecError::InvalidLock(
-            "ReweightPlan::explain_sample not yet implemented".to_string(),
-        ))
+        let entry = self.entries.get(sample_name).ok_or_else(|| {
+            XsecError::InvalidLock(format!("sample '{sample_name}' not found in reweight plan"))
+        })?;
+        if entry.must_reskim {
+            return Err(XsecError::ReweightBlocked {
+                count: 1,
+                samples: vec![sample_name.to_string()],
+            });
+        }
+        let scale_factor = entry.scale_factor.ok_or_else(|| {
+            XsecError::InvalidLock(format!(
+                "reweight entry '{sample_name}' has no scale_factor"
+            ))
+        })?;
+
+        let mut sources: BTreeMap<String, SourceEntry> = BTreeMap::new();
+        let mut locked_packs: BTreeMap<String, LockedPackRef> = BTreeMap::new();
+        let mut sqrt_s_tev: Option<f64> = None;
+
+        // If both locks are supplied for a `LockXsec` plan, verify their digests and rebuild the
+        // complete primary-paper derivation tree for `sigma_new / sigma_old`.
+        if self.kind == ReweightKind::LockXsec {
+            if let (Some(ol), Some(nl)) = (old_lock, new_lock) {
+                verify_lock_hash(ol)?;
+                verify_lock_hash(nl)?;
+                if ol.lock_sha256 != self.old_sha256 {
+                    return Err(XsecError::InvalidLock(format!(
+                        "old_lock sha256 '{}' does not match reweight plan old_sha256 '{}'",
+                        ol.lock_sha256, self.old_sha256
+                    )));
+                }
+                if nl.lock_sha256 != self.new_sha256 {
+                    return Err(XsecError::InvalidLock(format!(
+                        "new_lock sha256 '{}' does not match reweight plan new_sha256 '{}'",
+                        nl.lock_sha256, self.new_sha256
+                    )));
+                }
+                let os = ol.payload.samples.get(sample_name).ok_or_else(|| {
+                    XsecError::InvalidLock(format!("sample '{sample_name}' not found in old_lock"))
+                })?;
+                let ns = nl.payload.samples.get(sample_name).ok_or_else(|| {
+                    XsecError::InvalidLock(format!("sample '{sample_name}' not found in new_lock"))
+                })?;
+                let old_rep = os.explain(ol, registry)?;
+                let new_rep = ns.explain(nl, registry)?;
+                sqrt_s_tev = new_rep.sqrt_s_tev.or(old_rep.sqrt_s_tev);
+                for (k, v) in old_rep.sources {
+                    sources.entry(k).or_insert(v);
+                }
+                for (k, v) in new_rep.sources {
+                    sources.insert(k, v);
+                }
+                for (k, v) in old_rep.locked_packs {
+                    locked_packs.entry(k).or_insert(v);
+                }
+                for (k, v) in new_rep.locked_packs {
+                    locked_packs.insert(k, v);
+                }
+                let deriv = Derivation::Product {
+                    factors: vec![
+                        ProductFactor::new(
+                            "new_xsec",
+                            format!("sigma_new({sample_name})"),
+                            1,
+                            new_rep.derivation,
+                        ),
+                        ProductFactor::new(
+                            "old_xsec",
+                            format!("sigma_old({sample_name})"),
+                            -1,
+                            old_rep.derivation,
+                        ),
+                    ],
+                    unit: None,
+                    value: scale_factor,
+                };
+                return ExplainReport::from_derivation(
+                    format!("reweight({sample_name})"),
+                    sqrt_s_tev,
+                    deriv,
+                    None,
+                    sources,
+                    Some(self.new_sha256.clone()),
+                    locked_packs,
+                );
+            }
+        }
+
+        // Enrich metadata from any supplied lockfile(s), verifying hash integrity first.
+        for l in [old_lock, new_lock].into_iter().flatten() {
+            verify_lock_hash(l)?;
+            if let Some(s) = l.payload.samples.get(sample_name) {
+                sqrt_s_tev = Some(f64::from(s.sqrt_s_gev) / 1000.0);
+                for r in &s.refs {
+                    if let Some(src) = l.payload.sources.get(r) {
+                        sources.insert(src.key.clone(), src.clone());
+                    }
+                }
+            }
+            for (k, v) in &l.payload.packs {
+                locked_packs.insert(k.clone(), v.clone());
+            }
+        }
+
+        let deriv = match &entry.derivation {
+            Some(d) => d.clone(),
+            None => {
+                let ov = entry.old_value.ok_or_else(|| {
+                    XsecError::InvalidLock(format!(
+                        "reweight entry '{sample_name}' is missing old_value"
+                    ))
+                })?;
+                let nv = entry.new_value.ok_or_else(|| {
+                    XsecError::InvalidLock(format!(
+                        "reweight entry '{sample_name}' is missing new_value"
+                    ))
+                })?;
+                literal_ratio_derivation(
+                    sample_name,
+                    self.kind,
+                    ov,
+                    nv,
+                    scale_factor,
+                    &self.old_sha256,
+                    &self.new_sha256,
+                )
+            }
+        };
+
+        ExplainReport::from_derivation(
+            format!("reweight({sample_name})"),
+            sqrt_s_tev,
+            deriv,
+            None,
+            sources,
+            Some(self.new_sha256.clone()),
+            locked_packs,
+        )
     }
 }
 
 /// Plan safe cross-section reweighting `r_s = sigma_new / sigma_old` between two [`LockFile`] snapshots.
 pub fn plan_reweight(
-    _old_lock: &LockFile,
-    _new_lock: &LockFile,
-    _registry: Option<&PackRegistry>,
+    old_lock: &LockFile,
+    new_lock: &LockFile,
+    registry: Option<&PackRegistry>,
 ) -> Result<ReweightPlan> {
-    Err(XsecError::InvalidLock(
-        "plan_reweight not yet implemented".to_string(),
-    ))
+    verify_lock_hash(old_lock)?;
+    verify_lock_hash(new_lock)?;
+    if let Some(reg) = registry {
+        old_lock.verify_lock_packs(reg)?;
+        new_lock.verify_lock_packs(reg)?;
+    }
+
+    let mut all_names: BTreeSet<&str> = BTreeSet::new();
+    for k in old_lock.payload.samples.keys() {
+        all_names.insert(k.as_str());
+    }
+    for k in new_lock.payload.samples.keys() {
+        all_names.insert(k.as_str());
+    }
+
+    let mut entries = BTreeMap::new();
+    let mut blocked_samples = Vec::new();
+
+    for name in all_names {
+        let entry = match (
+            old_lock.payload.samples.get(name),
+            new_lock.payload.samples.get(name),
+        ) {
+            (Some(os), None) => {
+                blocked_samples.push(name.to_string());
+                ReweightEntry {
+                    name: name.to_string(),
+                    status: ReweightStatus::MustReskim,
+                    old_value: os.xsec_pb,
+                    new_value: None,
+                    scale_factor: None,
+                    must_reskim: true,
+                    reasons: vec![ReskimReason::SampleRemoved],
+                    old_refs: os.refs.clone(),
+                    new_refs: Vec::new(),
+                    derivation: None,
+                }
+            }
+            (None, Some(ns)) => {
+                blocked_samples.push(name.to_string());
+                ReweightEntry {
+                    name: name.to_string(),
+                    status: ReweightStatus::MustReskim,
+                    old_value: None,
+                    new_value: ns.xsec_pb,
+                    scale_factor: None,
+                    must_reskim: true,
+                    reasons: vec![ReskimReason::SampleAdded],
+                    old_refs: Vec::new(),
+                    new_refs: ns.refs.clone(),
+                    derivation: None,
+                }
+            }
+            (Some(os), Some(ns)) => {
+                let mut reasons = Vec::new();
+
+                if os.sqrt_s_gev != ns.sqrt_s_gev {
+                    reasons.push(ReskimReason::EnergyChanged {
+                        old_sqrt_s_gev: os.sqrt_s_gev,
+                        new_sqrt_s_gev: ns.sqrt_s_gev,
+                    });
+                }
+                if os.dataset != ns.dataset {
+                    reasons.push(ReskimReason::DatasetChanged {
+                        old: os.dataset.clone(),
+                        new: ns.dataset.clone(),
+                    });
+                }
+                if os.campaign != ns.campaign {
+                    reasons.push(ReskimReason::CampaignChanged {
+                        old: os.campaign.clone(),
+                        new: ns.campaign.clone(),
+                    });
+                }
+                if os.signed != ns.signed {
+                    reasons.push(ReskimReason::SignPolicyChanged {
+                        old_signed: os.signed,
+                        new_signed: ns.signed,
+                    });
+                }
+                if os.exact_node != ns.exact_node {
+                    reasons.push(ReskimReason::SupportChanged {
+                        reason: format!(
+                            "exact_node support changed ({} -> {})",
+                            os.exact_node, ns.exact_node
+                        ),
+                    });
+                } else if (!os.exact_node || !ns.exact_node) && os.params != ns.params {
+                    reasons.push(ReskimReason::SupportChanged {
+                        reason: format!(
+                            "off-node grid parameters changed ({:?} -> {:?})",
+                            os.params, ns.params
+                        ),
+                    });
+                }
+
+                let old_val = resolve_lock_sample_pb(os, registry)?;
+                let new_val = resolve_lock_sample_pb(ns, registry)?;
+
+                if old_val.is_none() || new_val.is_none() {
+                    reasons.push(ReskimReason::SupportChanged {
+                        reason: "deferred off-node sample requires a PackRegistry to resolve cross section"
+                            .to_string(),
+                    });
+                }
+
+                if let (Some(ov), Some(nv)) = (old_val, new_val) {
+                    let bad_sign = if !ov.is_finite() || !nv.is_finite() {
+                        true
+                    } else if !os.signed && !ns.signed {
+                        ov <= 0.0 || nv <= 0.0
+                    } else {
+                        ov == 0.0 || nv == 0.0 || (ov > 0.0) != (nv > 0.0)
+                    };
+                    if bad_sign {
+                        reasons.push(ReskimReason::SignFlipOrNonPositive {
+                            old_value: ov,
+                            new_value: nv,
+                        });
+                    }
+                }
+
+                if reasons.is_empty() {
+                    let ov = old_val.unwrap();
+                    let nv = new_val.unwrap();
+                    let ratio = nv / ov;
+                    if !ratio.is_finite() || ratio <= 0.0 {
+                        reasons.push(ReskimReason::SignFlipOrNonPositive {
+                            old_value: ov,
+                            new_value: nv,
+                        });
+                    } else {
+                        let status = if (ratio - 1.0).abs() <= 1e-15 {
+                            ReweightStatus::Unchanged
+                        } else {
+                            ReweightStatus::Safe
+                        };
+                        let deriv = build_lock_ratio_derivation(
+                            name, os, ns, old_lock, new_lock, registry, ov, nv, ratio,
+                        );
+                        entries.insert(
+                            name.to_string(),
+                            ReweightEntry {
+                                name: name.to_string(),
+                                status,
+                                old_value: Some(ov),
+                                new_value: Some(nv),
+                                scale_factor: Some(ratio),
+                                must_reskim: false,
+                                reasons: Vec::new(),
+                                old_refs: os.refs.clone(),
+                                new_refs: ns.refs.clone(),
+                                derivation: Some(deriv),
+                            },
+                        );
+                        continue;
+                    }
+                }
+
+                blocked_samples.push(name.to_string());
+                ReweightEntry {
+                    name: name.to_string(),
+                    status: ReweightStatus::MustReskim,
+                    old_value: old_val,
+                    new_value: new_val,
+                    scale_factor: None,
+                    must_reskim: true,
+                    reasons,
+                    old_refs: os.refs.clone(),
+                    new_refs: ns.refs.clone(),
+                    derivation: None,
+                }
+            }
+            (None, None) => unreachable!(),
+        };
+        entries.insert(name.to_string(), entry);
+    }
+
+    let any_must_reskim = !blocked_samples.is_empty();
+    Ok(ReweightPlan {
+        schema: REWEIGHT_SCHEMA.to_string(),
+        kind: ReweightKind::LockXsec,
+        old_sha256: old_lock.lock_sha256.clone(),
+        new_sha256: new_lock.lock_sha256.clone(),
+        entries,
+        any_must_reskim,
+        blocked_samples,
+    })
 }
 
 /// Plan safe event-weight reweighting `r_s = w_new / w_old` between two [`NormLedger`] snapshots.
 pub fn plan_ledger_reweight(
-    _old_ledger: &NormLedger,
-    _new_ledger: &NormLedger,
+    old_ledger: &NormLedger,
+    new_ledger: &NormLedger,
 ) -> Result<ReweightPlan> {
-    Err(XsecError::InvalidLedger(
-        "plan_ledger_reweight not yet implemented".to_string(),
-    ))
+    old_ledger.verify_hash()?;
+    new_ledger.verify_hash()?;
+
+    let mut all_names: BTreeSet<&str> = BTreeSet::new();
+    for k in old_ledger.payload.samples.keys() {
+        all_names.insert(k.as_str());
+    }
+    for k in new_ledger.payload.samples.keys() {
+        all_names.insert(k.as_str());
+    }
+
+    let mut entries = BTreeMap::new();
+    let mut blocked_samples = Vec::new();
+
+    for name in all_names {
+        let entry = match (
+            old_ledger.payload.samples.get(name),
+            new_ledger.payload.samples.get(name),
+        ) {
+            (Some(os), None) => {
+                blocked_samples.push(name.to_string());
+                ReweightEntry {
+                    name: name.to_string(),
+                    status: ReweightStatus::MustReskim,
+                    old_value: Some(os.lumi_weight.weight()),
+                    new_value: None,
+                    scale_factor: None,
+                    must_reskim: true,
+                    reasons: vec![ReskimReason::SampleRemoved],
+                    old_refs: os.refs.clone(),
+                    new_refs: Vec::new(),
+                    derivation: None,
+                }
+            }
+            (None, Some(ns)) => {
+                blocked_samples.push(name.to_string());
+                ReweightEntry {
+                    name: name.to_string(),
+                    status: ReweightStatus::MustReskim,
+                    old_value: None,
+                    new_value: Some(ns.lumi_weight.weight()),
+                    scale_factor: None,
+                    must_reskim: true,
+                    reasons: vec![ReskimReason::SampleAdded],
+                    old_refs: Vec::new(),
+                    new_refs: ns.refs.clone(),
+                    derivation: None,
+                }
+            }
+            (Some(os), Some(ns)) => {
+                let mut reasons = Vec::new();
+                if os.sqrt_s_gev != ns.sqrt_s_gev {
+                    reasons.push(ReskimReason::EnergyChanged {
+                        old_sqrt_s_gev: os.sqrt_s_gev,
+                        new_sqrt_s_gev: ns.sqrt_s_gev,
+                    });
+                }
+                if os.era != ns.era {
+                    reasons.push(ReskimReason::EraChanged {
+                        old: os.era.clone(),
+                        new: ns.era.clone(),
+                    });
+                }
+                if os.campaign != ns.campaign {
+                    reasons.push(ReskimReason::CampaignChanged {
+                        old: os.campaign.clone(),
+                        new: ns.campaign.clone(),
+                    });
+                }
+                if os.signed != ns.signed {
+                    reasons.push(ReskimReason::SignPolicyChanged {
+                        old_signed: os.signed,
+                        new_signed: ns.signed,
+                    });
+                } else if os.signed && os.signed_norm_policy != ns.signed_norm_policy {
+                    reasons.push(ReskimReason::SupportChanged {
+                        reason: format!(
+                            "signed_norm_policy changed ({:?} -> {:?})",
+                            os.signed_norm_policy, ns.signed_norm_policy
+                        ),
+                    });
+                }
+                if os.n_events_raw != ns.n_events_raw {
+                    reasons.push(ReskimReason::McEventsChanged {
+                        old_n_events_raw: os.n_events_raw,
+                        new_n_events_raw: ns.n_events_raw,
+                    });
+                }
+
+                let ov = os.lumi_weight.weight();
+                let nv = ns.lumi_weight.weight();
+                let bad_sign = if !ov.is_finite() || !nv.is_finite() {
+                    true
+                } else if !os.signed && !ns.signed {
+                    ov <= 0.0 || nv <= 0.0
+                } else {
+                    ov == 0.0 || nv == 0.0 || (ov > 0.0) != (nv > 0.0)
+                };
+                if bad_sign {
+                    reasons.push(ReskimReason::SignFlipOrNonPositive {
+                        old_value: ov,
+                        new_value: nv,
+                    });
+                }
+
+                if reasons.is_empty() {
+                    let ratio = nv / ov;
+                    if !ratio.is_finite() || ratio <= 0.0 {
+                        reasons.push(ReskimReason::SignFlipOrNonPositive {
+                            old_value: ov,
+                            new_value: nv,
+                        });
+                    } else {
+                        let status = if (ratio - 1.0).abs() <= 1e-15 {
+                            ReweightStatus::Unchanged
+                        } else {
+                            ReweightStatus::Safe
+                        };
+                        let deriv = build_ledger_ratio_derivation(
+                            name,
+                            os,
+                            ns,
+                            ratio,
+                            &old_ledger.ledger_sha256,
+                            &new_ledger.ledger_sha256,
+                        );
+                        entries.insert(
+                            name.to_string(),
+                            ReweightEntry {
+                                name: name.to_string(),
+                                status,
+                                old_value: Some(ov),
+                                new_value: Some(nv),
+                                scale_factor: Some(ratio),
+                                must_reskim: false,
+                                reasons: Vec::new(),
+                                old_refs: os.refs.clone(),
+                                new_refs: ns.refs.clone(),
+                                derivation: Some(deriv),
+                            },
+                        );
+                        continue;
+                    }
+                }
+
+                blocked_samples.push(name.to_string());
+                ReweightEntry {
+                    name: name.to_string(),
+                    status: ReweightStatus::MustReskim,
+                    old_value: Some(ov),
+                    new_value: Some(nv),
+                    scale_factor: None,
+                    must_reskim: true,
+                    reasons,
+                    old_refs: os.refs.clone(),
+                    new_refs: ns.refs.clone(),
+                    derivation: None,
+                }
+            }
+            (None, None) => unreachable!(),
+        };
+        entries.insert(name.to_string(), entry);
+    }
+
+    let any_must_reskim = !blocked_samples.is_empty();
+    Ok(ReweightPlan {
+        schema: REWEIGHT_SCHEMA.to_string(),
+        kind: ReweightKind::LedgerWeight,
+        old_sha256: old_ledger.ledger_sha256.clone(),
+        new_sha256: new_ledger.ledger_sha256.clone(),
+        entries,
+        any_must_reskim,
+        blocked_samples,
+    })
+}
+
+fn resolve_lock_sample_pb(
+    sample: &LockedSample,
+    registry: Option<&PackRegistry>,
+) -> Result<Option<f64>> {
+    if let Some(xs) = sample.xsec_pb {
+        return Ok(Some(xs));
+    }
+    if sample.overridden {
+        return Ok(None);
+    }
+    let Some(reg) = registry else {
+        return Ok(None);
+    };
+    Ok(crate::export::json::resolve_off_node_sample(sample, reg)?.map(|r| r.xsec_pb))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_lock_ratio_derivation(
+    sample_name: &str,
+    old_sample: &LockedSample,
+    new_sample: &LockedSample,
+    old_lock: &LockFile,
+    new_lock: &LockFile,
+    registry: Option<&PackRegistry>,
+    old_pb: f64,
+    new_pb: f64,
+    ratio: f64,
+) -> Derivation {
+    let new_node = new_sample
+        .explain(new_lock, registry)
+        .map(|r| r.derivation)
+        .unwrap_or_else(|_| Derivation::Literal {
+            label: format!("sigma_new({sample_name})"),
+            unit_label: Some("pb".to_string()),
+            value: new_pb,
+            note: Some(format!(
+                "new lockfile {}",
+                short_hash(&new_lock.lock_sha256)
+            )),
+        });
+    let old_node = old_sample
+        .explain(old_lock, registry)
+        .map(|r| r.derivation)
+        .unwrap_or_else(|_| Derivation::Literal {
+            label: format!("sigma_old({sample_name})"),
+            unit_label: Some("pb".to_string()),
+            value: old_pb,
+            note: Some(format!(
+                "old lockfile {}",
+                short_hash(&old_lock.lock_sha256)
+            )),
+        });
+
+    let candidate = Derivation::Product {
+        factors: vec![
+            ProductFactor::new("new_xsec", format!("sigma_new({sample_name})"), 1, new_node),
+            ProductFactor::new(
+                "old_xsec",
+                format!("sigma_old({sample_name})"),
+                -1,
+                old_node,
+            ),
+        ],
+        unit: None,
+        value: ratio,
+    };
+
+    if candidate.recompute_value().is_ok() {
+        candidate
+    } else {
+        literal_ratio_derivation(
+            sample_name,
+            ReweightKind::LockXsec,
+            old_pb,
+            new_pb,
+            ratio,
+            &old_lock.lock_sha256,
+            &new_lock.lock_sha256,
+        )
+    }
+}
+
+fn build_ledger_ratio_derivation(
+    sample_name: &str,
+    old_sample: &LedgerSample,
+    new_sample: &LedgerSample,
+    ratio: f64,
+    old_sha: &str,
+    new_sha: &str,
+) -> Derivation {
+    let new_w = build_ledger_weight_derivation(sample_name, "new", new_sample, new_sha);
+    let old_w = build_ledger_weight_derivation(sample_name, "old", old_sample, old_sha);
+    let candidate = Derivation::Product {
+        factors: vec![
+            ProductFactor::new("new_weight", format!("w_new({sample_name})"), 1, new_w),
+            ProductFactor::new("old_weight", format!("w_old({sample_name})"), -1, old_w),
+        ],
+        unit: None,
+        value: ratio,
+    };
+    if candidate.recompute_value().is_ok() {
+        candidate
+    } else {
+        literal_ratio_derivation(
+            sample_name,
+            ReweightKind::LedgerWeight,
+            old_sample.lumi_weight.weight(),
+            new_sample.lumi_weight.weight(),
+            ratio,
+            old_sha,
+            new_sha,
+        )
+    }
+}
+
+fn build_ledger_weight_derivation(
+    sample_name: &str,
+    tag: &str,
+    s: &LedgerSample,
+    ledger_sha: &str,
+) -> Derivation {
+    let mut factors = vec![ProductFactor::new(
+        "xsec",
+        format!("sigma_{tag}({sample_name})"),
+        1,
+        Derivation::Literal {
+            label: format!("sigma_{tag}({sample_name})"),
+            unit_label: Some("pb".to_string()),
+            value: s.xsec_pb,
+            note: Some(format!("{tag} ledger {}", short_hash(ledger_sha))),
+        },
+    )];
+    if s.signed
+        && s.signed_norm_policy == Some(SignedNormPolicy::AbsoluteMagnitude)
+        && s.xsec_pb < 0.0
+    {
+        factors.push(ProductFactor::new(
+            "sign_policy",
+            format!("sgn_abs_{tag}"),
+            1,
+            Derivation::Literal {
+                label: format!("sgn_abs_{tag}"),
+                unit_label: None,
+                value: -1.0,
+                note: Some("SignedNormPolicy::AbsoluteMagnitude sign factor".to_string()),
+            },
+        ));
+    }
+    factors.push(ProductFactor::new(
+        "lumi",
+        format!("L_{tag}"),
+        1,
+        Derivation::Literal {
+            label: format!("L_{tag}"),
+            unit_label: Some("pb^-1".to_string()),
+            value: s.lumi_inv_pb,
+            note: Some(format!("{tag} ledger integrated luminosity")),
+        },
+    ));
+    factors.push(ProductFactor::new(
+        "sum_gen_weights",
+        format!("sumW_{tag}"),
+        -1,
+        Derivation::Literal {
+            label: format!("sumW_{tag}"),
+            unit_label: None,
+            value: s.sum_gen_weights,
+            note: Some(format!(
+                "{tag} sum of generator weights (N_raw={})",
+                s.n_events_raw
+            )),
+        },
+    ));
+    let candidate = Derivation::Product {
+        factors,
+        unit: None,
+        value: s.lumi_weight.weight(),
+    };
+    if candidate.recompute_value().is_ok() {
+        candidate
+    } else {
+        Derivation::Literal {
+            label: format!("w_{tag}({sample_name})"),
+            unit_label: None,
+            value: s.lumi_weight.weight(),
+            note: Some(format!("{tag} ledger {}", short_hash(ledger_sha))),
+        }
+    }
+}
+
+fn literal_ratio_derivation(
+    sample_name: &str,
+    kind: ReweightKind,
+    old_val: f64,
+    new_val: f64,
+    ratio: f64,
+    old_sha: &str,
+    new_sha: &str,
+) -> Derivation {
+    let (prefix, unit_label) = match kind {
+        ReweightKind::LockXsec => ("sigma", Some("pb".to_string())),
+        ReweightKind::LedgerWeight => ("w", None),
+    };
+    Derivation::Product {
+        factors: vec![
+            ProductFactor::new(
+                "new_value",
+                format!("{prefix}_new({sample_name})"),
+                1,
+                Derivation::Literal {
+                    label: format!("{prefix}_new({sample_name})"),
+                    unit_label: unit_label.clone(),
+                    value: new_val,
+                    note: Some(format!("new snapshot {}", short_hash(new_sha))),
+                },
+            ),
+            ProductFactor::new(
+                "old_value",
+                format!("{prefix}_old({sample_name})"),
+                -1,
+                Derivation::Literal {
+                    label: format!("{prefix}_old({sample_name})"),
+                    unit_label,
+                    value: old_val,
+                    note: Some(format!("old snapshot {}", short_hash(old_sha))),
+                },
+            ),
+        ],
+        unit: None,
+        value: ratio,
+    }
+}
+
+fn format_reason(reason: &ReskimReason) -> String {
+    match reason {
+        ReskimReason::EnergyChanged {
+            old_sqrt_s_gev,
+            new_sqrt_s_gev,
+        } => format!(
+            "sqrt_s changed ({} TeV -> {} TeV)",
+            f64::from(*old_sqrt_s_gev) / 1000.0,
+            f64::from(*new_sqrt_s_gev) / 1000.0
+        ),
+        ReskimReason::DatasetChanged { old, new } => {
+            format!(
+                "dataset changed ({} -> {})",
+                old.as_deref().unwrap_or("none"),
+                new.as_deref().unwrap_or("none")
+            )
+        }
+        ReskimReason::CampaignChanged { old, new } => {
+            format!(
+                "campaign changed ({} -> {})",
+                old.as_deref().unwrap_or("none"),
+                new.as_deref().unwrap_or("none")
+            )
+        }
+        ReskimReason::EraChanged { old, new } => {
+            format!(
+                "era changed ({} -> {})",
+                old.as_deref().unwrap_or("none"),
+                new.as_deref().unwrap_or("none")
+            )
+        }
+        ReskimReason::SignPolicyChanged {
+            old_signed,
+            new_signed,
+        } => format!("sign policy changed (signed: {old_signed} -> {new_signed})"),
+        ReskimReason::SignFlipOrNonPositive {
+            old_value,
+            new_value,
+        } => format!("sign flip or non-positive value ({old_value} -> {new_value})"),
+        ReskimReason::SampleRemoved => "sample removed in new snapshot".to_string(),
+        ReskimReason::SampleAdded => "sample added in new snapshot".to_string(),
+        ReskimReason::SupportChanged { reason } => format!("support changed: {reason}"),
+        ReskimReason::McEventsChanged {
+            old_n_events_raw,
+            new_n_events_raw,
+        } => format!("MC raw event count changed ({old_n_events_raw} -> {new_n_events_raw})"),
+    }
+}
+
+fn short_hash(sha: &str) -> &str {
+    let end = sha
+        .char_indices()
+        .nth(8)
+        .map(|(idx, _)| idx)
+        .unwrap_or(sha.len());
+    &sha[..end]
+}
+
+fn format_opt_val(v: Option<f64>) -> String {
+    match v {
+        Some(x) => format!("{x}"),
+        None => "-".to_string(),
+    }
+}
+
+fn format_csv_f64(v: f64) -> String {
+    let v = if v == 0.0 { 0.0 } else { v };
+    let mut s = format!("{v}");
+    if v.is_finite() && !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        s.push_str(".0");
+    }
+    s
+}
+
+fn escape_csv_field(field: &str) -> Cow<'_, str> {
+    if field.contains([',', '"', '\n', '\r']) || field.starts_with('#') {
+        let mut escaped = String::with_capacity(field.len() + 2);
+        escaped.push('"');
+        for ch in field.chars() {
+            if ch == '"' {
+                escaped.push_str("\"\"");
+            } else {
+                escaped.push(ch);
+            }
+        }
+        escaped.push('"');
+        Cow::Owned(escaped)
+    } else {
+        Cow::Borrowed(field)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::{build_ledger, LedgerManifest, LedgerOptions};
+    use crate::lock::{LockPayload, LockedSample};
+
+    fn make_sample(name: &str, xsec_pb: Option<f64>) -> LockedSample {
+        LockedSample {
+            name: name.to_string(),
+            dataset: Some(format!("/{name}/NANOAODSIM")),
+            campaign: Some("Summer22EE".to_string()),
+            sqrt_s_gev: 13600,
+            process: None,
+            order: None,
+            exact_node: xsec_pb.is_some(),
+            signed: false,
+            params: BTreeMap::new(),
+            xsec_pb,
+            generator_xsec_pb: xsec_pb,
+            factors: None,
+            deferred_recipe: None,
+            deferred_brackets: None,
+            terms: Vec::new(),
+            implied_k: Some(1.0),
+            unc: None,
+            overridden: false,
+            override_reason: None,
+            refs: vec!["RefA:2026".to_string()],
+        }
+    }
+
+    fn make_lock(samples: Vec<LockedSample>) -> LockFile {
+        let mut smap = BTreeMap::new();
+        for s in samples {
+            smap.insert(s.name.clone(), s);
+        }
+        LockFile::from_payload(LockPayload {
+            schema: "xsec-lock/0".to_string(),
+            packs: BTreeMap::new(),
+            samples: smap,
+            sources: BTreeMap::new(),
+            suppressed_lints: Vec::new(),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn reweight_lock_safe_unchanged_csv_json_and_explain() {
+        let old = make_lock(vec![
+            make_sample("TT_same", Some(923.6)),
+            make_sample("TT_update", Some(833.9)),
+        ]);
+        let new = make_lock(vec![
+            make_sample("TT_same", Some(923.6)),
+            make_sample("TT_update", Some(923.6)),
+        ]);
+
+        let plan = plan_reweight(&old, &new, None).unwrap();
+        assert_eq!(plan.schema, "xsec-reweight/0");
+        assert_eq!(plan.kind, ReweightKind::LockXsec);
+        assert!(!plan.any_must_reskim);
+        assert!(plan.blocked_samples.is_empty());
+
+        let e_same = &plan.entries["TT_same"];
+        assert_eq!(e_same.status, ReweightStatus::Unchanged);
+        assert_eq!(e_same.scale_factor, Some(1.0));
+        assert!(e_same
+            .derivation
+            .as_ref()
+            .unwrap()
+            .recompute_value()
+            .is_ok());
+
+        let e_upd = &plan.entries["TT_update"];
+        assert_eq!(e_upd.status, ReweightStatus::Safe);
+        let expected_r = 923.6 / 833.9;
+        assert!((e_upd.scale_factor.unwrap() - expected_r).abs() < 1e-15);
+        assert!(e_upd.derivation.as_ref().unwrap().recompute_value().is_ok());
+
+        // CSV is comment-free RFC-4180 with whole-float `.0`.
+        let csv = plan.to_csv(false).unwrap();
+        assert!(csv.starts_with("sample,status,old_value,new_value,scale_factor\n"));
+        assert!(!csv.lines().any(|l| l.trim_start().starts_with('#')));
+        assert!(csv.contains("TT_same,unchanged,923.6,923.6,1.0\n"));
+
+        // JSON round-trip and future-schema peek.
+        let json = plan.to_json_pretty().unwrap();
+        let reloaded = ReweightPlan::from_json_str(&json).unwrap();
+        assert_eq!(reloaded, plan);
+
+        let err_v1 = ReweightPlan::from_json_str(r#"{"schema":"xsec-reweight/1","future":true}"#)
+            .unwrap_err();
+        assert!(err_v1
+            .to_string()
+            .contains("unsupported reweight plan schema"));
+
+        // `explain_sample` produces verified ExplainReport.
+        let rep = plan
+            .explain_sample("TT_update", Some(&old), Some(&new), None)
+            .unwrap();
+        assert!(rep.check_exact);
+        assert!((rep.value - expected_r).abs() < 1e-15);
+
+        let txt = plan.format_text();
+        assert!(txt.contains("TT_update"));
+        assert!(txt.contains("scale_factor="));
+    }
+
+    #[test]
+    fn reweight_lock_hard_blocks_every_unsafe_transition_and_csv_refuses_unless_partial() {
+        let mut s_energy_old = make_sample("S_energy", Some(100.0));
+        s_energy_old.sqrt_s_gev = 13000;
+        let s_energy_new = make_sample("S_energy", Some(110.0));
+
+        let mut s_ds_new = make_sample("S_dataset", Some(100.0));
+        s_ds_new.dataset = Some("/Other/NANOAODSIM".to_string());
+
+        let mut s_camp_new = make_sample("S_campaign", Some(100.0));
+        s_camp_new.campaign = Some("Summer23".to_string());
+
+        let mut s_signpol_new = make_sample("S_signpol", Some(100.0));
+        s_signpol_new.signed = true;
+
+        let mut s_flip_old = make_sample("S_flip", Some(-2.0));
+        s_flip_old.signed = true;
+        let mut s_flip_new = make_sample("S_flip", Some(2.0));
+        s_flip_new.signed = true;
+
+        let mut s_supp_new = make_sample("S_support", None);
+        s_supp_new.exact_node = false;
+
+        let old = make_lock(vec![
+            make_sample("S_safe", Some(50.0)),
+            make_sample("S_removed", Some(10.0)),
+            s_energy_old,
+            make_sample("S_dataset", Some(100.0)),
+            make_sample("S_campaign", Some(100.0)),
+            make_sample("S_signpol", Some(100.0)),
+            s_flip_old,
+            make_sample("S_support", Some(100.0)),
+        ]);
+        let new = make_lock(vec![
+            make_sample("S_safe", Some(60.0)),
+            make_sample("S_added", Some(10.0)),
+            s_energy_new,
+            s_ds_new,
+            s_camp_new,
+            s_signpol_new,
+            s_flip_new,
+            s_supp_new,
+        ]);
+
+        let plan = plan_reweight(&old, &new, None).unwrap();
+        assert!(plan.any_must_reskim);
+        assert_eq!(plan.entries["S_safe"].status, ReweightStatus::Safe);
+        assert!((plan.entries["S_safe"].scale_factor.unwrap() - 1.2).abs() < 1e-12);
+
+        for (sname, expected_check) in [
+            ("S_removed", "removed"),
+            ("S_added", "added"),
+            ("S_energy", "energy"),
+            ("S_dataset", "dataset"),
+            ("S_campaign", "campaign"),
+            ("S_signpol", "signpol"),
+            ("S_flip", "flip"),
+            ("S_support", "support"),
+        ] {
+            let e = &plan.entries[sname];
+            assert!(e.must_reskim, "{sname} ({expected_check}) must be blocked");
+            assert_eq!(e.status, ReweightStatus::MustReskim);
+            assert!(e.scale_factor.is_none());
+            assert!(e.derivation.is_none());
+            assert!(!e.reasons.is_empty());
+            assert!(matches!(
+                plan.explain_sample(sname, None, None, None),
+                Err(XsecError::ReweightBlocked { .. })
+            ));
+        }
+
+        // `to_csv(false)` MUST fail with `ReweightBlocked`.
+        assert!(matches!(
+            plan.to_csv(false),
+            Err(XsecError::ReweightBlocked { count: 8, .. })
+        ));
+        // `to_csv(true)` emits ONLY the safe sample.
+        let partial_csv = plan.to_csv(true).unwrap();
+        assert_eq!(partial_csv.lines().count(), 2);
+        assert!(partial_csv.contains("S_safe,safe,50.0,60.0,1.2\n"));
+    }
+
+    #[test]
+    fn reweight_ledger_allows_sumw_fix_and_lumi_update_but_blocks_mc_events_and_era_changes() {
+        let lock = make_lock(vec![
+            make_sample("TT_fix_sumw", Some(923.6)),
+            make_sample("TT_mc_changed", Some(923.6)),
+            make_sample("TT_era_changed", Some(923.6)),
+        ]);
+
+        let old_m = LedgerManifest::from_toml_str(
+            r#"
+schema = "xsec-ledger/0"
+[eras.Run22]
+lumi = 34.7
+unit = "inv_fb"
+[eras.Run23]
+lumi = 27.2
+unit = "inv_fb"
+
+[[sample]]
+name = "TT_fix_sumw"
+era = "Run22"
+sum_gen_weights = 1000000.0
+n_events_raw = 1000000
+
+[[sample]]
+name = "TT_mc_changed"
+era = "Run22"
+sum_gen_weights = 500000.0
+n_events_raw = 1000000
+
+[[sample]]
+name = "TT_era_changed"
+era = "Run22"
+sum_gen_weights = 500000.0
+n_events_raw = 1000000
+"#,
+        )
+        .unwrap();
+
+        let new_m = LedgerManifest::from_toml_str(
+            r#"
+schema = "xsec-ledger/0"
+[eras.Run22]
+lumi = 35.0
+unit = "inv_fb"
+[eras.Run23]
+lumi = 27.2
+unit = "inv_fb"
+
+[[sample]]
+name = "TT_fix_sumw"
+era = "Run22"
+sum_gen_weights = 500000.0
+n_events_raw = 1000000
+f_neg = 0.25
+
+[[sample]]
+name = "TT_mc_changed"
+era = "Run22"
+sum_gen_weights = 600000.0
+n_events_raw = 1200000
+
+[[sample]]
+name = "TT_era_changed"
+era = "Run23"
+sum_gen_weights = 500000.0
+n_events_raw = 1000000
+"#,
+        )
+        .unwrap();
+
+        let old_l = build_ledger(&old_m, &lock, None, LedgerOptions::default())
+            .unwrap()
+            .ledger;
+        let new_l = build_ledger(&new_m, &lock, None, LedgerOptions::default())
+            .unwrap()
+            .ledger;
+
+        let plan = plan_ledger_reweight(&old_l, &new_l).unwrap();
+        assert_eq!(plan.kind, ReweightKind::LedgerWeight);
+        assert!(plan.any_must_reskim);
+
+        // `TT_fix_sumw`: same MC events (`n_events_raw=1e6`), lumi 34.7 -> 35.0, sumW 1e6 -> 5e5:
+        // Exact reweight factor = (35.0 / 34.7) * (1e6 / 5e5) = 2 * 35.0 / 34.7!
+        let e_fix = &plan.entries["TT_fix_sumw"];
+        assert_eq!(e_fix.status, ReweightStatus::Safe);
+        let expected = (35.0 / 34.7) * 2.0;
+        assert!((e_fix.scale_factor.unwrap() - expected).abs() < 1e-12);
+        let rep = plan
+            .explain_sample("TT_fix_sumw", Some(&old_l_lock_unused(&lock)), None, None)
+            .unwrap();
+        assert!(rep.check_exact);
+
+        // `TT_mc_changed` blocked by `McEventsChanged`.
+        let e_mc = &plan.entries["TT_mc_changed"];
+        assert!(e_mc.must_reskim);
+        assert!(e_mc
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::McEventsChanged { .. })));
+
+        // `TT_era_changed` blocked by `EraChanged`.
+        let e_era = &plan.entries["TT_era_changed"];
+        assert!(e_era.must_reskim);
+        assert!(e_era
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::EraChanged { .. })));
+    }
+
+    fn old_l_lock_unused(lock: &LockFile) -> LockFile {
+        lock.clone()
+    }
+
+    #[cfg(feature = "bundled-packs")]
+    #[test]
+    fn reweight_off_node_lock_with_and_without_registry() {
+        let reg = crate::bundled_registry().unwrap();
+        let m1 = crate::AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_off"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+filter_eff = 0.5
+generator = { xsec_pb = 26.1, source = "gen", matching = "none" }
+"#,
+        )
+        .unwrap();
+        let m2 = crate::AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_off"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+filter_eff = 0.75
+generator = { xsec_pb = 39.15, source = "gen", matching = "none" }
+"#,
+        )
+        .unwrap();
+        let l1 = crate::build_lock(&m1, &reg, crate::LockOptions::new())
+            .unwrap()
+            .lock;
+        let l2 = crate::build_lock(&m2, &reg, crate::LockOptions::new())
+            .unwrap()
+            .lock;
+
+        // Without registry: blocked by `SupportChanged`.
+        let p_noreg = plan_reweight(&l1, &l2, None).unwrap();
+        assert!(p_noreg.any_must_reskim);
+        assert!(p_noreg.entries["ggF_off"]
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+
+        // With registry: exact ratio 0.75 / 0.50 = 1.5 with verified primary-paper derivation!
+        let p_reg = plan_reweight(&l1, &l2, Some(&reg)).unwrap();
+        assert!(!p_reg.any_must_reskim);
+        assert!((p_reg.entries["ggF_off"].scale_factor.unwrap() - 1.5).abs() < 1e-12);
+        let rep = p_reg
+            .explain_sample("ggF_off", Some(&l1), Some(&l2), Some(&reg))
+            .unwrap();
+        assert!((rep.value - 1.5).abs() < 1e-12);
+        assert!(rep.render_text().contains("LHCHWG:2024interim"));
+
+        // Off-node parameter change (`m_h = 125.045 -> 125.20`) MUST be blocked even with registry!
+        let m3 = crate::AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_off"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.2 }
+filter_eff = 0.5
+generator = { xsec_pb = 26.1, source = "gen", matching = "none" }
+"#,
+        )
+        .unwrap();
+        let l3 = crate::build_lock(&m3, &reg, crate::LockOptions::new())
+            .unwrap()
+            .lock;
+        let p_shift = plan_reweight(&l1, &l3, Some(&reg)).unwrap();
+        assert!(p_shift.any_must_reskim);
+        assert!(p_shift.entries["ggF_off"]
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+    }
+
+    #[test]
+    fn reweight_signed_same_sign_is_safe_but_norm_policy_change_blocks() {
+        let mut s_old = make_sample("ggH_int", Some(-2.0));
+        s_old.signed = true;
+        let mut s_new = make_sample("ggH_int", Some(-3.0));
+        s_new.signed = true;
+
+        let l_old = make_lock(vec![s_old]);
+        let l_new = make_lock(vec![s_new]);
+
+        // Same negative sign (-2.0 -> -3.0) yields positive scale_factor = 1.5.
+        let p_lock = plan_reweight(&l_old, &l_new, None).unwrap();
+        assert!(!p_lock.any_must_reskim);
+        assert!((p_lock.entries["ggH_int"].scale_factor.unwrap() - 1.5).abs() < 1e-12);
+
+        // In ledger: same signed_norm_policy is safe; switching AlgebraicSigned -> AbsoluteMagnitude blocks!
+        let m_alg = LedgerManifest::from_toml_str(
+            r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "ggH_int"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+signed_norm_policy = "algebraic_signed"
+"#,
+        )
+        .unwrap();
+        let m_abs = LedgerManifest::from_toml_str(
+            r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+[[sample]]
+name = "ggH_int"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+signed_norm_policy = "absolute_magnitude"
+"#,
+        )
+        .unwrap();
+        let led_old = build_ledger(&m_alg, &l_old, None, LedgerOptions::default())
+            .unwrap()
+            .ledger;
+        let led_new_alg = build_ledger(&m_alg, &l_new, None, LedgerOptions::default())
+            .unwrap()
+            .ledger;
+        let led_new_abs = build_ledger(&m_abs, &l_new, None, LedgerOptions::default())
+            .unwrap()
+            .ledger;
+
+        let p_safe = plan_ledger_reweight(&led_old, &led_new_alg).unwrap();
+        assert!(!p_safe.any_must_reskim);
+        assert!((p_safe.entries["ggH_int"].scale_factor.unwrap() - 1.5).abs() < 1e-12);
+        assert!(
+            p_safe
+                .explain_sample("ggH_int", None, None, None)
+                .unwrap()
+                .check_exact
+        );
+
+        let p_blocked = plan_ledger_reweight(&led_old, &led_new_abs).unwrap();
+        assert!(p_blocked.any_must_reskim);
+        assert!(p_blocked.entries["ggH_int"]
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::SupportChanged { .. })));
+    }
 }

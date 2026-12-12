@@ -641,6 +641,29 @@ impl TheoryUnc {
         terms: &[ProvenanceSumTerm<'_>],
         declared_cross_pack_tags: &BTreeSet<String>,
     ) -> Result<ProcessSumResult> {
+        if terms.is_empty() {
+            return Err(XsecError::InvalidUncertainty(
+                "cannot sum an empty list of processes".to_string(),
+            ));
+        }
+
+        // Verify each individual term's derivation is internally consistent and matches `t.xsec`.
+        for (idx, t) in terms.iter().enumerate() {
+            let d_val = t.derivation.recompute_value()?;
+            let tol = if t.derivation.contains_interpolation() {
+                1e-6
+            } else {
+                1e-12
+            };
+            let denom = t.xsec.pb().abs().max(d_val.abs()).max(1e-30);
+            if (d_val - t.xsec.pb()).abs() / denom > tol {
+                return Err(XsecError::InvalidUncertainty(format!(
+                    "sum term[{idx}] derivation value {d_val} disagrees with xsec {} pb",
+                    t.xsec.pb()
+                )));
+            }
+        }
+
         let plain: Vec<ProcessSumTerm<'_>> = terms
             .iter()
             .map(|t| ProcessSumTerm {
@@ -657,12 +680,327 @@ impl TheoryUnc {
             value: xsec.pb(),
         };
         let _ = derivation.recompute_value()?;
-        let unc_derivation = crate::provenance::UncDerivation::from_theory_unc(&unc, Vec::new())?;
+
+        let notes = build_process_sum_unc_notes(terms, declared_cross_pack_tags, &unc)?;
+        let unc_derivation = crate::provenance::UncDerivation::from_theory_unc(&unc, notes)?;
         Ok(ProcessSumResult {
             xsec,
             unc,
             derivation,
             unc_derivation,
         })
+    }
+}
+
+fn provenance_term_label(idx: usize, term: &ProvenanceSumTerm<'_>) -> String {
+    fn inner_label(d: &crate::provenance::Derivation) -> Option<String> {
+        match d {
+            crate::provenance::Derivation::UnitConversion { inner, .. } => inner_label(inner),
+            crate::provenance::Derivation::Transcribed {
+                pack_id,
+                edition,
+                entry_id,
+                ..
+            }
+            | crate::provenance::Derivation::Derived {
+                pack_id,
+                edition,
+                entry_id,
+                ..
+            }
+            | crate::provenance::Derivation::Interpolated {
+                pack_id,
+                edition,
+                entry_id,
+                ..
+            }
+            | crate::provenance::Derivation::Imported {
+                pack_id,
+                edition,
+                entry_id,
+                ..
+            } => {
+                if pack_id.is_empty() {
+                    Some(entry_id.clone())
+                } else {
+                    let slug = entry_id.split_once(':').map(|(_, s)| s).unwrap_or(entry_id);
+                    if edition.is_empty() {
+                        Some(format!("{pack_id}:{slug}"))
+                    } else {
+                        Some(format!("{pack_id}@{edition}:{slug}"))
+                    }
+                }
+            }
+            crate::provenance::Derivation::GeneratorAnchor { sample, .. }
+            | crate::provenance::Derivation::Override { sample, .. } => Some(sample.clone()),
+            crate::provenance::Derivation::Literal { label, .. } => Some(label.clone()),
+            _ => None,
+        }
+    }
+    inner_label(term.derivation).unwrap_or_else(|| format!("term[{idx}] ({})", term.pack_id))
+}
+
+fn build_process_sum_unc_notes(
+    terms: &[ProvenanceSumTerm<'_>],
+    declared_cross_pack_tags: &BTreeSet<String>,
+    combined: &TheoryUnc,
+) -> Result<Vec<String>> {
+    let mut notes = Vec::new();
+    let unique_packs: BTreeSet<&str> = terms.iter().map(|t| t.pack_id).collect();
+    let cross_pack = unique_packs.len() > 1;
+
+    let any_has_pdf_alphas = terms
+        .iter()
+        .any(|t| t.unc.components.contains_key("pdf_alphas"));
+    let any_has_split_pdf = terms
+        .iter()
+        .any(|t| t.unc.components.contains_key("pdf") || t.unc.components.contains_key("alphas"));
+    let coalesce_pdf_alphas = any_has_pdf_alphas && any_has_split_pdf;
+    if coalesce_pdf_alphas {
+        notes.push(
+            "coalesced split 'pdf'/'alphas' components into 'pdf_alphas' across mixed terms"
+                .to_string(),
+        );
+    }
+
+    // Mirror normalized component sets (including empty-component `Given` -> `"total"` and coalescing).
+    let mut term_labels: Vec<String> = Vec::with_capacity(terms.len());
+    let mut term_comps: Vec<BTreeMap<String, Option<String>>> = Vec::with_capacity(terms.len());
+    let mut all_names: BTreeSet<String> = BTreeSet::new();
+    let mut all_linear = true;
+    let mut all_quad_exact = true;
+
+    for (idx, t) in terms.iter().enumerate() {
+        term_labels.push(provenance_term_label(idx, t));
+        let term_tot = t.unc.total()?;
+        let mut cmap: BTreeMap<String, Option<String>> = t
+            .unc
+            .components
+            .iter()
+            .map(|(k, v)| (k.clone(), v.correlation.clone()))
+            .collect();
+        let mut quad_exact = t.unc.total_rule == TotalRule::Quadrature;
+        if t.unc.total_rule == TotalRule::Given && cmap.is_empty() {
+            if term_tot.down > 0.0 || term_tot.up > 0.0 {
+                cmap.insert("total".to_string(), None);
+            }
+            quad_exact = true;
+        }
+        if t.unc.total_rule != TotalRule::Linear {
+            all_linear = false;
+        }
+        if !quad_exact {
+            all_quad_exact = false;
+        }
+        if coalesce_pdf_alphas && !cmap.contains_key("pdf_alphas") {
+            let pcorr = cmap.remove("pdf").flatten();
+            let acorr = cmap.remove("alphas").flatten();
+            if pcorr.is_some()
+                || acorr.is_some()
+                || t.unc.components.contains_key("pdf")
+                || t.unc.components.contains_key("alphas")
+            {
+                cmap.insert("pdf_alphas".to_string(), pcorr.or(acorr));
+            }
+        }
+        for name in cmap.keys() {
+            all_names.insert(name.clone());
+        }
+        term_comps.push(cmap);
+    }
+
+    for comp_name in &all_names {
+        let mut tagged: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut untagged: Vec<String> = Vec::new();
+        for (label, cmap) in term_labels.iter().zip(term_comps.iter()) {
+            if let Some(corr_opt) = cmap.get(comp_name) {
+                match corr_opt {
+                    Some(tag) => tagged.entry(tag.clone()).or_default().push(label.clone()),
+                    None => untagged.push(label.clone()),
+                }
+            }
+        }
+        for (tag, members) in &tagged {
+            if members.len() > 1 {
+                notes.push(format!(
+                    "component '{comp_name}': correlation tag '{tag}' summed linearly across [{}]",
+                    members.join(", ")
+                ));
+            } else if tagged.len() > 1 || !untagged.is_empty() {
+                notes.push(format!(
+                    "component '{comp_name}': correlation tag '{tag}' on [{}] combined in quadrature with other groups",
+                    members.join(", ")
+                ));
+            }
+        }
+        if !untagged.is_empty() && (untagged.len() > 1 || !tagged.is_empty()) {
+            let cross_note = if cross_pack && declared_cross_pack_tags.contains(comp_name) {
+                " (declared cross-pack uncorrelated)"
+            } else {
+                ""
+            };
+            notes.push(format!(
+                "component '{comp_name}': untagged terms [{}] combined in quadrature{cross_note}",
+                untagged.join(", ")
+            ));
+        }
+        if tagged.len() > 1 {
+            let tags: Vec<&str> = tagged.keys().map(String::as_str).collect();
+            notes.push(format!(
+                "component '{comp_name}': distinct correlation tags [{}] combined in quadrature",
+                tags.join(", ")
+            ));
+        }
+    }
+
+    if !all_linear && !all_quad_exact && combined.total_rule == TotalRule::Given {
+        notes.push(
+            "mixed total_rule across summed terms: exact combined total preserved in TotalRule::Given"
+                .to_string(),
+        );
+    }
+
+    Ok(notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provenance::Derivation;
+    use crate::units::XsecUnit;
+
+    fn leaf_deriv(pack_id: &str, entry_id: &str, val: f64) -> Derivation {
+        Derivation::Transcribed {
+            pack_id: pack_id.to_string(),
+            edition: "2026".to_string(),
+            entry_id: entry_id.to_string(),
+            coords: BTreeMap::new(),
+            source_key: "Test:2026".to_string(),
+            locator: Some("Table 1".to_string()),
+            printed: Some(format!("{val} pb")),
+            unit: Some(XsecUnit::Pb),
+            value: val,
+            symbol: None,
+        }
+    }
+
+    #[test]
+    fn sum_processes_with_provenance_records_correlation_notes_and_validates_inputs() {
+        // Empty input rejected cleanly.
+        assert!(TheoryUnc::sum_processes_with_provenance(&[], &BTreeSet::new()).is_err());
+
+        let u1 = TheoryUnc::new(
+            TotalRule::Quadrature,
+            None,
+            BTreeMap::from([
+                (
+                    "scale".to_string(),
+                    UncComponent::new(0.03, 0.03, Some("ew_vh_scale".to_string())).unwrap(),
+                ),
+                (
+                    "pdf_alphas".to_string(),
+                    UncComponent::new(0.02, 0.02, Some("pdf4lhc21".to_string())).unwrap(),
+                ),
+                (
+                    "mc_stat".to_string(),
+                    UncComponent::new(0.01, 0.01, None).unwrap(),
+                ),
+            ]),
+        )
+        .unwrap();
+        let u2 = TheoryUnc::new(
+            TotalRule::Quadrature,
+            None,
+            BTreeMap::from([
+                (
+                    "scale".to_string(),
+                    UncComponent::new(0.04, 0.04, Some("ew_vh_scale".to_string())).unwrap(),
+                ),
+                (
+                    "pdf_alphas".to_string(),
+                    UncComponent::new(0.02, 0.02, Some("pdf4lhc21".to_string())).unwrap(),
+                ),
+                (
+                    "mc_stat".to_string(),
+                    UncComponent::new(0.015, 0.015, None).unwrap(),
+                ),
+            ]),
+        )
+        .unwrap();
+
+        let d1 = leaf_deriv("lhc-higgs-wg", "lhc-higgs-wg:wph", 0.88);
+        let d2 = leaf_deriv("lhc-higgs-wg", "lhc-higgs-wg:wmh", 0.56);
+
+        // Mismatched derivation value vs xsec rejected cleanly.
+        let bad_d = leaf_deriv("lhc-higgs-wg", "lhc-higgs-wg:wph", 99.0);
+        assert!(TheoryUnc::sum_processes_with_provenance(
+            &[
+                ProvenanceSumTerm {
+                    pack_id: "lhc-higgs-wg",
+                    xsec: CrossSection::from_pb(0.88).unwrap(),
+                    unc: &u1,
+                    derivation: &bad_d,
+                },
+                ProvenanceSumTerm {
+                    pack_id: "lhc-higgs-wg",
+                    xsec: CrossSection::from_pb(0.56).unwrap(),
+                    unc: &u2,
+                    derivation: &d2,
+                },
+            ],
+            &BTreeSet::new(),
+        )
+        .is_err());
+
+        let res = TheoryUnc::sum_processes_with_provenance(
+            &[
+                ProvenanceSumTerm {
+                    pack_id: "lhc-higgs-wg",
+                    xsec: CrossSection::from_pb(0.88).unwrap(),
+                    unc: &u1,
+                    derivation: &d1,
+                },
+                ProvenanceSumTerm {
+                    pack_id: "lhc-higgs-wg",
+                    xsec: CrossSection::from_pb(0.56).unwrap(),
+                    unc: &u2,
+                    derivation: &d2,
+                },
+            ],
+            &BTreeSet::new(),
+        )
+        .unwrap();
+
+        assert!((res.xsec.pb() - 1.44).abs() < 1e-12);
+        assert!(res.derivation.recompute_value().is_ok());
+        assert!(res
+            .unc_derivation
+            .notes
+            .iter()
+            .any(|n| n.contains("correlation tag 'pdf4lhc21' summed linearly")));
+        assert!(res
+            .unc_derivation
+            .notes
+            .iter()
+            .any(|n| n.contains("correlation tag 'ew_vh_scale' summed linearly")));
+        assert!(
+            res.unc_derivation
+                .notes
+                .iter()
+                .any(|n| n.contains("component 'mc_stat': untagged terms")
+                    && n.contains("quadrature"))
+        );
+
+        let rep = crate::provenance::ExplainReport::from_process_sum(
+            "WH = W+H + W-H",
+            Some(13.6),
+            res,
+            BTreeMap::new(),
+            None,
+            BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(rep.check_exact);
+        assert!(rep.render_text().contains("summed linearly"));
     }
 }
