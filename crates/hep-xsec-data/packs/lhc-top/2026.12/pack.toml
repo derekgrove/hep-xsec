@@ -1,0 +1,509 @@
+schema  = "xsec-pack/0"
+id      = "lhc-top"
+edition = "2026.12"
+license = "LicenseRef-LHCTopWG-Mixed"
+
+# Harmonised LHCTopWG reference cross sections (PDF4LHC21_40_pdfas, m_top = 172.5 GeV).
+# Top-level license is LicenseRef-LHCTopWG-Mixed because single-top numbers come from
+# ATL-PHYS-PUB-2025-035 (CC-BY-4.0) while ttbar and ttZ come from LHCTopWG CERN TWiki
+# summary tables (LicenseRef-LHCTopWG-TWiki; no explicit Creative Commons license).
+
+[[source]]
+key      = "LHCTopWG:TtbarNNLO"
+kind     = "twiki"
+url      = "https://twiki.cern.ch/twiki/bin/view/LHCPhysics/TtbarNNLO"
+revision = "PDF4LHC21-2022"
+accessed = "2026-12-11"
+license  = "LicenseRef-LHCTopWG-TWiki"
+bibtex   = '''@misc{LHCTopWG:TtbarNNLO,
+  collaboration = {LHC Top Working Group},
+  title         = {NNLO+NNLL top-quark-pair cross sections (PDF4LHC21)},
+  howpublished  = {\url{https://twiki.cern.ch/twiki/bin/view/LHCPhysics/TtbarNNLO}},
+  year          = {2022},
+  note          = {Accessed 2026-12-11}
+}'''
+
+[[source]]
+key      = "LHCTopWG:TTZ"
+kind     = "twiki"
+url      = "https://twiki.cern.ch/twiki/bin/view/LHCPhysics/TopXRef"
+revision = "PDF4LHC21-2022"
+accessed = "2026-12-11"
+license  = "LicenseRef-LHCTopWG-TWiki"
+bibtex   = '''@misc{LHCTopWG:TTZ,
+  collaboration = {LHC Top Working Group},
+  title         = {Reference cross sections for {$t\bar{t}Z$} production (PDF4LHC21)},
+  howpublished  = {\url{https://twiki.cern.ch/twiki/bin/view/LHCPhysics/TopXRef}},
+  year          = {2022},
+  note          = {Accessed 2026-12-11}
+}'''
+
+[[source]]
+key      = "ATLAS:2025stp"
+kind     = "report"
+url      = "https://cds.cern.ch/record/2942746"
+see_also = "https://twiki.cern.ch/twiki/bin/view/LHCPhysics/SingleTopNNLORef"
+license  = "CC-BY-4.0"
+bibtex   = '''@techreport{ATLAS:2025stp,
+  collaboration = {ATLAS and CMS Collaborations},
+  title         = {Reference Single Top-Quark Cross-Sections for ATLAS and CMS Analyses},
+  institution   = {CERN},
+  address       = {Geneva},
+  number        = {ATL-PHYS-PUB-2025-035},
+  year          = {2025},
+  url           = {https://cds.cern.ch/record/2942746}
+}'''
+
+[[source]]
+key     = "Czakon:2013goa"
+kind    = "paper"
+doi     = "10.1103/PhysRevLett.110.252004"
+arxiv   = "1303.6254"
+license = "LicenseRef-APS-Copyright"
+bibtex  = '''@article{Czakon:2013goa,
+  author        = {Czakon, Michal and Fiedler, Paul and Mitov, Alexander},
+  title         = {Total Top-Quark Pair-Production Cross Section at Hadron Colliders Through {$\mathcal{O}(\alpha_s^4)$}},
+  journal       = {Phys. Rev. Lett.},
+  volume        = {110},
+  pages         = {252004},
+  year          = {2013},
+  eprint        = {1303.6254},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1103/PhysRevLett.110.252004}
+}'''
+
+[[source]]
+key     = "Czakon:2011xx"
+kind    = "paper"
+doi     = "10.1016/j.cpc.2014.06.021"
+arxiv   = "1112.5675"
+license = "CC-BY-4.0"
+bibtex  = '''@article{Czakon:2011xx,
+  author        = {Czakon, Michal and Mitov, Alexander},
+  title         = {{Top++}: A program for the calculation of the top-pair cross-section at hadron colliders},
+  journal       = {Comput. Phys. Commun.},
+  volume        = {185},
+  pages         = {2930--2938},
+  year          = {2014},
+  eprint        = {1112.5675},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1016/j.cpc.2014.06.021}
+}'''
+
+[[source]]
+key     = "Ball:2022hsh"
+kind    = "paper"
+doi     = "10.1088/1361-6471/ac7216"
+arxiv   = "2203.05506"
+license = "CC-BY-4.0"
+bibtex  = '''@article{Ball:2022hsh,
+  author        = {Ball, Richard D. and others},
+  collaboration = {PDF4LHC Working Group},
+  title         = {The {PDF4LHC21} combination of global {PDF} fits for the {LHC} {Run III}},
+  journal       = {J. Phys. G},
+  volume        = {49},
+  number        = {8},
+  pages         = {080501},
+  year          = {2022},
+  eprint        = {2203.05506},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1088/1361-6471/ac7216}
+}'''
+
+[[source]]
+key     = "Campbell:2020fhf"
+kind    = "paper"
+doi     = "10.1007/JHEP02(2021)040"
+arxiv   = "2012.01574"
+license = "CC-BY-4.0"
+bibtex  = '''@article{Campbell:2020fhf,
+  author        = {Campbell, John and Neumann, Tobias and Sullivan, Zack},
+  title         = {Single-top-quark production in the t-channel at NNLO},
+  journal       = {JHEP},
+  volume        = {02},
+  pages         = {040},
+  year          = {2021},
+  eprint        = {2012.01574},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1007/JHEP02(2021)040}
+}'''
+
+[[source]]
+key     = "Liu:2018gxa"
+kind    = "paper"
+doi     = "10.1103/PhysRevD.98.071501"
+arxiv   = "1807.03835"
+license = "CC-BY-4.0"
+bibtex  = '''@article{Liu:2018gxa,
+  author        = {Liu, Ze Long and Gao, Jun},
+  title         = {s-channel single top quark production and decay at next-to-next-to-leading-order in QCD},
+  journal       = {Phys. Rev. D},
+  volume        = {98},
+  pages         = {071501},
+  year          = {2018},
+  eprint        = {1807.03835},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1103/PhysRevD.98.071501}
+}'''
+
+[[source]]
+key     = "Kidonakis:2021vob"
+kind    = "paper"
+doi     = "10.1007/JHEP05(2021)278"
+arxiv   = "2102.11300"
+license = "CC-BY-4.0"
+bibtex  = '''@article{Kidonakis:2021vob,
+  author        = {Kidonakis, Nikolaos and Yamanaka, Nodoka},
+  title         = {Higher-order corrections for tW production at high-energy hadron colliders},
+  journal       = {JHEP},
+  volume        = {05},
+  pages         = {278},
+  year          = {2021},
+  eprint        = {2102.11300},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1007/JHEP05(2021)278}
+}'''
+
+[[source]]
+key     = "Kulesza:2018tqz"
+kind    = "paper"
+doi     = "10.1140/epjc/s10052-019-6746-z"
+arxiv   = "1812.08622"
+license = "CC-BY-4.0"
+bibtex  = '''@article{Kulesza:2018tqz,
+  author        = {Kulesza, Anna and Motyka, Leszek and Schwartlander, Daniel and Stebel, Tomasz and Theeuwes, Vincent},
+  title         = {Associated production of a top quark pair with a heavy electroweak gauge boson at NLO+NNLL accuracy},
+  journal       = {Eur. Phys. J. C},
+  volume        = {79},
+  number        = {3},
+  pages         = {249},
+  year          = {2019},
+  eprint        = {1812.08622},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph},
+  doi           = {10.1140/epjc/s10052-019-6746-z}
+}'''
+
+# --- Top-quark pair production (LHCTopWG TtbarNNLO TWiki, Top++ 2.0, PDF4LHC21, m_t = 172.5 GeV) ---
+
+[[process]]
+id          = "ttbar"
+aliases     = ["order:tt"]
+sqrt_s_tev  = 13.0
+cc          = "self"
+order       = { qcd = "nnlo", resum = "nnll", label = "NNLO+NNLL" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5 }
+ew          = "none"
+includes    = []
+source      = "LHCTopWG:TtbarNNLO"
+method_refs = ["Czakon:2013goa", "Czakon:2011xx", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{t})'
+unit        = "pb"
+value       = 833.9
+x-note      = "Default quadrature total combines scale, pdf_alphas, and +/-1 GeV m_top (+4.5/-5.2% vs +3.5/-4.4% without m_top)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCTopWG TtbarNNLO TWiki summary table (13 TeV, PDF4LHC21_40_pdfas, m_top = 172.5 GeV)"
+printed      = "833.9"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 30.0, up = 20.5, correlation = "top_ttbar_scale" }
+pdf_alphas = { down = 21.0, up = 21.0, correlation = "pdf4lhc21" }
+m_top      = { down = 22.5, up = 23.2, correlation = "m_top" }
+
+[[process]]
+id          = "ttbar"
+aliases     = ["order:tt"]
+sqrt_s_tev  = 13.6
+cc          = "self"
+order       = { qcd = "nnlo", resum = "nnll", label = "NNLO+NNLL" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5 }
+ew          = "none"
+includes    = []
+source      = "LHCTopWG:TtbarNNLO"
+method_refs = ["Czakon:2013goa", "Czakon:2011xx", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{t})'
+unit        = "pb"
+value       = 923.6
+x-note      = "Default quadrature total combines scale, pdf_alphas, and +/-1 GeV m_top (+4.5/-5.2% vs +3.5/-4.4% without m_top)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCTopWG TtbarNNLO TWiki summary table (13.6 TeV, PDF4LHC21_40_pdfas, m_top = 172.5 GeV)"
+printed      = "923.6"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 33.4, up = 22.6, correlation = "top_ttbar_scale" }
+pdf_alphas = { down = 22.8, up = 22.8, correlation = "pdf4lhc21" }
+m_top      = { down = 24.6, up = 25.4, correlation = "m_top" }
+
+# --- Single top-quark t-channel (ATL-PHYS-PUB-2025-035 Tables 24 & 25, MCFM NNLO, PDF4LHC21) ---
+
+[[process]]
+id          = "single_top_tchan"
+sqrt_s_tev  = 13.0
+cc          = "included"
+order       = { qcd = "nnlo", label = "NNLO QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "DDIS" }
+ew          = "none"
+includes    = []
+source      = "ATLAS:2025stp"
+method_refs = ["Campbell:2020fhf", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to tq + \bar{t}q, \text{t-ch.})'
+unit        = "pb"
+value       = 214.2
+[process.origin]
+kind         = "transcribed"
+locator      = "ATL-PHYS-PUB-2025-035 (CDS 2942746) Table 24 (t-channel t+tbar, 13 TeV, PDF4LHC21, m_top = 172.5 GeV)"
+printed      = "214.2"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 1.7, up = 2.4, correlation = "top_single_tchan_scale" }
+pdf_alphas = { down = 2.0, up = 3.3, correlation = "pdf4lhc21" }
+m_top      = { down = 1.7, up = 1.9, correlation = "m_top" }
+
+[[process]]
+id          = "single_top_tchan"
+sqrt_s_tev  = 13.6
+cc          = "included"
+order       = { qcd = "nnlo", label = "NNLO QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "DDIS" }
+ew          = "none"
+includes    = []
+source      = "ATLAS:2025stp"
+method_refs = ["Campbell:2020fhf", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to tq + \bar{t}q, \text{t-ch.})'
+unit        = "pb"
+value       = 232.2
+[process.origin]
+kind         = "transcribed"
+locator      = "ATL-PHYS-PUB-2025-035 (CDS 2942746) Table 25 (t-channel t+tbar, 13.6 TeV, PDF4LHC21, m_top = 172.5 GeV)"
+printed      = "232.2"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 1.9, up = 2.6, correlation = "top_single_tchan_scale" }
+pdf_alphas = { down = 2.2, up = 3.4, correlation = "pdf4lhc21" }
+m_top      = { down = 1.9, up = 1.6, correlation = "m_top" }
+
+# --- Single top-quark s-channel (ATL-PHYS-PUB-2025-035 Tables 38 & 39, NNLO QCD, PDF4LHC21) ---
+
+[[process]]
+id          = "single_top_schan"
+sqrt_s_tev  = 13.0
+cc          = "included"
+order       = { qcd = "nnlo", label = "NNLO QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "m_top" }
+ew          = "none"
+includes    = []
+source      = "ATLAS:2025stp"
+method_refs = ["Liu:2018gxa", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{b} + \bar{t}b, \text{s-ch.})'
+unit        = "pb"
+value       = 11.073
+[process.origin]
+kind         = "transcribed"
+locator      = "ATL-PHYS-PUB-2025-035 (CDS 2942746) Table 38 (s-channel t+tbar, 13 TeV, PDF4LHC21, m_top = 172.5 GeV)"
+printed      = "11.073"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 0.029, up = 0.083, correlation = "top_single_schan_scale" }
+pdf        = { down = 0.174, up = 0.174, correlation = "pdf4lhc21" }
+
+[[process]]
+id          = "single_top_schan"
+sqrt_s_tev  = 13.6
+cc          = "included"
+order       = { qcd = "nnlo", label = "NNLO QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "m_top" }
+ew          = "none"
+includes    = []
+source      = "ATLAS:2025stp"
+method_refs = ["Liu:2018gxa", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{b} + \bar{t}b, \text{s-ch.})'
+unit        = "pb"
+value       = 11.778
+[process.origin]
+kind         = "transcribed"
+locator      = "ATL-PHYS-PUB-2025-035 (CDS 2942746) Table 39 (s-channel t+tbar, 13.6 TeV, PDF4LHC21, m_top = 172.5 GeV)"
+printed      = "11.778"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 0.049, up = 0.070, correlation = "top_single_schan_scale" }
+pdf        = { down = 0.181, up = 0.181, correlation = "pdf4lhc21" }
+
+# --- Single top-quark tW channel (ATL-PHYS-PUB-2025-035 Tables 52 & 53, NLO+NNLL QCD, PDF4LHC21) ---
+
+[[process]]
+id          = "single_top_tw"
+sqrt_s_tev  = 13.0
+cc          = "included"
+order       = { qcd = "nlo", resum = "nnll", label = "NLO+NNLL QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "m_top" }
+ew          = "none"
+includes    = []
+source      = "ATLAS:2025stp"
+method_refs = ["Kidonakis:2021vob", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to tW + \bar{t}W)'
+unit        = "pb"
+value       = 79.3
+[process.origin]
+kind         = "transcribed"
+locator      = "ATL-PHYS-PUB-2025-035 (CDS 2942746) Table 52 (tW+tbarW, 13 TeV, PDF4LHC21, m_top = 172.5 GeV)"
+printed      = "79.3"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 1.8, up = 1.9, correlation = "top_single_tw_scale" }
+pdf_alphas = { down = 2.2, up = 2.2, correlation = "pdf4lhc21" }
+m_top      = { down = 1.2, up = 1.2, correlation = "m_top" }
+
+[[process]]
+id          = "single_top_tw"
+sqrt_s_tev  = 13.6
+cc          = "included"
+order       = { qcd = "nlo", resum = "nnll", label = "NLO+NNLL QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "m_top" }
+ew          = "none"
+includes    = []
+source      = "ATLAS:2025stp"
+method_refs = ["Kidonakis:2021vob", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to tW + \bar{t}W)'
+unit        = "pb"
+value       = 87.9
+[process.origin]
+kind         = "transcribed"
+locator      = "ATL-PHYS-PUB-2025-035 (CDS 2942746) Table 53 (tW+tbarW, 13.6 TeV, PDF4LHC21, m_top = 172.5 GeV)"
+printed      = "87.9"
+printed_unit = "pb"
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 1.9, up = 2.0, correlation = "top_single_tw_scale" }
+pdf_alphas = { down = 2.4, up = 2.4, correlation = "pdf4lhc21" }
+m_top      = { down = 1.3, up = 1.3, correlation = "m_top" }
+
+# --- Associated ttZ production (LHCTopWG TopXRef TWiki, NLO+NNLL QCD, PDF4LHC21, scale H_T/2) ---
+
+[[process]]
+id          = "ttz"
+sqrt_s_tev  = 13.0
+cc          = "self"
+order       = { qcd = "nlo", resum = "nnll", label = "NLO+NNLL QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "H_T/2" }
+ew          = "none"
+includes    = []
+source      = "LHCTopWG:TTZ"
+method_refs = ["Kulesza:2018tqz", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{t}Z)'
+unit        = "pb"
+value       = 0.86227
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCTopWG TopXRef TWiki ttZ NLO+NNLL summary table (13 TeV, PDF4LHC21, mu_0 = H_T/2, m_top = 172.5 GeV)"
+printed      = "862.27"
+printed_unit = "fb"
+[process.unc]
+kind       = "rel_percent"
+total_rule = "quadrature"
+scale      = { down = 7.67, up = 6.73, correlation = "top_ttz_scale" }
+pdf        = { down = 2.11, up = 2.11, correlation = "pdf4lhc21" }
+alphas     = { down = 1.54, up = 1.54, correlation = "alphas" }
+
+[[process]]
+id          = "ttz"
+sqrt_s_tev  = 13.6
+cc          = "self"
+order       = { qcd = "nlo", resum = "nnll", label = "NLO+NNLL QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "H_T/2" }
+ew          = "none"
+includes    = []
+source      = "LHCTopWG:TTZ"
+method_refs = ["Kulesza:2018tqz", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{t}Z)'
+unit        = "pb"
+value       = 0.96918
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCTopWG TopXRef TWiki ttZ NLO+NNLL summary table (13.6 TeV, PDF4LHC21, mu_0 = H_T/2, m_top = 172.5 GeV)"
+printed      = "969.18"
+printed_unit = "fb"
+[process.unc]
+kind       = "rel_percent"
+total_rule = "quadrature"
+scale      = { down = 7.66, up = 6.70, correlation = "top_ttz_scale" }
+pdf        = { down = 2.04, up = 2.04, correlation = "pdf4lhc21" }
+alphas     = { down = 1.52, up = 1.52, correlation = "alphas" }
+
+# --- Associated ttZ m_top scan (LHCTopWG TopXRef TWiki printed m_top = 172.0, 172.5, 173.0 GeV rows) ---
+
+[[process]]
+id          = "ttz_mt_scan"
+sqrt_s_tev  = 13.0
+cc          = "self"
+order       = { qcd = "nlo", resum = "nnll", label = "NLO+NNLL QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "H_T/2" }
+ew          = "none"
+includes    = []
+source      = "LHCTopWG:TTZ"
+method_refs = ["Kulesza:2018tqz", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{t}Z; m_t)'
+unit        = "pb"
+axes        = [{ name = "m_top", unit = "GeV", scale = "linear" }]
+interp      = "linear"
+columns     = ["m_top", "xsec", "scale_down", "scale_up", "pdf_down", "pdf_up", "alphas_down", "alphas_up"]
+unc         = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "top_ttz_scale", pdf = "pdf4lhc21", alphas = "alphas" } }
+points      = [
+  [172.0, 0.87069, 7.65, 6.76, 2.10, 2.10, 1.54, 1.54],
+  [172.5, 0.86227, 7.67, 6.73, 2.11, 2.11, 1.54, 1.54],
+  [173.0, 0.85646, 7.64, 6.67, 2.11, 2.11, 1.54, 1.54],
+]
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCTopWG TopXRef TWiki ttZ NLO+NNLL m_top scan table (13 TeV, PDF4LHC21, mu_0 = H_T/2, m_top = 172.0-173.0 GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id          = "ttz_mt_scan"
+sqrt_s_tev  = 13.6
+cc          = "self"
+order       = { qcd = "nlo", resum = "nnll", label = "NLO+NNLL QCD" }
+inputs      = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, scale = "H_T/2" }
+ew          = "none"
+includes    = []
+source      = "LHCTopWG:TTZ"
+method_refs = ["Kulesza:2018tqz", "Ball:2022hsh"]
+symbol      = '\sigma(pp \to t\bar{t}Z; m_t)'
+unit        = "pb"
+axes        = [{ name = "m_top", unit = "GeV", scale = "linear" }]
+interp      = "linear"
+columns     = ["m_top", "xsec", "scale_down", "scale_up", "pdf_down", "pdf_up", "alphas_down", "alphas_up"]
+unc         = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "top_ttz_scale", pdf = "pdf4lhc21", alphas = "alphas" } }
+points      = [
+  [172.0, 0.97847, 7.78, 6.78, 2.05, 2.05, 1.53, 1.53],
+  [172.5, 0.96918, 7.66, 6.70, 2.04, 2.04, 1.52, 1.52],
+  [173.0, 0.96078, 7.71, 6.70, 2.05, 2.05, 1.53, 1.53],
+]
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCTopWG TopXRef TWiki ttZ NLO+NNLL m_top scan table (13.6 TeV, PDF4LHC21, mu_0 = H_T/2, m_top = 172.0-173.0 GeV)"
+printed      = "grid"
+printed_unit = "fb"

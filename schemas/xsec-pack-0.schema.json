@@ -1,5 +1,12 @@
 {
   "$defs": {
+    "AxisScale": {
+      "enum": [
+        "log",
+        "linear"
+      ],
+      "type": "string"
+    },
     "AxisSpec": {
       "additionalProperties": false,
       "properties": {
@@ -8,11 +15,7 @@
           "type": "string"
         },
         "scale": {
-          "enum": [
-            "log",
-            "linear"
-          ],
-          "type": "string"
+          "$ref": "#/$defs/AxisScale"
         },
         "unit": {
           "minLength": 1,
@@ -74,6 +77,16 @@
         "interp": {
           "$ref": "#/$defs/InterpMethod"
         },
+        "method_refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "origin": {
+          "$ref": "#/$defs/EntryOrigin"
+        },
         "points": {
           "items": {
             "items": {
@@ -84,6 +97,10 @@
           "type": "array"
         },
         "source": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "symbol": {
           "minLength": 1,
           "type": "string"
         },
@@ -129,6 +146,115 @@
       ],
       "type": "string"
     },
+    "DerivedOp": {
+      "description": "Mathematical operation relating a derived pack entry to its declared inputs.",
+      "enum": [
+        "sum",
+        "product",
+        "scale",
+        "one_minus",
+        "ratio",
+        "linear_plus_quadrature"
+      ],
+      "type": "string"
+    },
+    "EntryOrigin": {
+      "description": "Machine-readable provenance declaration attached to a process or branching-ratio entry.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "transcribed"
+            },
+            "locator": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "printed": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "printed_unit": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "locator",
+            "printed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "factor": {
+              "type": "number"
+            },
+            "inputs": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "derived"
+            },
+            "note": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/DerivedOp"
+            }
+          },
+          "required": [
+            "kind",
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "file": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "importer": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "imported"
+            },
+            "location": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "transform": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "file",
+            "sha256",
+            "location",
+            "importer"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EwTreatment": {
       "default": "none",
       "enum": [
@@ -162,8 +288,8 @@
       "type": "object"
     },
     "IncludeTag": {
-      "description": "Factor already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity, with optional ':detail').",
-      "pattern": "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$",
+      "description": "Factor or inclusive subprocess already baked into a cross section (br, filter_eff, matching, k_factor, ew, multiplicity with optional ':detail', or subprocess:<pack:slug>).",
+      "pattern": "^(br|filter_eff|matching|k_factor|ew|multiplicity)(:.+)?$|^subprocess:.+$",
       "type": "string"
     },
     "Inputs": {
@@ -310,8 +436,18 @@
         "interp": {
           "$ref": "#/$defs/InterpMethod"
         },
+        "method_refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
         "order": {
           "$ref": "#/$defs/Order"
+        },
+        "origin": {
+          "$ref": "#/$defs/EntryOrigin"
         },
         "points": {
           "items": {
@@ -332,8 +468,12 @@
         },
         "sqrt_s_tev": {
           "maximum": 200.0,
-          "minimum": 1.0,
+          "minimum": 0.05,
           "type": "number"
+        },
+        "symbol": {
+          "minLength": 1,
+          "type": "string"
         },
         "table": {
           "minLength": 1,
@@ -421,8 +561,12 @@
     },
     "SourceEntry": {
       "additionalProperties": false,
-      "description": "Primary publication bibliographic source record.",
+      "description": "Primary publication or working-group bibliographic source record.",
       "properties": {
+        "accessed": {
+          "minLength": 1,
+          "type": "string"
+        },
         "arxiv": {
           "minLength": 1,
           "type": "string"
@@ -439,6 +583,17 @@
           "minLength": 1,
           "type": "string"
         },
+        "kind": {
+          "$ref": "#/$defs/SourceKind"
+        },
+        "license": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "revision": {
+          "minLength": 1,
+          "type": "string"
+        },
         "see_also": {
           "minLength": 1,
           "type": "string"
@@ -452,6 +607,18 @@
         "key"
       ],
       "type": "object"
+    },
+    "SourceKind": {
+      "description": "High-level bibliographic or technical source category.",
+      "enum": [
+        "paper",
+        "report",
+        "twiki",
+        "database",
+        "generator_log",
+        "private"
+      ],
+      "type": "string"
     },
     "TotalRule": {
       "enum": [
@@ -525,7 +692,7 @@
       "type": "string"
     },
     "license": {
-      "description": "SPDX license identifier (bundled hep-xsec-data packs strictly require CC-BY-4.0 or CC0-1.0).",
+      "description": "SPDX license identifier (e.g. CC-BY-4.0, CC0-1.0, or LicenseRef-*-Mixed when combining CC-BY-4.0 reports with CERN TWiki tables).",
       "minLength": 1,
       "type": "string"
     },
@@ -545,7 +712,7 @@
       "type": "array"
     },
     "superseded_by": {
-      "description": "Optional newer pack edition identifier (triggers XS017 STALE_PACK_EDITION info lint).",
+      "description": "Optional newer pack/report reference (triggers XS017 STALE_PACK_EDITION info lint for production cross-section use).",
       "minLength": 1,
       "type": "string"
     }

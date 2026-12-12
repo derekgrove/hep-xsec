@@ -4,34 +4,38 @@ edition = "2026"
 license = "CC-BY-4.0"
 
 [[source]]
-key    = "PDG:2024"
-doi    = "10.1103/PhysRevD.110.030001"
-url    = "https://pdg.lbl.gov/"
-bibtex = '''@article{PDG:2024,
-  author  = {Navas, S. and others},
+key     = "PDG:2024"
+kind    = "paper"
+doi     = "10.1103/PhysRevD.110.030001"
+url     = "https://pdg.lbl.gov/"
+license = "CC-BY-4.0"
+bibtex  = '''@article{PDG:2024,
+  author        = {Navas, S. and others},
   collaboration = {Particle Data Group},
-  title   = {Review of Particle Physics},
-  journal = {Phys. Rev. D},
-  volume  = {110},
-  number  = {3},
-  pages   = {030001},
-  year    = {2024},
-  doi     = {10.1103/PhysRevD.110.030001}
+  title         = {Review of Particle Physics},
+  journal       = {Phys. Rev. D},
+  volume        = {110},
+  number        = {3},
+  pages         = {030001},
+  year          = {2024},
+  doi           = {10.1103/PhysRevD.110.030001}
 }'''
 
 [[source]]
-key    = "PDG:2026"
-doi    = "10.1142/S0217751X26300115"
-url    = "https://pdg.lbl.gov/"
-bibtex = '''@article{PDG:2026,
-  author  = {Takahashi, F. and others},
+key     = "PDG:2026"
+kind    = "paper"
+doi     = "10.1142/S0217751X26300115"
+url     = "https://pdg.lbl.gov/"
+license = "CC-BY-4.0"
+bibtex  = '''@article{PDG:2026,
+  author        = {Takahashi, F. and others},
   collaboration = {Particle Data Group},
-  title   = {Review of Particle Physics},
-  journal = {Int. J. Mod. Phys. A},
-  volume  = {41},
-  pages   = {2630011},
-  year    = {2026},
-  doi     = {10.1142/S0217751X26300115}
+  title         = {Review of Particle Physics},
+  journal       = {Int. J. Mod. Phys. A},
+  volume        = {41},
+  pages         = {2630011},
+  year          = {2026},
+  doi           = {10.1142/S0217751X26300115}
 }'''
 
 # --- W boson decays (PDG 2024 / 2026 identical) ---
@@ -40,7 +44,13 @@ bibtex = '''@article{PDG:2026,
 id        = "w_to_enu"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(W^+ \to e^+ \nu_e)'
 value     = 0.1071
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (W+ -> e+ nu; unchanged in PDG 2026)"
+printed      = "0.1071"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -50,7 +60,13 @@ total      = { down = 0.0016, up = 0.0016 }
 id        = "w_to_munu"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(W^+ \to \mu^+ \nu_\mu)'
 value     = 0.1063
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (W+ -> mu+ nu; unchanged in PDG 2026)"
+printed      = "0.1063"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -60,7 +76,13 @@ total      = { down = 0.0015, up = 0.0015 }
 id        = "w_to_taunu"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(W^+ \to \tau^+ \nu_\tau)'
 value     = 0.1138
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (W+ -> tau+ nu; unchanged in PDG 2026)"
+printed      = "0.1138"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -70,7 +92,13 @@ total      = { down = 0.0021, up = 0.0021 }
 id        = "w_to_lnu_1f"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(W^+ \to \ell^+ \nu_\ell, \text{1-flav.})'
 value     = 0.1086
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (W+ -> l+ nu single-flavor average; unchanged in PDG 2026)"
+printed      = "0.1086"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -80,7 +108,14 @@ total      = { down = 0.0009, up = 0.0009 }
 id        = "w_to_lnu"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(W^+ \to \ell^+ \nu_\ell)'
 value     = 0.3258
+[br.origin]
+kind   = "derived"
+op     = "scale"
+factor = 3.0
+inputs = ["pdg-br:w_to_lnu_1f"]
+note   = "3-flavor sum 3 * BR(W+ -> l+ nu single-flavor average) assuming lepton universality"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -90,7 +125,13 @@ total      = { down = 0.0027, up = 0.0027 }
 id        = "w_to_qq"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(W^+ \to \text{hadrons})'
 value     = 0.6741
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (W+ -> hadrons; unchanged in PDG 2026)"
+printed      = "0.6741"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -102,7 +143,13 @@ total      = { down = 0.0027, up = 0.0027 }
 id        = "z_to_ee"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(Z \to e^+ e^-)'
 value     = 0.033632
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (Z -> e+ e-; unchanged in PDG 2026)"
+printed      = "0.033632"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -112,7 +159,13 @@ total      = { down = 0.000042, up = 0.000042 }
 id        = "z_to_mumu"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(Z \to \mu^+ \mu^-)'
 value     = 0.033662
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (Z -> mu+ mu-; unchanged in PDG 2026)"
+printed      = "0.033662"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -122,7 +175,13 @@ total      = { down = 0.000066, up = 0.000066 }
 id        = "z_to_tautau"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(Z \to \tau^+ \tau^-)'
 value     = 0.033696
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (Z -> tau+ tau-; unchanged in PDG 2026)"
+printed      = "0.033696"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -132,7 +191,13 @@ total      = { down = 0.000083, up = 0.000083 }
 id        = "z_to_emu"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(Z \to e^+ e^- / \mu^+ \mu^-)'
 value     = 0.067294
+[br.origin]
+kind   = "derived"
+op     = "sum"
+inputs = ["pdg-br:z_to_ee", "pdg-br:z_to_mumu"]
+note   = "2-flavor charged-lepton sum BR(Z -> e+ e-) + BR(Z -> mu+ mu-)"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -142,7 +207,13 @@ total      = { down = 0.000078, up = 0.000078 }
 id        = "z_to_ll"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(Z \to \ell^+ \ell^-)'
 value     = 0.10099
+[br.origin]
+kind   = "derived"
+op     = "sum"
+inputs = ["pdg-br:z_to_ee", "pdg-br:z_to_mumu", "pdg-br:z_to_tautau"]
+note   = "3-flavor charged-lepton sum BR(Z -> e+ e-) + BR(Z -> mu+ mu-) + BR(Z -> tau+ tau-)"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -152,17 +223,29 @@ total      = { down = 0.00011, up = 0.00011 }
 id        = "z_to_nunu"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(Z \to \text{invisible})'
 value     = 0.2000
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (Z -> invisible, (20.000 +/- 0.055)%; unchanged in PDG 2026)"
+printed      = "0.2000"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
-total      = { down = 0.0006, up = 0.0006 }
+total      = { down = 0.00055, up = 0.00055 }
 
 [[br]]
 id        = "z_to_qq"
 source    = "PDG:2024"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(Z \to \text{hadrons})'
 value     = 0.69911
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2024 Gauge and Higgs Bosons Summary Table (Z -> hadrons; unchanged in PDG 2026)"
+printed      = "0.69911"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -174,27 +257,30 @@ total      = { down = 0.00056, up = 0.00056 }
 id        = "t_to_wb"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\Gamma(t \to Wb)/\Gamma(t \to Wq)'
 value     = 0.957
+x-note    = "WARNING: Ratio Gamma(W b) / Gamma(W q) from PDG 2026 Top Quark Summary Table, NOT absolute BR(t -> W b)."
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Top Quark Summary Table — ratio Gamma(W b) / Gamma(W q), NOT absolute BR(t -> W b)"
+printed      = "0.957"
+printed_unit = "ratio"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
 total      = { down = 0.034, up = 0.034 }
 
 [[br]]
-id        = "t_to_wq"
-source    = "PDG:2026"
-br_source = "pdg-2026"
-value     = 1.0
-[br.unc]
-kind       = "abs"
-total_rule = "given"
-total      = { down = 0.0, up = 0.0 }
-
-[[br]]
 id        = "t_to_enub"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(t \to e \nu_e b)'
 value     = 0.1110
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Quarks Summary Table p. 2 (t -> e nu_e b)"
+printed      = "0.1110"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -204,7 +290,13 @@ total      = { down = 0.0030, up = 0.0030 }
 id        = "t_to_munub"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(t \to \mu \nu_\mu b)'
 value     = 0.1140
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Quarks Summary Table p. 2 (t -> mu nu_mu b)"
+printed      = "0.1140"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -214,7 +306,13 @@ total      = { down = 0.0020, up = 0.0020 }
 id        = "t_to_taunub"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(t \to \tau \nu_\tau b)'
 value     = 0.107
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Quarks Summary Table p. 2 (t -> tau nu_tau b)"
+printed      = "0.107"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -224,7 +322,13 @@ total      = { down = 0.005, up = 0.005 }
 id        = "t_to_qqb"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(t \to q\bar{q}^\prime b)'
 value     = 0.665
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Quarks Summary Table p. 2 (t -> q q' b)"
+printed      = "0.665"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -236,7 +340,13 @@ total      = { down = 0.014, up = 0.014 }
 id        = "tau_to_enunu"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(\tau^- \to e^- \bar{\nu}_e \nu_\tau)'
 value     = 0.1785
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Leptons Summary Table p. 3 (tau- -> e- nubar_e nu_tau)"
+printed      = "0.1785"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -246,7 +356,13 @@ total      = { down = 0.0004, up = 0.0004 }
 id        = "tau_to_mununu"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(\tau^- \to \mu^- \bar{\nu}_\mu \nu_\tau)'
 value     = 0.1737
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Leptons Summary Table p. 3 (tau- -> mu- nubar_mu nu_tau)"
+printed      = "0.1737"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -256,7 +372,13 @@ total      = { down = 0.0004, up = 0.0004 }
 id        = "tau_to_lnunu"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(\tau^- \to \ell^- \bar{\nu}_\ell \nu_\tau)'
 value     = 0.3522
+[br.origin]
+kind   = "derived"
+op     = "sum"
+inputs = ["pdg-br:tau_to_enunu", "pdg-br:tau_to_mununu"]
+note   = "Inclusive leptonic tau branching fraction BR(tau- -> e- nubar_e nu_tau) + BR(tau- -> mu- nubar_mu nu_tau)"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -266,7 +388,13 @@ total      = { down = 0.0006, up = 0.0006 }
 id        = "tau_to_hadnu"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(\tau^- \to \text{hadrons} + \nu_\tau)'
 value     = 0.6478
+[br.origin]
+kind   = "derived"
+op     = "one_minus"
+inputs = ["pdg-br:tau_to_enunu", "pdg-br:tau_to_mununu"]
+note   = "Hadronic complement 1 - (BR(tau- -> e- nubar_e nu_tau) + BR(tau- -> mu- nubar_mu nu_tau))"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -276,7 +404,13 @@ total      = { down = 0.0006, up = 0.0006 }
 id        = "tau_to_pinu"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(\tau^- \to \pi^- \nu_\tau)'
 value     = 0.1082
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Leptons Summary Table p. 3 (tau- -> pi- nu_tau)"
+printed      = "0.1082"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
@@ -286,7 +420,13 @@ total      = { down = 0.0005, up = 0.0005 }
 id        = "tau_to_rhonu"
 source    = "PDG:2026"
 br_source = "pdg-2026"
+symbol    = '\mathcal{B}(\tau^- \to \pi^- \pi^0 \nu_\tau)'
 value     = 0.2549
+[br.origin]
+kind         = "transcribed"
+locator      = "PDG 2026 Leptons Summary Table p. 3 (tau- -> pi- pi0 nu_tau)"
+printed      = "0.2549"
+printed_unit = "fraction"
 [br.unc]
 kind       = "abs"
 total_rule = "given"
