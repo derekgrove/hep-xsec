@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  HEP_XSEC_GIT_SHA: ${{ github.sha }}
+
 jobs:
   rust:
     strategy:
@@ -31,23 +34,23 @@ jobs:
         if: matrix.toolchain == 'stable'
         run: cargo fmt --all -- --check
       - name: Clippy (workspace, all features)
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Test (workspace, all targets)
-        run: cargo test --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets
       - name: Doc tests (workspace)
-        run: cargo test --doc --workspace
+        run: cargo test --locked --doc --workspace
       - name: Test canonical lock determinism with serde_json/preserve_order
-        run: cargo test -p hep-xsec --features test-preserve-order
+        run: cargo test --locked -p hep-xsec --features test-preserve-order
       - name: Check core crate with --no-default-features
-        run: cargo check -p hep-xsec --no-default-features --all-targets
+        run: cargo check --locked -p hep-xsec --no-default-features --all-targets
       - name: Verify bundled physics packs
-        run: cargo run -p xtask -- verify-packs
+        run: cargo run --locked -p xtask -- verify-packs
       - name: Verify generated JSON schemas
-        run: cargo run -p xtask -- generate-schemas --check
+        run: cargo run --locked -p xtask -- generate-schemas --check
       - name: Build wasm32 targets (no default features & bundled packs)
         run: |
-          cargo build -p hep-xsec --no-default-features --target wasm32-unknown-unknown
-          cargo build -p hep-xsec --no-default-features --features bundled-packs --target wasm32-unknown-unknown
+          cargo build --locked -p hep-xsec --no-default-features --target wasm32-unknown-unknown
+          cargo build --locked -p hep-xsec --no-default-features --features bundled-packs --target wasm32-unknown-unknown
 
   python:
     strategy:
@@ -68,18 +71,30 @@ jobs:
       - name: Check formatting (Python extension)
         run: cargo fmt --manifest-path python/Cargo.toml -- --check
       - name: Clippy (Python extension)
-        run: cargo clippy --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
+        run: cargo clippy --locked --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
       - name: Build and install Python extension (zero dependencies)
         run: |
           python -m pip install --upgrade pip
           python -m pip install "maturin>=1.15,<2"
-          maturin build --release --out dist -m python/Cargo.toml
+          maturin build --release --locked --out dist -m python/Cargo.toml
+          whl_list="$(unzip -l dist/*.whl)"
+          if printf '%s\n' "$whl_list" | grep -E '^[[:space:]]*[0-9]+.*[[:space:]](LICENSES/|NOTICE$)'; then
+            echo "Error: top-level LICENSES/ or NOTICE found in wheel (must reside under *.dist-info/licenses/)" >&2
+            exit 1
+          fi
+          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/NOTICE$'
+          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/Apache-2\.0\.txt$'
+          printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
           python -m pip install --no-index --no-deps --find-links dist hep-xsec
       - name: Test Python bindings
         working-directory: python
         run: python -m unittest discover -v tests
       - name: Smoke-test CLI entrypoints
-        run: hep-xsec --version && python -m hep_xsec packs
+        run: |
+          hep-xsec --version
+          hep-xsec about
+          hep-xsec explain lhc-top:ttbar --sqrt-s 13.6
+          python -m hep_xsec packs
       - name: Build and smoke-test sdist
         if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.11'
         run: |
@@ -89,4 +104,6 @@ jobs:
           .sdist-venv/bin/python -m pip install dist-sdist/*.tar.gz
           .sdist-venv/bin/python -c "import hep_xsec as hx; assert hx.lookup('lhc-top:ttbar', sqrt_s=13.6).pb == 923.6"
           .sdist-venv/bin/hep-xsec -V
+          .sdist-venv/bin/hep-xsec about --json > /dev/null
+          .sdist-venv/bin/hep-xsec explain lhc-top:ttbar --sqrt-s 13.6 > /dev/null
           rm -rf .sdist-venv dist-sdist

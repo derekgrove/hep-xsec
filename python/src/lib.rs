@@ -3,13 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use hep_xsec::cli::{about_json_value, run_cli_args};
 use hep_xsec::diff::{diff_locks, DiffFormat};
 use hep_xsec::export::{
     export_bibtex, export_table_resolved, LatexGroupBy, LatexOptions, LatexTableFormat, LatexUnits,
 };
 use hep_xsec::import::{audit_table_against_lock, check_table_str, TableFormat};
+use hep_xsec::provenance::{Derivation, DerivedOp, ExplainReport, UncDerivation};
 use hep_xsec::{
     build_lock, export, AnalysisManifest, AsymRel, LintDiagnostic, LintLevel, LintReport, LockFile,
     LockOptions, LockedSample, LookupOutcome, Pack, PackRegistry, SqrtSGeV, SuppressedLint,
@@ -17,11 +19,13 @@ use hep_xsec::{
 };
 use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyType};
+use pyo3::types::{PyAny, PyDict, PyList, PyType};
 
 fn map_err(err: XsecError) -> PyErr {
     match err {
-        XsecError::UnknownProcess { .. } => PyKeyError::new_err(err.to_string()),
+        XsecError::UnknownProcess { .. } | XsecError::UnknownBranchingRatio { .. } => {
+            PyKeyError::new_err(err.to_string())
+        }
         _ => PyValueError::new_err(err.to_string()),
     }
 }
@@ -52,6 +56,18 @@ fn lint_level_str(level: LintLevel) -> &'static str {
         LintLevel::Warn => "warn",
         LintLevel::Deny => "deny",
         _ => "unknown",
+    }
+}
+
+fn derived_op_str(op: DerivedOp) -> &'static str {
+    match op {
+        DerivedOp::Sum => "sum",
+        DerivedOp::Product => "product",
+        DerivedOp::Scale => "scale",
+        DerivedOp::OneMinus => "one_minus",
+        DerivedOp::Ratio => "ratio",
+        DerivedOp::LinearPlusQuadrature => "linear_plus_quadrature",
+        _ => "derived",
     }
 }
 
@@ -98,6 +114,39 @@ fn unique_br_ids(pack: &Pack) -> Vec<String> {
         }
     }
     out
+}
+
+fn json_to_py<'py>(py: Python<'py>, val: &serde_json::Value) -> PyResult<Bound<'py, PyAny>> {
+    match val {
+        serde_json::Value::Null => Ok(py.None().into_bound(py)),
+        serde_json::Value::Bool(b) => Ok((*b).into_pyobject(py)?.to_owned().into_any()),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(i.into_pyobject(py)?.into_any())
+            } else if let Some(u) = n.as_u64() {
+                Ok(u.into_pyobject(py)?.into_any())
+            } else if let Some(f) = n.as_f64() {
+                Ok(f.into_pyobject(py)?.into_any())
+            } else {
+                Ok(n.to_string().into_pyobject(py)?.into_any())
+            }
+        }
+        serde_json::Value::String(s) => Ok(s.into_pyobject(py)?.into_any()),
+        serde_json::Value::Array(items) => {
+            let list = PyList::empty(py);
+            for item in items {
+                list.append(json_to_py(py, item)?)?;
+            }
+            Ok(list.into_any())
+        }
+        serde_json::Value::Object(map) => {
+            let dict = PyDict::new(py);
+            for (k, v) in map {
+                dict.set_item(k, json_to_py(py, v)?)?;
+            }
+            Ok(dict.into_any())
+        }
+    }
 }
 
 /// Validate that a pack- or manifest-referenced relative path cannot escape its base directory.
@@ -202,9 +251,380 @@ fn load_pack_from_file(path: &Path) -> PyResult<Pack> {
     }
 }
 
+// ============================================================================
+// Provenance / ExplainReport helpers
+// ============================================================================
+
+fn extract_primary_source(deriv: &Derivation) -> Option<String> {
+    match deriv {
+        Derivation::Transcribed { source_key, .. } if !source_key.is_empty() => {
+            Some(source_key.clone())
+        }
+        Derivation::UnitConversion { inner, .. } => extract_primary_source(inner),
+        Derivation::Interpolated { lower, upper, .. } => {
+            extract_primary_source(lower).or_else(|| extract_primary_source(upper))
+        }
+        Derivation::GeneratorAnchor { source, .. } if !source.is_empty() => Some(source.clone()),
+        Derivation::Override { source, .. } if !source.is_empty() => Some(source.clone()),
+        Derivation::Imported { importer, file, .. } => Some(format!("{importer}:{file}")),
+        Derivation::Product { factors, .. } => factors
+            .iter()
+            .find(|f| f.role == "anchor")
+            .and_then(|f| extract_primary_source(&f.node))
+            .or_else(|| factors.iter().find_map(|f| extract_primary_source(&f.node))),
+        Derivation::Derived { inputs, .. } => inputs.iter().find_map(extract_primary_source),
+        Derivation::Sum { terms, .. } => terms.iter().find_map(extract_primary_source),
+        _ => None,
+    }
+}
+
+fn extract_primary_locator(deriv: &Derivation) -> Option<String> {
+    match deriv {
+        Derivation::Transcribed { locator, .. } => locator.clone(),
+        Derivation::UnitConversion { inner, .. } => extract_primary_locator(inner),
+        Derivation::Interpolated { lower, upper, .. } => {
+            extract_primary_locator(lower).or_else(|| extract_primary_locator(upper))
+        }
+        Derivation::Imported { location, .. } => Some(location.clone()),
+        Derivation::Product { factors, .. } => factors
+            .iter()
+            .find(|f| f.role == "anchor")
+            .and_then(|f| extract_primary_locator(&f.node))
+            .or_else(|| {
+                factors
+                    .iter()
+                    .find_map(|f| extract_primary_locator(&f.node))
+            }),
+        Derivation::Derived { inputs, note, .. } => inputs
+            .iter()
+            .find_map(extract_primary_locator)
+            .or_else(|| note.clone()),
+        Derivation::Sum { terms, .. } => terms.iter().find_map(extract_primary_locator),
+        Derivation::Override { base, .. } => base.as_deref().and_then(extract_primary_locator),
+        _ => None,
+    }
+}
+
+fn extract_primary_printed(deriv: &Derivation) -> Option<String> {
+    match deriv {
+        Derivation::Transcribed { printed, .. } => printed.clone(),
+        Derivation::UnitConversion { inner, .. } => extract_primary_printed(inner),
+        _ => None,
+    }
+}
+
+fn format_entry_label(pack_id: &str, edition: &str, entry_id: &str) -> String {
+    if pack_id.is_empty() {
+        return entry_id.to_string();
+    }
+    let slug = entry_id.split_once(':').map(|(_, s)| s).unwrap_or(entry_id);
+    if edition.is_empty() {
+        format!("{pack_id}:{slug}")
+    } else {
+        format!("{pack_id}@{edition}:{slug}")
+    }
+}
+
+fn missing_locator_note(pack_id: &str) -> String {
+    if pack_id.is_empty() {
+        "locator: not recorded".to_string()
+    } else {
+        format!("locator: not recorded in pack '{pack_id}'")
+    }
+}
+
+struct PyVarRow {
+    variable: String,
+    value: f64,
+    unit: Option<String>,
+    origin: String,
+    source: Option<String>,
+    locator: Option<String>,
+    printed: Option<String>,
+}
+
+fn collect_derivation_vars(deriv: &Derivation, rows: &mut Vec<PyVarRow>) {
+    match deriv {
+        Derivation::Transcribed {
+            pack_id,
+            edition,
+            entry_id,
+            coords,
+            source_key,
+            locator,
+            printed,
+            unit,
+            value,
+            ..
+        } => {
+            let mut name = format_entry_label(pack_id, edition, entry_id);
+            if !coords.is_empty() {
+                let coord_str: Vec<String> =
+                    coords.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                let _ = write!(&mut name, "({})", coord_str.join(", "));
+            }
+            let origin = match locator {
+                Some(loc) => {
+                    let printed_part = printed
+                        .as_deref()
+                        .map(|p| format!(" (printed: {p})"))
+                        .unwrap_or_default();
+                    if source_key.is_empty() {
+                        format!("{loc}{printed_part}")
+                    } else {
+                        format!("{source_key}: {loc}{printed_part}")
+                    }
+                }
+                None => {
+                    let missing = missing_locator_note(pack_id);
+                    if source_key.is_empty() {
+                        missing
+                    } else {
+                        format!("{source_key} ({missing})")
+                    }
+                }
+            };
+            rows.push(PyVarRow {
+                variable: name,
+                value: *value,
+                unit: unit.map(|u| u.to_string()),
+                origin,
+                source: (!source_key.is_empty()).then(|| source_key.clone()),
+                locator: locator.clone(),
+                printed: printed.clone(),
+            });
+        }
+        Derivation::Derived {
+            pack_id,
+            edition,
+            entry_id,
+            op,
+            factor,
+            inputs,
+            note,
+            unit,
+            value,
+            ..
+        } => {
+            if inputs.is_empty() {
+                let op_str = derived_op_str(*op);
+                let mut origin = format!("derived ({op_str}) in {pack_id}@{edition}");
+                if let Some(fac) = factor {
+                    let _ = write!(&mut origin, ", factor={fac}");
+                }
+                if let Some(n) = note {
+                    let _ = write!(&mut origin, ": {n}");
+                }
+                rows.push(PyVarRow {
+                    variable: format_entry_label(pack_id, edition, entry_id),
+                    value: *value,
+                    unit: unit.map(|u| u.to_string()),
+                    origin,
+                    source: None,
+                    locator: note.clone(),
+                    printed: None,
+                });
+            } else {
+                for inp in inputs {
+                    collect_derivation_vars(inp, rows);
+                }
+            }
+        }
+        Derivation::Interpolated { lower, upper, .. } => {
+            collect_derivation_vars(lower, rows);
+            collect_derivation_vars(upper, rows);
+        }
+        Derivation::Product { factors, .. } => {
+            for f in factors {
+                match &f.node {
+                    Derivation::Transcribed {
+                        pack_id,
+                        source_key,
+                        locator,
+                        printed,
+                        ..
+                    } if pack_id.is_empty() && source_key.is_empty() => {
+                        let origin = match (locator, printed) {
+                            (Some(l), Some(p)) => format!("{l} (printed: {p})"),
+                            (Some(l), None) => l.clone(),
+                            (None, _) => format!("manifest factor ({})", f.role),
+                        };
+                        rows.push(PyVarRow {
+                            variable: f.label.clone(),
+                            value: f.node.value(),
+                            unit: f.node.unit().map(|u| u.to_string()),
+                            origin,
+                            source: None,
+                            locator: locator.clone(),
+                            printed: printed.clone(),
+                        });
+                    }
+                    other => collect_derivation_vars(other, rows),
+                }
+            }
+        }
+        Derivation::Sum { terms, .. } => {
+            for t in terms {
+                collect_derivation_vars(t, rows);
+            }
+        }
+        Derivation::UnitConversion {
+            from,
+            to,
+            factor,
+            inner,
+            ..
+        } => {
+            collect_derivation_vars(inner, rows);
+            rows.push(PyVarRow {
+                variable: format!("conv({from}->{to})"),
+                value: *factor,
+                unit: Some(format!("{to}/{from}")),
+                origin: format!("exact SI unit conversion (1 {from} = {factor} {to})"),
+                source: None,
+                locator: None,
+                printed: None,
+            });
+        }
+        Derivation::GeneratorAnchor {
+            sample,
+            source,
+            matching,
+            includes,
+            unit,
+            value,
+        } => {
+            let inc_str = if includes.is_empty() {
+                String::new()
+            } else {
+                let tags: Vec<String> = includes.iter().map(ToString::to_string).collect();
+                format!(", includes=[{}]", tags.join(", "))
+            };
+            rows.push(PyVarRow {
+                variable: format!("sigma_gen({sample})"),
+                value: *value,
+                unit: Some(unit.to_string()),
+                origin: format!("generator anchor ({source}, matching={matching:?}{inc_str})"),
+                source: Some(source.clone()),
+                locator: None,
+                printed: None,
+            });
+        }
+        Derivation::Imported {
+            pack_id,
+            edition,
+            entry_id,
+            file,
+            sha256,
+            location,
+            importer,
+            transform,
+            unit,
+            value,
+        } => {
+            let short = &sha256[..sha256.len().min(12)];
+            let mut origin =
+                format!("imported via {importer} from {file} ({location}, sha256={short})");
+            if let Some(tr) = transform {
+                let _ = write!(&mut origin, " [{tr}]");
+            }
+            rows.push(PyVarRow {
+                variable: format_entry_label(pack_id, edition, entry_id),
+                value: *value,
+                unit: unit.map(|u| u.to_string()),
+                origin,
+                source: Some(format!("{importer}:{file}")),
+                locator: Some(location.clone()),
+                printed: None,
+            });
+        }
+        Derivation::Override {
+            sample,
+            reason,
+            source,
+            base,
+            unit,
+            value,
+        } => {
+            rows.push(PyVarRow {
+                variable: format!("override({sample})"),
+                value: *value,
+                unit: Some(unit.to_string()),
+                origin: format!("override ({source}): {reason}"),
+                source: Some(source.clone()),
+                locator: Some(reason.clone()),
+                printed: None,
+            });
+            if let Some(b) = base {
+                rows.push(PyVarRow {
+                    variable: format!("base({sample}) [replaced]"),
+                    value: b.value(),
+                    unit: b.unit().map(|u| u.to_string()),
+                    origin: "underlying pre-override calculation".to_string(),
+                    source: extract_primary_source(b),
+                    locator: extract_primary_locator(b),
+                    printed: extract_primary_printed(b),
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+fn explain_locked_sample(
+    sample: &LockedSample,
+    lock: &LockFile,
+    registry: Option<&PyPackRegistry>,
+) -> PyResult<PyProvenance> {
+    let report = match registry {
+        Some(r) => sample.explain(lock, Some(&r.inner)).map_err(map_err)?,
+        None => {
+            let bundled = cached_bundled_registry()?;
+            let all_bundled = lock.payload.packs.keys().all(|pack_ed| {
+                pack_ed
+                    .split_once('@')
+                    .is_some_and(|(id, ed)| bundled.get_pack(id, ed).is_some())
+            });
+            if all_bundled {
+                sample.explain(lock, Some(bundled)).map_err(map_err)?
+            } else {
+                sample.explain(lock, None).map_err(map_err)?
+            }
+        }
+    };
+    Ok(PyProvenance { inner: report })
+}
+
 fn lookup_outcome_to_py(out: LookupOutcome<'_>) -> PyResult<PyLookupResult> {
     let tot = out.eval.unc.total().map_err(map_err)?;
     let source = out.process.source.clone();
+
+    let unc_deriv =
+        Some(UncDerivation::from_theory_unc(&out.eval.unc, Vec::new()).map_err(map_err)?);
+    let mut sources = BTreeMap::new();
+    if let Some(src) = out.pack.sources.get(&out.process.source) {
+        sources.insert(src.key.clone(), src.clone());
+    }
+    for mr in &out.process.method_refs {
+        if let Some(src) = out.pack.sources.get(mr) {
+            sources.insert(src.key.clone(), src.clone());
+        }
+    }
+    let title = format!(
+        "{}@{}:{}",
+        out.pack.id, out.pack.edition, out.process.id.slug
+    );
+    let report = ExplainReport::from_derivation(
+        title,
+        Some(out.process.sqrt_s.tev()),
+        out.eval.provenance,
+        unc_deriv,
+        sources,
+        None,
+        BTreeMap::new(),
+    )
+    .map_err(map_err)?;
+
     Ok(PyLookupResult {
         process: out.process.id.to_string(),
         edition: out.process.edition.clone(),
@@ -223,7 +643,96 @@ fn lookup_outcome_to_py(out: LookupOutcome<'_>) -> PyResult<PyLookupResult> {
         interp_err_pb: out.eval.interp_err_pb,
         refs: vec![source.clone()],
         source,
+        provenance: PyProvenance { inner: report },
     })
+}
+
+/// Complete, self-verifying provenance and mathematical derivation report.
+#[pyclass(frozen, name = "Provenance")]
+#[derive(Clone, PartialEq)]
+struct PyProvenance {
+    inner: ExplainReport,
+}
+
+#[pymethods]
+impl PyProvenance {
+    #[getter]
+    fn source(&self) -> Option<String> {
+        extract_primary_source(&self.inner.derivation)
+            .or_else(|| self.inner.sources.keys().next().cloned())
+    }
+
+    #[getter]
+    fn locator(&self) -> Option<String> {
+        extract_primary_locator(&self.inner.derivation)
+    }
+
+    #[getter]
+    fn printed(&self) -> Option<String> {
+        extract_primary_printed(&self.inner.derivation)
+    }
+
+    #[getter]
+    fn equation_latex(&self) -> String {
+        self.inner
+            .render_text()
+            .lines()
+            .find_map(|line| line.strip_prefix("LaTeX: "))
+            .unwrap_or("")
+            .to_string()
+    }
+
+    #[getter]
+    fn variables<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let mut rows = Vec::new();
+        collect_derivation_vars(&self.inner.derivation, &mut rows);
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let d = PyDict::new(py);
+            d.set_item("variable", row.variable)?;
+            d.set_item("value", row.value)?;
+            d.set_item("unit", row.unit)?;
+            d.set_item("origin", row.origin)?;
+            d.set_item("source", row.source)?;
+            d.set_item("locator", row.locator)?;
+            d.set_item("printed", row.printed)?;
+            out.push(d);
+        }
+        Ok(out)
+    }
+
+    #[getter]
+    fn check_recomputed(&self) -> f64 {
+        self.inner.check_recomputed
+    }
+
+    #[getter]
+    fn check_exact(&self) -> bool {
+        self.inner.check_exact
+    }
+
+    fn to_text(&self) -> String {
+        self.inner.render_text()
+    }
+
+    fn to_latex(&self) -> String {
+        self.inner.render_latex()
+    }
+
+    fn to_json(&self) -> PyResult<String> {
+        self.inner.render_json().map_err(map_err)
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Provenance(title={:?}, value={}, check_exact={})",
+            self.inner.title, self.inner.value, self.inner.check_exact
+        )
+    }
 }
 
 /// Asymmetric relative uncertainty with non-negative fractional magnitudes (`down`, `up`).
@@ -448,6 +957,8 @@ struct PyLookupResult {
     source: String,
     #[pyo3(get)]
     refs: Vec<String>,
+    #[pyo3(get)]
+    provenance: PyProvenance,
 }
 
 #[pymethods]
@@ -541,6 +1052,11 @@ impl PyPack {
     }
 
     #[getter]
+    fn content_sha256(&self) -> &str {
+        &self.inner.content_sha256
+    }
+
+    #[getter]
     fn superseded_by(&self) -> Option<&str> {
         self.inner.superseded_by.as_deref()
     }
@@ -610,6 +1126,38 @@ impl PyPackRegistry {
         lookup_outcome_to_py(out)
     }
 
+    #[pyo3(signature = (process, *, sqrt_s, **params))]
+    fn explain_process(
+        &self,
+        process: &str,
+        sqrt_s: f64,
+        params: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PyProvenance> {
+        let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
+        let param_map = extract_params(params)?;
+        let report = self
+            .inner
+            .explain_process(process, e, &param_map)
+            .map_err(map_err)?;
+        Ok(PyProvenance { inner: report })
+    }
+
+    #[pyo3(signature = (br_id, **params))]
+    fn explain_br(
+        &self,
+        br_id: &str,
+        params: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<PyProvenance> {
+        let param_map = extract_params(params)?;
+        let report = self.inner.explain_br(br_id, &param_map).map_err(map_err)?;
+        Ok(PyProvenance { inner: report })
+    }
+
+    fn about<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let val = about_json_value(&self.inner);
+        json_to_py(py, &val)
+    }
+
     fn packs<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         let mut out = Vec::new();
         for pack in self.inner.mounted_packs() {
@@ -618,6 +1166,7 @@ impl PyPackRegistry {
             d.set_item("edition", &pack.edition)?;
             d.set_item("schema", &pack.schema)?;
             d.set_item("license", &pack.license)?;
+            d.set_item("content_sha256", &pack.content_sha256)?;
             d.set_item("superseded_by", pack.superseded_by.as_deref())?;
             d.set_item(
                 "sources",
@@ -777,6 +1326,7 @@ impl PyLintReport {
 #[derive(Clone)]
 struct PyLockedSample {
     inner: LockedSample,
+    lock: Arc<LockFile>,
 }
 
 #[pymethods]
@@ -880,6 +1430,11 @@ impl PyLockedSample {
         Ok(d)
     }
 
+    #[pyo3(signature = (registry = None))]
+    fn explain(&self, registry: Option<&PyPackRegistry>) -> PyResult<PyProvenance> {
+        explain_locked_sample(&self.inner, &self.lock, registry)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "LockedSample(name={:?}, sqrt_s_tev={}, pb={:?}, process={:?})",
@@ -895,7 +1450,7 @@ impl PyLockedSample {
 #[pyclass(frozen, name = "Catalog")]
 #[derive(Clone)]
 struct PyCatalog {
-    lock: LockFile,
+    lock: Arc<LockFile>,
 }
 
 #[pymethods]
@@ -904,13 +1459,17 @@ impl PyCatalog {
     fn from_lock(_cls: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
         let text = std::fs::read_to_string(&path).map_err(|err| map_io_err(&path, err))?;
         let lock = LockFile::from_json_str(&text).map_err(map_err)?;
-        Ok(Self { lock })
+        Ok(Self {
+            lock: Arc::new(lock),
+        })
     }
 
     #[classmethod]
     fn from_lock_json(_cls: &Bound<'_, PyType>, json_str: &str) -> PyResult<Self> {
         let lock = LockFile::from_json_str(json_str).map_err(map_err)?;
-        Ok(Self { lock })
+        Ok(Self {
+            lock: Arc::new(lock),
+        })
     }
 
     #[getter]
@@ -922,6 +1481,7 @@ impl PyCatalog {
         match self.lock.payload.samples.get(sample_name) {
             Some(sample) => Ok(PyLockedSample {
                 inner: sample.clone(),
+                lock: Arc::clone(&self.lock),
             }),
             None => Err(PyKeyError::new_err(sample_name.to_string())),
         }
@@ -1071,48 +1631,29 @@ impl PyCatalog {
         export_bibtex(&self.lock)
     }
 
-    fn explain(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(
-            &mut out,
-            "Factor breakdown (lock {}):",
-            self.lock.lock_sha256
-        );
-        for s in self.lock.payload.samples.values() {
-            let proc = s.process.as_deref().unwrap_or("generator-anchored");
-            let xs = s
-                .xsec_pb
-                .map(|v| format!("{v:.6} pb"))
-                .unwrap_or_else(|| "deferred (off-node)".to_string());
-            let _ = writeln!(
-                &mut out,
-                "  {} ({} TeV, {proc}) => {xs}",
-                s.name,
-                f64::from(s.sqrt_s_gev) / 1000.0
-            );
-            if let Some(f) = &s.factors {
-                let _ = writeln!(
-                    &mut out,
-                    "      anchor={:.6} pb, br={:.6}, filter_eff={:.6}, mult={:.4}, k={:.4}, k_ew={:.4}",
-                    f.anchor_pb, f.br, f.filter_eff, f.multiplicity, f.k_factor, f.k_ew
-                );
-            }
-            if let Some(g) = s.generator_xsec_pb {
-                let ik = s
-                    .implied_k
-                    .map(|k| format!(", implied_k={k:.4}"))
-                    .unwrap_or_default();
-                let _ = writeln!(&mut out, "      generator={g:.6} pb{ik}");
-            }
-            if s.overridden {
-                let reason = s.override_reason.as_deref().unwrap_or("explicit override");
-                let _ = writeln!(&mut out, "      OVERRIDDEN: {reason}");
-            }
-            if !s.refs.is_empty() {
-                let _ = writeln!(&mut out, "      refs: {}", s.refs.join(", "));
-            }
+    #[pyo3(signature = (sample = None, registry = None))]
+    fn explain<'py>(
+        &self,
+        py: Python<'py>,
+        sample: Option<&str>,
+        registry: Option<&PyPackRegistry>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(name) = sample {
+            let s = self
+                .lock
+                .payload
+                .samples
+                .get(name)
+                .ok_or_else(|| PyKeyError::new_err(name.to_string()))?;
+            let prov = explain_locked_sample(s, &self.lock, registry)?;
+            return Ok(Py::new(py, prov)?.into_bound(py).into_any());
         }
-        out
+        let mut parts = Vec::with_capacity(self.lock.payload.samples.len());
+        for s in self.lock.payload.samples.values() {
+            let prov = explain_locked_sample(s, &self.lock, registry)?;
+            parts.push(prov.inner.render_text());
+        }
+        Ok(parts.join("\n").into_pyobject(py)?.into_any())
     }
 
     fn __repr__(&self) -> String {
@@ -1122,6 +1663,11 @@ impl PyCatalog {
             self.lock.payload.samples.len()
         )
     }
+}
+
+#[pyfunction]
+fn _run_cli(argv: Vec<String>) -> i32 {
+    run_cli_args(&argv)
 }
 
 #[pyfunction]
@@ -1136,6 +1682,53 @@ fn lookup(
     let reg = cached_bundled_registry()?;
     let out = reg.lookup(process, e, &param_map).map_err(map_err)?;
     lookup_outcome_to_py(out)
+}
+
+#[pyfunction]
+#[pyo3(signature = (process, *, sqrt_s, registry = None, **params))]
+fn explain_process(
+    process: &str,
+    sqrt_s: f64,
+    registry: Option<&PyPackRegistry>,
+    params: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyProvenance> {
+    let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
+    let param_map = extract_params(params)?;
+    let reg = match registry {
+        Some(r) => &r.inner,
+        None => cached_bundled_registry()?,
+    };
+    let report = reg
+        .explain_process(process, e, &param_map)
+        .map_err(map_err)?;
+    Ok(PyProvenance { inner: report })
+}
+
+#[pyfunction]
+#[pyo3(signature = (br_id, *, registry = None, **params))]
+fn explain_br(
+    br_id: &str,
+    registry: Option<&PyPackRegistry>,
+    params: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyProvenance> {
+    let param_map = extract_params(params)?;
+    let reg = match registry {
+        Some(r) => &r.inner,
+        None => cached_bundled_registry()?,
+    };
+    let report = reg.explain_br(br_id, &param_map).map_err(map_err)?;
+    Ok(PyProvenance { inner: report })
+}
+
+#[pyfunction]
+#[pyo3(signature = (*, registry = None))]
+fn about<'py>(py: Python<'py>, registry: Option<&PyPackRegistry>) -> PyResult<Bound<'py, PyAny>> {
+    let reg = match registry {
+        Some(r) => &r.inner,
+        None => cached_bundled_registry()?,
+    };
+    let val = about_json_value(reg);
+    json_to_py(py, &val)
 }
 
 #[pyfunction]
@@ -1176,7 +1769,9 @@ fn lock_manifest(
         }
     };
     Ok((
-        PyCatalog { lock: built.lock },
+        PyCatalog {
+            lock: Arc::new(built.lock),
+        },
         PyLintReport {
             inner: built.lint_report,
         },
@@ -1263,6 +1858,7 @@ fn _hep_xsec(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAsymRel>()?;
     m.add_class::<PyUncComponent>()?;
     m.add_class::<PyTheoryUnc>()?;
+    m.add_class::<PyProvenance>()?;
     m.add_class::<PyLookupResult>()?;
     m.add_class::<PyPack>()?;
     m.add_class::<PyPackRegistry>()?;
@@ -1271,7 +1867,11 @@ fn _hep_xsec(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyLintReport>()?;
     m.add_class::<PyLockedSample>()?;
     m.add_class::<PyCatalog>()?;
+    m.add_function(wrap_pyfunction!(_run_cli, m)?)?;
     m.add_function(wrap_pyfunction!(lookup, m)?)?;
+    m.add_function(wrap_pyfunction!(explain_process, m)?)?;
+    m.add_function(wrap_pyfunction!(explain_br, m)?)?;
+    m.add_function(wrap_pyfunction!(about, m)?)?;
     m.add_function(wrap_pyfunction!(lock_manifest, m)?)?;
     m.add_function(wrap_pyfunction!(diff, m)?)?;
     m.add_function(wrap_pyfunction!(check_table, m)?)?;

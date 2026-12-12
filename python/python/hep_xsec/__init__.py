@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from ._hep_xsec import (
     AsymRel,
@@ -16,12 +15,16 @@ from ._hep_xsec import (
     LookupResult,
     Pack,
     PackRegistry,
+    Provenance,
     SuppressedLint,
     TheoryUnc,
     UncComponent,
     __version__,
+    about as _rust_about,
     check_table_with_status as _rust_check_table_with_status,
     diff as _rust_diff,
+    explain_br as _rust_explain_br,
+    explain_process as _rust_explain_process,
     lock_manifest as _lock_manifest,
     lookup,
 )
@@ -30,6 +33,16 @@ PathOrStr = Union[str, os.PathLike]
 PacksArg = Union[PackRegistry, Pack, PathOrStr, Iterable[Union[Pack, PathOrStr]], None]
 
 _PATH_EXTENSIONS = (".toml", ".json", ".csv", ".tsv", ".txt")
+
+
+class LintDeniedError(ValueError):
+    """Raised by :func:`lock` when ``check=True`` and one or more lint rules are denied."""
+
+    report: LintReport
+
+    def __init__(self, message: str, *, report: LintReport) -> None:
+        super().__init__(message)
+        self.report = report
 
 
 def _looks_like_file_path(text: str) -> bool:
@@ -81,6 +94,31 @@ def _read_path_or_text(path_or_str: PathOrStr, *, param_name: str) -> str:
     return text
 
 
+def _resolve_registry(packs: PacksArg) -> Optional[PackRegistry]:
+    """Resolve an optional `packs` argument into a `PackRegistry` (or `None` for cached bundled packs)."""
+    if packs is None:
+        return None
+    if isinstance(packs, PackRegistry):
+        return packs
+    if isinstance(packs, (Pack, str, os.PathLike)):
+        registry = PackRegistry.bundled()
+        registry.mount(packs if isinstance(packs, Pack) else load_pack(packs))
+        registry.check_alias_uniqueness()
+        return registry
+    registry = PackRegistry.bundled()
+    for item in packs:
+        if isinstance(item, Pack):
+            registry.mount(item)
+        elif isinstance(item, (str, os.PathLike)):
+            registry.mount(load_pack(item))
+        else:
+            raise TypeError(
+                f"packs entries must be Pack, str, or os.PathLike, got {type(item).__name__}"
+            )
+    registry.check_alias_uniqueness()
+    return registry
+
+
 def load_pack(path: PathOrStr) -> Pack:
     """Load an `xsec-pack/0` TOML or JSON file, automatically resolving sibling CSV tables."""
     return Pack.from_file(Path(path))
@@ -91,6 +129,7 @@ def lock(
     *,
     packs: PacksArg = None,
     strict: bool = False,
+    check: bool = True,
 ) -> Tuple[Catalog, LintReport]:
     """Compile an `xsec-analysis/0` manifest (file path or TOML string) into `(Catalog, LintReport)`.
 
@@ -101,6 +140,9 @@ def lock(
         packs: Optional `PackRegistry` to use directly, or one or more `Pack` objects / pack file
             paths to mount on top of the bundled reference packs.
         strict: If `True`, promote all `warn` lint diagnostics to `deny`.
+        check: If `True` (default), raise :class:`LintDeniedError` whenever
+            ``report.denied_count > 0``. Pass ``check=False`` to opt out and inspect
+            ``(catalog, report)`` directly.
 
     Returns:
         A `(Catalog, LintReport)` tuple.
@@ -111,33 +153,57 @@ def lock(
     manifest_dir: Optional[Path] = (
         manifest_path.parent if manifest_path is not None else None
     )
+    registry = _resolve_registry(packs)
 
-    registry: Optional[PackRegistry]
-    if packs is None:
-        registry = None
-    elif isinstance(packs, PackRegistry):
-        registry = packs
-    elif isinstance(packs, (Pack, str, os.PathLike)):
-        registry = PackRegistry.bundled()
-        registry.mount(packs if isinstance(packs, Pack) else load_pack(packs))
-    else:
-        registry = PackRegistry.bundled()
-        for item in packs:
-            if isinstance(item, Pack):
-                registry.mount(item)
-            elif isinstance(item, (str, os.PathLike)):
-                registry.mount(load_pack(item))
-            else:
-                raise TypeError(
-                    f"packs entries must be Pack, str, or os.PathLike, got {type(item).__name__}"
-                )
-
-    return _lock_manifest(
+    cat, report = _lock_manifest(
         manifest_toml,
         registry=registry,
         strict=strict,
         manifest_dir=manifest_dir,
     )
+    if check and report.denied_count > 0:
+        denied_diags = [d for d in report.diagnostics if d.level == "deny"]
+        details = "; ".join(
+            f"{d.code} ({d.rule})"
+            + (f" [{d.sample}]" if d.sample else "")
+            + f": {d.message}"
+            for d in denied_diags[:3]
+        )
+        suffix = f" ({details})" if details else ""
+        raise LintDeniedError(
+            f"lint check failed with {report.denied_count} denied diagnostic(s){suffix}",
+            report=report,
+        )
+    return cat, report
+
+
+def explain_process(
+    process: str,
+    *,
+    sqrt_s: float,
+    packs: PacksArg = None,
+    **params: float,
+) -> Provenance:
+    """Build a self-verifying :class:`Provenance` explanation for a process cross-section lookup."""
+    registry = _resolve_registry(packs)
+    return _rust_explain_process(process, sqrt_s=sqrt_s, registry=registry, **params)
+
+
+def explain_br(
+    br_id: str,
+    *,
+    packs: PacksArg = None,
+    **params: float,
+) -> Provenance:
+    """Build a self-verifying :class:`Provenance` explanation for a branching-ratio lookup."""
+    registry = _resolve_registry(packs)
+    return _rust_explain_br(br_id, registry=registry, **params)
+
+
+def about(*, packs: PacksArg = None) -> Dict[str, Any]:
+    """Return tool version, commit SHA, Cargo features, mounted pack metadata, and citation info."""
+    registry = _resolve_registry(packs)
+    return _rust_about(registry=registry)
 
 
 def diff(
@@ -200,18 +266,23 @@ def check_table(
 __all__ = [
     "AsymRel",
     "Catalog",
+    "LintDeniedError",
     "LintDiagnostic",
     "LintReport",
     "LockedSample",
     "LookupResult",
     "Pack",
     "PackRegistry",
+    "Provenance",
     "SuppressedLint",
     "TheoryUnc",
     "UncComponent",
     "__version__",
+    "about",
     "check_table",
     "diff",
+    "explain_br",
+    "explain_process",
     "load_pack",
     "lock",
     "lookup",

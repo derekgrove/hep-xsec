@@ -1,7 +1,6 @@
 # Cargo build artifacts
 /target/
 /python/target/
-Cargo.lock
 
 # Python & Maturin build artifacts
 __pycache__/

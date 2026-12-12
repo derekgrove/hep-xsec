@@ -19,7 +19,7 @@ name = "_hep_xsec"
 crate-type = ["cdylib"]
 
 [dependencies]
-hep-xsec = { path = "../crates/hep-xsec", default-features = false, features = ["bundled-packs"] }
+hep-xsec = { path = "../crates/hep-xsec", default-features = false, features = ["bundled-packs", "cli"] }
 pyo3 = { version = "0.30.1", features = ["abi3-py39"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
