@@ -111,13 +111,14 @@ pub mod sample;
 pub mod unc;
 pub mod units;
 
+pub use diff::{diff_locks, diff_locks_with_options};
 pub use error::{Result, XsecError};
 pub use glob::{CapturePattern, GlobPattern};
 pub use interp::{DiscreteGrid, Grid1D, RectilinearGrid};
 pub use ledger::{
-    build_ledger, build_ledger_checked, CorrelatedYieldShift, EraLumiSpec, LedgerBuildResult,
-    LedgerManifest, LedgerOptions, LedgerSample, LedgerSampleInput, LumiWeight, NormLedger,
-    NormLedgerPayload, YieldShift,
+    build_ledger, build_ledger_checked, compute_input_digest, CorrelatedYieldShift, EraLumiSpec,
+    LedgerBuildResult, LedgerManifest, LedgerOptions, LedgerSample, LedgerSampleInput, LumiWeight,
+    NormLedger, NormLedgerPayload, YieldShift,
 };
 pub use lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
 pub use lock::{
@@ -125,7 +126,7 @@ pub use lock::{
     LockBuildResult, LockFile, LockOptions, LockPayload, LockedFactors, LockedPackRef,
     LockedSample, LockedTerm, LookupOutcome, PackRegistry,
 };
-pub use pack::Pack;
+pub use pack::{Pack, SupersessionScope};
 pub use process::{
     AxisScale, AxisSpec, BranchingRatio, ChargeConjugate, EvalResult, EwOrder, EwTreatment,
     GridDatum, IncludeKind, IncludeTag, Inputs, InterpMethod, MassMeV, Order, Process, ProcessGrid,
@@ -137,8 +138,8 @@ pub use provenance::{
 };
 pub use reweight::{
     plan_ledger_reweight, plan_ledger_reweight_with_options, plan_reweight,
-    plan_reweight_with_options, ReskimReason, ReweightEntry, ReweightKind, ReweightOptions,
-    ReweightPayload, ReweightPlan, ReweightStatus,
+    plan_reweight_with_options, MatchMode, ReskimReason, ReweightEntry, ReweightKind,
+    ReweightOptions, ReweightPayload, ReweightPlan, ReweightStatus,
 };
 pub use sample::{
     AnalysisDefaults, AnalysisManifest, BrLiteral, BrTerm, FamilySpec, GeneratorWitness, LintLevel,
@@ -163,6 +164,14 @@ pub fn bundled_registry() -> Result<PackRegistry> {
         })?;
         if let Some(sup) = bp.superseded_by {
             pack.superseded_by = Some(sup.to_string());
+            pack.supersession_scope = match bp.supersession_scope {
+                hep_xsec_data::SupersessionScope::All => SupersessionScope::All,
+                hep_xsec_data::SupersessionScope::ProcessesOnly => SupersessionScope::ProcessesOnly,
+                hep_xsec_data::SupersessionScope::BranchingRatiosOnly => {
+                    SupersessionScope::BranchingRatiosOnly
+                }
+                _ => SupersessionScope::All,
+            };
         }
         reg.mount(pack)?;
     }

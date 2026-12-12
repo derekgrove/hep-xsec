@@ -19,19 +19,53 @@ use crate::unc::{
     AsymRel, PyhfNormSys, TheoryUnc, TotalRule,
 };
 
+/// Combination-compatible nuisance parameter naming convention for Combine / `pyhf` export.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NuisancePreset {
+    /// Default canonical `xsec_<tag>` naming matching `correctionlib` 1-for-1.
+    #[default]
+    Default,
+    /// CMS Run-3 combination nuisance naming convention (`QCDscale_ggH`, `pdf_Higgs_gg`, `alpha_s`, ...).
+    CmsRun3,
+    /// LHCHWG combination nuisance naming convention (`QCDscale_ggH`, `pdf_Higgs_gg`, `BR_hbb`, ...).
+    Lhchwg,
+}
+
+/// One `(bin, process)` column in a multi-bin or process-mapped [`CombineExport`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CombineColumn {
+    pub sample: String,
+    pub bin: String,
+    pub process: String,
+    pub rate: f64,
+}
+
 /// Configuration for [`build_combine_from_lock`], [`build_combine_from_ledger`], and
 /// [`export_combine_datacard`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombineOptions {
-    /// Datacard channel/bin label (default: `"ch1"`).
+    /// Datacard channel/bin label (or bin prefix when `era_bins = true`; default: `"ch1"`).
     pub bin_name: String,
     /// When a sample carries only `given_total` (empty `components`), emit a per-sample total `lnN`.
     pub include_total_fallback: bool,
     /// Group nuisances by explicit `correlation` tags across samples (default: `true`).
     pub use_correlation_tags: bool,
-    /// Process names classified as signal (`process_id <= 0`) in datacard export (required).
+    /// Process names classified as signal (`process_id <= 0`) in datacard export (required unless `nuisance_only = true`).
     pub signal_processes: Vec<String>,
+    /// Optional mapping from sample name (`TT_22`) to shared Combine process name (`ttbar`).
+    pub process_map: BTreeMap<String, String>,
+    /// Emit one Combine bin per sample `era` / `campaign` (`<bin_name>_<era>`).
+    pub era_bins: bool,
+    /// Emit only the aligned `lnN` nuisance rows and `group = ...` block with provenance header comments.
+    pub nuisance_only: bool,
+    /// Combination-compatible nuisance naming preset (`Default`, `CmsRun3`, `Lhchwg`).
+    pub nuisance_preset: NuisancePreset,
+    /// Explicit post-preset nuisance renames (`old_name -> new_name`).
+    pub nuisance_rename: BTreeMap<String, String>,
 }
 
 impl Default for CombineOptions {
@@ -41,6 +75,11 @@ impl Default for CombineOptions {
             include_total_fallback: true,
             use_correlation_tags: true,
             signal_processes: Vec::new(),
+            process_map: BTreeMap::new(),
+            era_bins: false,
+            nuisance_only: false,
+            nuisance_preset: NuisancePreset::Default,
+            nuisance_rename: BTreeMap::new(),
         }
     }
 }
@@ -57,6 +96,31 @@ impl CombineOptions {
 
     pub fn with_signal_processes(mut self, signals: Vec<String>) -> Self {
         self.signal_processes = signals;
+        self
+    }
+
+    pub fn with_process_map(mut self, process_map: BTreeMap<String, String>) -> Self {
+        self.process_map = process_map;
+        self
+    }
+
+    pub fn with_era_bins(mut self, era_bins: bool) -> Self {
+        self.era_bins = era_bins;
+        self
+    }
+
+    pub fn with_nuisance_only(mut self, nuisance_only: bool) -> Self {
+        self.nuisance_only = nuisance_only;
+        self
+    }
+
+    pub fn with_nuisance_preset(mut self, preset: NuisancePreset) -> Self {
+        self.nuisance_preset = preset;
+        self
+    }
+
+    pub fn with_nuisance_rename(mut self, nuisance_rename: BTreeMap<String, String>) -> Self {
+        self.nuisance_rename = nuisance_rename;
         self
     }
 }
@@ -87,6 +151,9 @@ pub struct CombineExport {
     /// `"xsec_pb"` (from `LockFile`) or `"expected_yield"` (from `NormLedger`).
     pub rates_kind: String,
     pub rates: BTreeMap<String, f64>,
+    /// Multi-bin / process-mapped column layout (populated when `era_bins = true` or `process_map` is non-empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<CombineColumn>,
     pub nuisances: Vec<CombineNuisance>,
     /// Combine nuisance groups (`<group> group = <nuis1> <nuis2> ...`).
     pub groups: BTreeMap<String, Vec<String>>,
@@ -336,6 +403,7 @@ fn build_combine_core(
         ledger_sha256,
         rates_kind: rates_kind.to_string(),
         rates,
+        columns: Vec::new(),
         nuisances,
         groups,
         refs: ref_set.into_iter().collect(),
@@ -898,6 +966,10 @@ mod tests {
                 n_events_raw: 10_000,
                 f_neg: None,
                 n_eff: None,
+                sum_gen_weights_sq: None,
+                mc_stat_yield: None,
+                mc_stat_rel: None,
+                input_digest: None,
                 lumi_weight: LumiWeight::new(0.1).unwrap(),
                 expected_yield: 1000.0,
                 signed: false,
@@ -922,6 +994,7 @@ mod tests {
             eras_inv_pb: BTreeMap::from([("2022EE".into(), 1000.0)]),
             samples,
             total_expected_yield: 1000.0,
+            total_mc_stat_yield: None,
             correlated_yield_shifts: BTreeMap::new(),
             total_correlated_yield_shift: None,
             suppressed_lints: Vec::new(),

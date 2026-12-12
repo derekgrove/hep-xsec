@@ -35,6 +35,7 @@ pub enum DerivedOp {
     OneMinus,
     Ratio,
     LinearPlusQuadrature,
+    Sqrt,
 }
 
 /// Machine-readable provenance declaration attached to a process or branching-ratio entry in a pack.
@@ -413,6 +414,17 @@ impl Derivation {
                         DerivedOp::LinearPlusQuadrature => {
                             let quad_sq: f64 = vals[1..].iter().map(|v| v * v).sum();
                             vals[0] + libm::sqrt(quad_sq)
+                        }
+                        DerivedOp::Sqrt => {
+                            if vals.len() != 1 || !vals[0].is_finite() || vals[0] < 0.0 {
+                                return Err(XsecError::InvalidValue {
+                                    field: "derivation_sqrt",
+                                    value: expected,
+                                    reason:
+                                        "sqrt derivation requires one finite non-negative input",
+                                });
+                            }
+                            libm::sqrt(vals[0])
                         }
                     };
                     let tol = if self.contains_interpolation() {
@@ -872,6 +884,10 @@ impl Derivation {
                             format!("{} + sqrt({quad_n})", child_nums[0]),
                         )
                     }
+                    DerivedOp::Sqrt if child_syms.len() == 1 => (
+                        format!("sqrt({})", child_syms[0]),
+                        format!("sqrt({})", child_nums[0]),
+                    ),
                     _ => (child_syms.join(", "), child_nums.join(", ")),
                 };
                 (
@@ -1169,6 +1185,10 @@ impl Derivation {
                             format!("{} + \\sqrt{{{quad_n}}}", child_nums[0]),
                         )
                     }
+                    DerivedOp::Sqrt if child_syms.len() == 1 => (
+                        format!("\\sqrt{{{}}}", child_syms[0]),
+                        format!("\\sqrt{{{}}}", child_nums[0]),
+                    ),
                     _ => (child_syms.join(", "), child_nums.join(", ")),
                 };
                 (
@@ -2093,6 +2113,7 @@ fn derived_op_str(op: DerivedOp) -> &'static str {
         DerivedOp::OneMinus => "one_minus",
         DerivedOp::Ratio => "ratio",
         DerivedOp::LinearPlusQuadrature => "linear_plus_quadrature",
+        DerivedOp::Sqrt => "sqrt",
     }
 }
 

@@ -8,6 +8,18 @@
 //! license are included), paired with a 1-to-1 golden transcription ledger under
 //! `provenance/`.
 
+/// Scope of edition supersession metadata attached outside a pack's content SHA-256.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupersessionScope {
+    /// Supersedes both production cross sections and branching ratios.
+    All,
+    /// Supersedes production cross sections only; branching ratios remain authoritative.
+    ProcessesOnly,
+    /// Supersedes branching ratios only; production cross sections remain authoritative.
+    BranchingRatiosOnly,
+}
+
 /// A compiled reference pack shipped with `hep-xsec-data`.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
@@ -16,6 +28,7 @@ pub struct BundledPack {
     pub edition: &'static str,
     pub license: &'static str,
     pub superseded_by: Option<&'static str>,
+    pub supersession_scope: SupersessionScope,
     pub content: &'static str,
     /// Relative CSV tables bundled alongside this pack (`(relative_path, csv_content)`).
     pub tables: &'static [(&'static str, &'static str)],
@@ -132,6 +145,7 @@ pub const ALL_PACKS: &[BundledPack] = &[
         edition: "2026",
         license: "CC-BY-4.0",
         superseded_by: None,
+        supersession_scope: SupersessionScope::All,
         content: include_str!("../packs/pdg-br/2026/pack.toml"),
         tables: &[],
     },
@@ -140,6 +154,7 @@ pub const ALL_PACKS: &[BundledPack] = &[
         edition: "2026.12",
         license: "LicenseRef-LHCTopWG-Mixed",
         superseded_by: None,
+        supersession_scope: SupersessionScope::All,
         content: include_str!("../packs/lhc-top/2026.12/pack.toml"),
         tables: &[],
     },
@@ -148,6 +163,7 @@ pub const ALL_PACKS: &[BundledPack] = &[
         edition: "2025.05",
         license: "CC-BY-4.0",
         superseded_by: None,
+        supersession_scope: SupersessionScope::All,
         content: include_str!("../packs/lhc-top-rare/2025.05/pack.toml"),
         tables: &[],
     },
@@ -156,6 +172,7 @@ pub const ALL_PACKS: &[BundledPack] = &[
         edition: "yr4",
         license: "LicenseRef-LHCHWG-Mixed",
         superseded_by: Some("LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)"),
+        supersession_scope: SupersessionScope::ProcessesOnly,
         content: include_str!("../packs/lhc-higgs-wg/yr4/pack.toml"),
         tables: YR4_TABLES,
     },
@@ -164,6 +181,7 @@ pub const ALL_PACKS: &[BundledPack] = &[
         edition: "interim-2024",
         license: "LicenseRef-LHCHWG-Mixed",
         superseded_by: Some("LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)"),
+        supersession_scope: SupersessionScope::ProcessesOnly,
         content: include_str!("../packs/lhc-higgs-wg/interim-2024/pack.toml"),
         tables: INTERIM_2024_TABLES,
     },

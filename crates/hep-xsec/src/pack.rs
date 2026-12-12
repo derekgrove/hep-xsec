@@ -1,6 +1,6 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, XsecError};
 use crate::interp::{DiscreteGrid, Grid1D, RectilinearGrid};
@@ -29,6 +29,58 @@ const KNOWN_GRID_UNC_COMPONENTS: &[&str] = &[
     "total",
 ];
 
+/// Scope of an edition supersession attached to a [`Pack`] strictly outside its content SHA-256.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SupersessionScope {
+    /// Supersedes both production cross sections and branching ratios.
+    #[default]
+    All,
+    /// Supersedes production cross sections (`[[process]]`) only; branching ratios remain authoritative.
+    ProcessesOnly,
+    /// Supersedes branching ratios (`[[br]]`) only; production cross sections remain authoritative.
+    BranchingRatiosOnly,
+    /// Explicit scoped supersession restricting to specific slugs and/or center-of-mass energies.
+    Scoped {
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        process_slugs: BTreeSet<String>,
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        br_slugs: BTreeSet<String>,
+        /// Optional set of center-of-mass energies in GeV (`13000`, `13600`, ...). Empty means all energies.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        sqrt_s_gev: BTreeSet<u32>,
+    },
+}
+
+impl SupersessionScope {
+    /// Whether this scope marks the given process slug at `sqrt_s` as superseded.
+    pub fn supersedes_process(&self, slug: &str, sqrt_s: SqrtSGeV) -> bool {
+        match self {
+            Self::All | Self::ProcessesOnly => true,
+            Self::BranchingRatiosOnly => false,
+            Self::Scoped {
+                process_slugs,
+                sqrt_s_gev,
+                ..
+            } => {
+                let slug_match = !process_slugs.is_empty() && process_slugs.contains(slug);
+                let energy_match = sqrt_s_gev.is_empty() || sqrt_s_gev.contains(&sqrt_s.gev());
+                slug_match && energy_match
+            }
+        }
+    }
+
+    /// Whether this scope marks the given branching-ratio slug as superseded.
+    pub fn supersedes_br(&self, slug: &str) -> bool {
+        match self {
+            Self::All | Self::BranchingRatiosOnly => true,
+            Self::ProcessesOnly => false,
+            Self::Scoped { br_slugs, .. } => !br_slugs.is_empty() && br_slugs.contains(slug),
+        }
+    }
+}
+
 /// Loaded, strictly validated `xsec-pack/0` bundle.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +90,8 @@ pub struct Pack {
     pub edition: String,
     pub license: String,
     pub superseded_by: Option<String>,
+    /// Structured supersession scope (strictly outside `content_sha256`).
+    pub supersession_scope: SupersessionScope,
     /// Deterministic SHA-256 hex digest over the pack text + NUL + sorted referenced CSV tables.
     pub content_sha256: String,
     pub sources: BTreeMap<String, SourceEntry>,
@@ -198,12 +252,34 @@ impl Pack {
             edition: raw.edition,
             license: raw.license,
             superseded_by: raw.superseded_by,
+            supersession_scope: SupersessionScope::All,
             content_sha256,
             sources,
             processes,
             branching_ratios,
             extensions,
         })
+    }
+
+    /// Attach or update supersession metadata strictly outside `content_sha256`.
+    pub fn with_supersession(
+        mut self,
+        superseded_by: impl Into<String>,
+        scope: SupersessionScope,
+    ) -> Self {
+        self.superseded_by = Some(superseded_by.into());
+        self.supersession_scope = scope;
+        self
+    }
+
+    /// Whether the given process slug at `sqrt_s` is marked superseded in this pack.
+    pub fn is_process_superseded(&self, slug: &str, sqrt_s: SqrtSGeV) -> bool {
+        self.superseded_by.is_some() && self.supersession_scope.supersedes_process(slug, sqrt_s)
+    }
+
+    /// Whether the given branching-ratio slug is marked superseded in this pack.
+    pub fn is_br_superseded(&self, slug: &str) -> bool {
+        self.superseded_by.is_some() && self.supersession_scope.supersedes_br(slug)
     }
 }
 

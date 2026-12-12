@@ -9,7 +9,8 @@ pub mod latex;
 pub use bib::{bibtex_cite_key, cited_keys, export_bibtex};
 pub use combine::{
     build_combine_from_ledger, build_combine_from_lock, export_combine_datacard,
-    export_combine_json, CombineExport, CombineNuisance, CombineOptions,
+    export_combine_json, CombineColumn, CombineExport, CombineNuisance, CombineOptions,
+    NuisancePreset,
 };
 pub use correctionlib::{
     export_correctionlib_ledger, export_correctionlib_lock, export_correctionlib_reweight,

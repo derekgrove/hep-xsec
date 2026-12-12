@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::sample::LintLevel;
 
-/// Stable lint rule identifiers (`XS001`..`XS024`) matching RFC §5 and v0.2 ledger checks.
+/// Stable lint rule identifiers (`XS001`..`XS025`) matching RFC §5 and v0.2/v0.3 checks.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LintRule {
@@ -55,6 +55,8 @@ pub enum LintRule {
     UnusedEra,
     #[serde(rename = "XS024")]
     RawSumWeightsFnegOmitted,
+    #[serde(rename = "XS025")]
+    EditionAutoResolved,
 }
 
 impl LintRule {
@@ -83,6 +85,7 @@ impl LintRule {
         Self::EraFallbackToGlobalLumi,
         Self::UnusedEra,
         Self::RawSumWeightsFnegOmitted,
+        Self::EditionAutoResolved,
     ];
 
     pub fn from_token(token: &str) -> Option<Self> {
@@ -115,6 +118,7 @@ impl LintRule {
             Self::EraFallbackToGlobalLumi => "XS022",
             Self::UnusedEra => "XS023",
             Self::RawSumWeightsFnegOmitted => "XS024",
+            Self::EditionAutoResolved => "XS025",
         }
     }
 
@@ -144,6 +148,7 @@ impl LintRule {
             Self::EraFallbackToGlobalLumi => "ERA_FALLBACK_TO_GLOBAL_LUMI",
             Self::UnusedEra => "UNUSED_ERA",
             Self::RawSumWeightsFnegOmitted => "RAW_SUM_WEIGHTS_FNEG_OMITTED",
+            Self::EditionAutoResolved => "EDITION_AUTO_RESOLVED",
         }
     }
 
@@ -172,7 +177,8 @@ impl LintRule {
             Self::MissingChargeConjugate
             | Self::MixedInputScheme
             | Self::StalePackEdition
-            | Self::RawSumWeightsFnegOmitted => LintLevel::Info,
+            | Self::RawSumWeightsFnegOmitted
+            | Self::EditionAutoResolved => LintLevel::Info,
         }
     }
 
@@ -196,7 +202,10 @@ impl LintRule {
                 break;
             }
         }
-        if strict && level == LintLevel::Warn {
+        if strict
+            && (level == LintLevel::Warn
+                || (self == Self::EditionAutoResolved && level == LintLevel::Info))
+        {
             level = LintLevel::Deny;
         }
         level

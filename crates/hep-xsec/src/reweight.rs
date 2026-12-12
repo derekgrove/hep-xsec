@@ -19,6 +19,19 @@ use crate::units::SignedNormPolicy;
 
 const REWEIGHT_SCHEMA: &str = "xsec-reweight/0";
 
+/// How samples are paired across two snapshots during diffing or reweighting.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchMode {
+    /// Pair samples by their local sample `name` (default; 100% v0.1/v0.2 compatible).
+    #[default]
+    Name,
+    /// Pair samples by MC dataset identity `(dataset, campaign)` (falling back to unique `dataset`
+    /// when `campaign` is absent), allowing local sample alias renames across snapshots.
+    Dataset,
+}
+
 /// Explicit reason why a sample transition cannot be safely reweighted and requires a reskim.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +77,10 @@ pub enum ReskimReason {
         old_sum_gen_weights: f64,
         new_sum_gen_weights: f64,
     },
+    InputDigestChanged {
+        old: String,
+        new: String,
+    },
 }
 
 /// Options controlling reweight safety overrides and acknowledgements.
@@ -76,6 +93,8 @@ pub struct ReweightOptions {
     pub trust_sample_names: bool,
     /// Opt-in allowing `sum_gen_weights` changes in ledger reweighting at fixed `n_events_raw`.
     pub allow_sumw_change: bool,
+    /// How samples are paired across the old and new snapshots (`Name` by default).
+    pub match_by: MatchMode,
 }
 
 impl ReweightOptions {
@@ -95,6 +114,11 @@ impl ReweightOptions {
 
     pub fn with_allow_sumw_change(mut self, allow: bool) -> Self {
         self.allow_sumw_change = allow;
+        self
+    }
+
+    pub fn with_match_by(mut self, match_by: MatchMode) -> Self {
+        self.match_by = match_by;
         self
     }
 }
@@ -125,6 +149,9 @@ pub enum ReweightKind {
 #[serde(deny_unknown_fields)]
 pub struct ReweightEntry {
     pub name: String,
+    /// Original sample name in the old snapshot when paired by [`MatchMode::Dataset`] across a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_name: Option<String>,
     pub status: ReweightStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_value: Option<f64>,
@@ -510,6 +537,20 @@ impl ReweightPlan {
         new_lock: Option<&LockFile>,
         registry: Option<&PackRegistry>,
     ) -> Result<ExplainReport> {
+        self.explain_sample_with_registries(sample_name, old_lock, new_lock, registry, registry)
+    }
+
+    /// Build a self-verifying [`ExplainReport`] for one reweight factor `r_s = new / old` with
+    /// optional separate old and new [`PackRegistry`] instances.
+    pub fn explain_sample_with_registries(
+        &self,
+        sample_name: &str,
+        old_lock: Option<&LockFile>,
+        new_lock: Option<&LockFile>,
+        old_registry: Option<&PackRegistry>,
+        new_registry: Option<&PackRegistry>,
+    ) -> Result<ExplainReport> {
+        let registry = new_registry.or(old_registry);
         self.verify_hash()?;
         let entry = self.payload.entries.get(sample_name).ok_or_else(|| {
             XsecError::InvalidReweightPlan(format!(
@@ -713,6 +754,7 @@ pub fn plan_reweight_with_options(
                 blocked_samples.push(name.to_string());
                 ReweightEntry {
                     name: name.to_string(),
+                    old_name: None,
                     status: ReweightStatus::MustReskim,
                     old_value: os.xsec_pb,
                     new_value: None,
@@ -730,6 +772,7 @@ pub fn plan_reweight_with_options(
                 blocked_samples.push(name.to_string());
                 ReweightEntry {
                     name: name.to_string(),
+                    old_name: None,
                     status: ReweightStatus::MustReskim,
                     old_value: None,
                     new_value: ns.xsec_pb,
@@ -861,6 +904,7 @@ pub fn plan_reweight_with_options(
                             name.to_string(),
                             ReweightEntry {
                                 name: name.to_string(),
+                                old_name: None,
                                 status,
                                 old_value: Some(ov),
                                 new_value: Some(nv),
@@ -881,6 +925,7 @@ pub fn plan_reweight_with_options(
                 blocked_samples.push(name.to_string());
                 ReweightEntry {
                     name: name.to_string(),
+                    old_name: None,
                     status: ReweightStatus::MustReskim,
                     old_value: old_val,
                     new_value: new_val,
@@ -951,6 +996,7 @@ pub fn plan_ledger_reweight_with_options(
                 blocked_samples.push(name.to_string());
                 ReweightEntry {
                     name: name.to_string(),
+                    old_name: None,
                     status: ReweightStatus::MustReskim,
                     old_value: Some(os.lumi_weight.weight()),
                     new_value: None,
@@ -968,6 +1014,7 @@ pub fn plan_ledger_reweight_with_options(
                 blocked_samples.push(name.to_string());
                 ReweightEntry {
                     name: name.to_string(),
+                    old_name: None,
                     status: ReweightStatus::MustReskim,
                     old_value: None,
                     new_value: Some(ns.lumi_weight.weight()),
@@ -1129,6 +1176,7 @@ pub fn plan_ledger_reweight_with_options(
                             name.to_string(),
                             ReweightEntry {
                                 name: name.to_string(),
+                                old_name: None,
                                 status,
                                 old_value: Some(ov),
                                 new_value: Some(nv),
@@ -1149,6 +1197,7 @@ pub fn plan_ledger_reweight_with_options(
                 blocked_samples.push(name.to_string());
                 ReweightEntry {
                     name: name.to_string(),
+                    old_name: None,
                     status: ReweightStatus::MustReskim,
                     old_value: Some(ov),
                     new_value: Some(nv),
@@ -1583,6 +1632,13 @@ fn format_reason(reason: &ReskimReason) -> String {
             old_sum_gen_weights,
             new_sum_gen_weights,
         } => format!("sum_gen_weights changed ({old_sum_gen_weights} -> {new_sum_gen_weights})"),
+        ReskimReason::InputDigestChanged { old, new } => {
+            format!(
+                "input_digest changed ({} -> {})",
+                short_hash(old),
+                short_hash(new)
+            )
+        }
     }
 }
 

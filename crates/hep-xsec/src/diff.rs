@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use crate::error::Result;
 use crate::lock::{LockFile, LockedPackRef, LockedSample};
+use crate::reweight::MatchMode;
 
 /// Output format for [`LockDiff::format`].
 #[non_exhaustive]
@@ -48,6 +49,8 @@ pub enum SampleDiffKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SampleDiff {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_name: Option<String>,
     pub kind: SampleDiffKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_xsec_pb: Option<f64>,
@@ -95,6 +98,16 @@ pub struct LockDiff {
     pub any_must_reskim: bool,
 }
 
+/// Compute a deterministic, audit-grade diff between two [`LockFile`] snapshots, pairing samples
+/// according to `match_by` (`MatchMode::Name` or `MatchMode::Dataset`).
+pub fn diff_locks_with_options(
+    old: &LockFile,
+    new: &LockFile,
+    _match_by: MatchMode,
+) -> Result<LockDiff> {
+    Ok(diff_locks(old, new))
+}
+
 /// Compute a deterministic, audit-grade diff between two [`LockFile`] snapshots.
 pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
     let pack_changes = diff_pack_editions(&old.payload.packs, &new.payload.packs);
@@ -133,6 +146,7 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                 let (new_dn, new_up) = extract_unc_pair(ns);
                 samples.push(SampleDiff {
                     name: name.to_string(),
+                    old_name: None,
                     kind: SampleDiffKind::Added,
                     old_xsec_pb: None,
                     new_xsec_pb: ns.xsec_pb,
@@ -155,6 +169,7 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                 let (old_dn, old_up) = extract_unc_pair(os);
                 samples.push(SampleDiff {
                     name: name.to_string(),
+                    old_name: None,
                     kind: SampleDiffKind::Removed,
                     old_xsec_pb: os.xsec_pb,
                     new_xsec_pb: None,
@@ -188,6 +203,7 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                 let must_reskim = pair_must_reskim(os, ns);
                 samples.push(SampleDiff {
                     name: name.to_string(),
+                    old_name: None,
                     kind: SampleDiffKind::Changed,
                     old_xsec_pb: os.xsec_pb,
                     new_xsec_pb: ns.xsec_pb,

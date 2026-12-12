@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::{Result, XsecError};
 use crate::glob::{CapturePattern, GlobPattern};
 use crate::lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
-use crate::pack::Pack;
+use crate::pack::{Pack, SupersessionScope};
 use crate::process::{
     AxisScale, BranchingRatio, ChargeConjugate, EvalResult, EwTreatment, IncludeKind, InterpMethod,
     Order, Process, ProcessGrid, SourceEntry, SqrtSGeV,
@@ -130,14 +130,36 @@ impl PackRegistry {
         self.packs.get(&(id.to_string(), edition.to_string()))
     }
 
-    /// Resolve a process by pinned ID (`pack@edition:slug`), canonical ID (`pack:slug`),
-    /// or unique namespaced alias at `sqrt_s`, optionally restricting editions via `pinned`.
-    pub fn resolve_process_scoped(
+    /// Attach or update structured supersession metadata on an already-mounted pack
+    /// strictly outside its `content_sha256`.
+    pub fn set_supersession(
+        &mut self,
+        pack_id: &str,
+        edition: &str,
+        superseded_by: impl Into<String>,
+        scope: SupersessionScope,
+    ) -> Result<()> {
+        let key = (pack_id.to_string(), edition.to_string());
+        let pack = self
+            .packs
+            .get_mut(&key)
+            .ok_or_else(|| XsecError::InvalidPack {
+                pack: format!("{pack_id}@{edition}"),
+                reason: "cannot set supersession on unmounted pack edition".to_string(),
+            })?;
+        pack.superseded_by = Some(superseded_by.into());
+        pack.supersession_scope = scope;
+        Ok(())
+    }
+
+    /// Resolve a process with auto-resolution diagnostics listing any superseded editions
+    /// filtered out during unpinned disambiguation.
+    pub fn resolve_process_detailed(
         &self,
         query: &str,
         sqrt_s: SqrtSGeV,
         pinned: Option<&BTreeMap<String, BTreeSet<String>>>,
-    ) -> Result<(&Pack, &Process)> {
+    ) -> Result<(&Pack, &Process, Vec<String>)> {
         let e = sqrt_s.gev();
 
         // 0. Check explicit pinned `pack@edition:slug` syntax.
@@ -148,7 +170,7 @@ impl PackRegistry {
                     .iter()
                     .find(|p| p.id.slug == want_slug && p.sqrt_s.gev() == e)
                 {
-                    return Ok((pack, proc));
+                    return Ok((pack, proc, Vec::new()));
                 }
             }
             return Err(XsecError::UnknownProcess {
@@ -168,13 +190,37 @@ impl PackRegistry {
                 .collect();
 
             if filtered.len() > 1 {
-                let candidates: Vec<String> = filtered
+                let mut non_superseded: Vec<&PackEntryRef> = Vec::new();
+                let mut superseded_refs: Vec<String> = Vec::new();
+                for hit in &filtered {
+                    let (p, ed, idx) = hit;
+                    let pack = &self.packs[&(p.clone(), ed.clone())];
+                    let proc = &pack.processes[*idx];
+                    if pack.is_process_superseded(&proc.id.slug, sqrt_s) {
+                        superseded_refs.push(format!("{p}@{ed}:{}", proc.id.slug));
+                    } else {
+                        non_superseded.push(hit);
+                    }
+                }
+                if non_superseded.len() == 1 {
+                    superseded_refs.sort();
+                    let (p, ed, idx) = non_superseded[0];
+                    let pack = &self.packs[&(p.clone(), ed.clone())];
+                    return Ok((pack, &pack.processes[*idx], superseded_refs));
+                }
+                let pool = if non_superseded.len() > 1 {
+                    &non_superseded
+                } else {
+                    &filtered
+                };
+                let mut candidates: Vec<String> = pool
                     .iter()
                     .map(|(p, ed, idx)| {
                         let slug = &self.packs[&(p.clone(), ed.clone())].processes[*idx].id.slug;
                         format!("{p}@{ed}:{slug}")
                     })
                     .collect();
+                candidates.sort();
                 return Err(XsecError::AmbiguousMatch {
                     target: query.to_string(),
                     candidates,
@@ -182,7 +228,7 @@ impl PackRegistry {
             }
             if let Some(&(p, ed, idx)) = filtered.first() {
                 let pack = &self.packs[&(p.clone(), ed.clone())];
-                return Ok((pack, &pack.processes[*idx]));
+                return Ok((pack, &pack.processes[*idx], Vec::new()));
             }
             return Err(XsecError::UnknownProcess {
                 query: query.to_string(),
@@ -200,13 +246,25 @@ impl PackRegistry {
                     candidates: sorted,
                 });
             }
-            return self.resolve_process_scoped(&cids[0], sqrt_s, pinned);
+            return self.resolve_process_detailed(&cids[0], sqrt_s, pinned);
         }
 
         Err(XsecError::UnknownProcess {
             query: query.to_string(),
             sqrt_s_gev: e,
         })
+    }
+
+    /// Resolve a process by pinned ID (`pack@edition:slug`), canonical ID (`pack:slug`),
+    /// or unique namespaced alias at `sqrt_s`, optionally restricting editions via `pinned`.
+    pub fn resolve_process_scoped(
+        &self,
+        query: &str,
+        sqrt_s: SqrtSGeV,
+        pinned: Option<&BTreeMap<String, BTreeSet<String>>>,
+    ) -> Result<(&Pack, &Process)> {
+        let (pack, proc, _) = self.resolve_process_detailed(query, sqrt_s, pinned)?;
+        Ok((pack, proc))
     }
 
     /// Resolve a process by pinned ID (`pack@edition:slug`), canonical ID (`pack:slug`), or unique alias at `sqrt_s`.
@@ -220,7 +278,8 @@ impl PackRegistry {
         sqrt_s: SqrtSGeV,
         params: &BTreeMap<String, f64>,
     ) -> Result<LookupOutcome<'_>> {
-        let (pack, proc) = self.resolve_process(query, sqrt_s)?;
+        let (pack, proc, auto_resolved_from) =
+            self.resolve_process_detailed(query, sqrt_s, None)?;
         let mut eval = proc.evaluate(params)?;
         eval.provenance = self.expand_derived_derivation(
             pack,
@@ -234,6 +293,7 @@ impl PackRegistry {
             pack,
             process: proc,
             eval,
+            auto_resolved_from,
         })
     }
 
@@ -290,13 +350,13 @@ impl PackRegistry {
         ExplainReport::from_derivation(title, None, prov, unc_deriv, sources, None, BTreeMap::new())
     }
 
-    /// Resolve a branching ratio by pinned ID (`pack@edition:slug`) or canonical ID (`pack:slug`),
-    /// optionally restricting editions via `pinned`.
-    pub fn resolve_br_scoped(
+    /// Resolve a branching ratio with auto-resolution diagnostics listing any superseded
+    /// editions filtered out during unpinned disambiguation.
+    pub fn resolve_br_detailed(
         &self,
         br_id: &str,
         pinned: Option<&BTreeMap<String, BTreeSet<String>>>,
-    ) -> Result<(&Pack, &BranchingRatio)> {
+    ) -> Result<(&Pack, &BranchingRatio, Vec<String>)> {
         if let Some((want_pack, want_ed, want_slug)) = parse_pinned_ref(br_id) {
             if let Some(pack) = self.get_pack(want_pack, want_ed) {
                 if let Some(br) = pack
@@ -304,7 +364,7 @@ impl PackRegistry {
                     .iter()
                     .find(|b| b.id.slug == want_slug)
                 {
-                    return Ok((pack, br));
+                    return Ok((pack, br, Vec::new()));
                 }
             }
             return Err(XsecError::UnknownBranchingRatio {
@@ -330,7 +390,30 @@ impl PackRegistry {
             });
         }
         if filtered.len() > 1 {
-            let candidates: Vec<String> = filtered
+            let mut non_superseded: Vec<&PackEntryRef> = Vec::new();
+            let mut superseded_refs: Vec<String> = Vec::new();
+            for hit in &filtered {
+                let (p, ed, idx) = hit;
+                let pack = &self.packs[&(p.clone(), ed.clone())];
+                let br = &pack.branching_ratios[*idx];
+                if pack.is_br_superseded(&br.id.slug) {
+                    superseded_refs.push(format!("{p}@{ed}:{}", br.id.slug));
+                } else {
+                    non_superseded.push(hit);
+                }
+            }
+            if non_superseded.len() == 1 {
+                superseded_refs.sort();
+                let (p, ed, idx) = non_superseded[0];
+                let pack = &self.packs[&(p.clone(), ed.clone())];
+                return Ok((pack, &pack.branching_ratios[*idx], superseded_refs));
+            }
+            let pool = if non_superseded.len() > 1 {
+                &non_superseded
+            } else {
+                &filtered
+            };
+            let mut candidates: Vec<String> = pool
                 .iter()
                 .map(|(p, ed, idx)| {
                     let slug = &self.packs[&(p.clone(), ed.clone())].branching_ratios[*idx]
@@ -339,6 +422,7 @@ impl PackRegistry {
                     format!("{p}@{ed}:{slug}")
                 })
                 .collect();
+            candidates.sort();
             return Err(XsecError::AmbiguousMatch {
                 target: br_id.to_string(),
                 candidates,
@@ -346,7 +430,18 @@ impl PackRegistry {
         }
         let (p, ed, idx) = filtered[0];
         let pack = &self.packs[&(p.clone(), ed.clone())];
-        Ok((pack, &pack.branching_ratios[*idx]))
+        Ok((pack, &pack.branching_ratios[*idx], Vec::new()))
+    }
+
+    /// Resolve a branching ratio by pinned ID (`pack@edition:slug`) or canonical ID (`pack:slug`),
+    /// optionally restricting editions via `pinned`.
+    pub fn resolve_br_scoped(
+        &self,
+        br_id: &str,
+        pinned: Option<&BTreeMap<String, BTreeSet<String>>>,
+    ) -> Result<(&Pack, &BranchingRatio)> {
+        let (pack, br, _) = self.resolve_br_detailed(br_id, pinned)?;
+        Ok((pack, br))
     }
 
     pub fn resolve_br(&self, br_id: &str) -> Result<(&Pack, &BranchingRatio)> {
@@ -508,6 +603,9 @@ pub struct LookupOutcome<'a> {
     pub pack: &'a Pack,
     pub process: &'a Process,
     pub eval: EvalResult,
+    /// Non-empty sorted list of superseded `"pack@edition:slug"` candidates filtered out
+    /// when an unpinned lookup auto-resolved across multiple mounted editions.
+    pub auto_resolved_from: Vec<String>,
 }
 
 /// Options governing lock compilation and linting.

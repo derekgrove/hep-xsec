@@ -150,9 +150,39 @@ pub struct LedgerSampleInput {
     /// Optional effective statistics `(sum w_i)^2 / (sum w_i^2)`; must satisfy `0 < n_eff <= n_events_raw`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n_eff: Option<f64>,
+    /// Optional sum of squared generator event weights (`sum w_i^2`, strictly positive finite when present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sum_gen_weights_sq: Option<f64>,
+    /// Optional 64-hex SHA-256 digest of the sorted input file / lumi-section list (`compute_input_digest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<String>,
     /// Required explicit normalization choice for `SignPolicy::SignedInterference` samples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_norm_policy: Option<SignedNormPolicy>,
+}
+
+/// Compute a deterministic 64-character lowercase SHA-256 hex digest over a slice of input file
+/// or lumi-section identifiers.
+///
+/// Sorts the identifiers lexicographically (independent of caller ordering, preserving multiplicity
+/// so accidental duplicate inputs change the digest) and frames each item with its 8-byte big-endian
+/// UTF-8 byte length before hashing.
+pub fn compute_input_digest<S: AsRef<str>>(items: &[S]) -> String {
+    let mut sorted: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    sorted.sort_unstable();
+    let mut hasher = Sha256::new();
+    hasher.update((sorted.len() as u64).to_be_bytes());
+    for item in sorted {
+        let bytes = item.as_bytes();
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 /// Declarative `xsec-ledger/0` input manifest (TOML or JSON).
@@ -434,6 +464,14 @@ pub struct LedgerSample {
     pub f_neg: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n_eff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sum_gen_weights_sq: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mc_stat_yield: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mc_stat_rel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<String>,
     pub lumi_weight: LumiWeight,
     pub expected_yield: f64,
     pub signed: bool,
@@ -461,6 +499,8 @@ pub struct NormLedgerPayload {
     pub eras_inv_pb: BTreeMap<String, f64>,
     pub samples: BTreeMap<String, LedgerSample>,
     pub total_expected_yield: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_mc_stat_yield: Option<f64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub correlated_yield_shifts: BTreeMap<String, CorrelatedYieldShift>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,6 +655,81 @@ impl NormLedger {
         registry: Option<&PackRegistry>,
     ) -> Result<ExplainReport> {
         self.explain_inner(sample_name, lock, registry, false)
+    }
+
+    /// Build a self-verifying [`ExplainReport`] tracing a sample's exact MC statistical uncertainty
+    /// `sigma_stat(Y) = |w_lumi| * sqrt(sum_gen_weights_sq)` and effective statistics
+    /// `N_eff = (sum_gen_weights)^2 / sum_gen_weights_sq`.
+    pub fn explain_mc_stat(
+        &self,
+        sample_name: &str,
+        lock: Option<&LockFile>,
+        registry: Option<&PackRegistry>,
+    ) -> Result<ExplainReport> {
+        self.verify_hash()?;
+        if let Some(lf) = lock {
+            self.verify_against_lock(lf)?;
+            if let Some(reg) = registry {
+                lf.verify_lock_packs(reg)?;
+            }
+        }
+        let sample = self.payload.samples.get(sample_name).ok_or_else(|| {
+            XsecError::InvalidLedger(format!(
+                "sample '{sample_name}' not found in normalization ledger"
+            ))
+        })?;
+        let Some(sum_w2) = sample.sum_gen_weights_sq else {
+            return Err(XsecError::InvalidLedger(format!(
+                "sample '{sample_name}' has no sum_gen_weights_sq; MC statistical uncertainty derivation unavailable"
+            )));
+        };
+        let mc_stat_yield = sample
+            .mc_stat_yield
+            .unwrap_or_else(|| sample.lumi_weight.weight().abs() * libm::sqrt(sum_w2));
+        let sqrt_node = Derivation::Derived {
+            pack_id: "ledger".to_string(),
+            edition: "mc_stat".to_string(),
+            entry_id: format!("{sample_name}:sqrt_sum_w2"),
+            op: crate::provenance::DerivedOp::Sqrt,
+            factor: None,
+            inputs: vec![Derivation::Literal {
+                label: "sum_gen_weights_sq".to_string(),
+                unit_label: None,
+                value: sum_w2,
+                note: Some(format!("sum(w_i^2) for {sample_name}")),
+            }],
+            note: Some("sqrt(sum w_i^2)".to_string()),
+            unit: None,
+            value: libm::sqrt(sum_w2),
+            symbol: Some("\\sqrt{\\sum w_i^2}".to_string()),
+        };
+        let deriv = Derivation::Product {
+            factors: vec![
+                ProductFactor::new(
+                    "lumi_weight",
+                    "|w_lumi|",
+                    1,
+                    Derivation::Literal {
+                        label: "|w_lumi|".to_string(),
+                        unit_label: Some("events/weight".to_string()),
+                        value: sample.lumi_weight.weight().abs(),
+                        note: None,
+                    },
+                ),
+                ProductFactor::new("sqrt_sum_w2", "sqrt(sum_w2)", 1, sqrt_node),
+            ],
+            unit: None,
+            value: mc_stat_yield,
+        };
+        ExplainReport::from_derivation(
+            format!("{sample_name} (mc_stat_yield)"),
+            Some(f64::from(sample.sqrt_s_gev) / 1000.0),
+            deriv,
+            None,
+            BTreeMap::new(),
+            Some(self.ledger_sha256.clone()),
+            self.payload.packs.clone(),
+        )
     }
 
     fn explain_inner(
@@ -1004,6 +1119,10 @@ pub fn build_ledger(
                 n_events_raw: input.n_events_raw,
                 f_neg: input.f_neg.map(norm_zero),
                 n_eff: input.n_eff,
+                sum_gen_weights_sq: input.sum_gen_weights_sq.map(norm_zero),
+                mc_stat_yield: None,
+                mc_stat_rel: None,
+                input_digest: input.input_digest.clone(),
                 lumi_weight,
                 expected_yield,
                 signed: ls.signed,
@@ -1078,6 +1197,7 @@ pub fn build_ledger(
         eras_inv_pb,
         samples,
         total_expected_yield,
+        total_mc_stat_yield: None,
         correlated_yield_shifts,
         total_correlated_yield_shift,
         suppressed_lints: lint_report.suppressed.clone(),
