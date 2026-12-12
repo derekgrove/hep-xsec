@@ -1,0 +1,23 @@
+{
+  "process": "synth_slepton_pair",
+  "unit": "pb",
+  "parameters": ["m_slep"],
+  "data": {
+    "100p0": {
+      "LO": { "xsec": 0.140, "unc_up_rel": 0.06, "unc_down_rel": -0.07 },
+      "NLO+NLL": { "xsec": 0.178, "unc_up_rel": 0.025, "unc_down_rel": -0.030 }
+    },
+    "200p0": {
+      "LO": { "xsec": 0.0125, "unc_up_rel": 0.065, "unc_down_rel": -0.075 },
+      "NLO+NLL": { "xsec": 0.0162, "unc_up_rel": 0.028, "unc_down_rel": -0.032 }
+    },
+    "300p0": {
+      "LO": { "xsec": 0.00210, "unc_up_rel": 0.07, "unc_down_rel": -0.08 },
+      "NLO+NLL": { "xsec": 0.00274, "unc_up_rel": 0.031, "unc_down_rel": -0.036 }
+    },
+    "400p0": {
+      "LO": { "xsec": 0.000480, "unc_up_rel": 0.075, "unc_down_rel": -0.085 },
+      "NLO+NLL": { "xsec": 0.000630, "unc_up_rel": 0.035, "unc_down_rel": -0.040 }
+    }
+  }
+}

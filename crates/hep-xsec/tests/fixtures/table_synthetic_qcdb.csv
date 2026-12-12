@@ -1,0 +1,13 @@
+# Synthetic flat CSV table reproducing real-world cross-section table defects
+sample,xsec,unit,unc
+QCDB_HT-1000to1500,55.15,pb,5%
+QCDB_HT-1500to2000,4729,pb,5%
+QCDB_HT-2000to9999,0.8673,pb,5%
+TTto2L2Nu_22EE,97.5,pb,0.04
+TTto2L2Nu_22EE,98.1,pb,0.04
+SynthZeroSample,0.0,pb,0.0
+SynthNegSample,-1.25,pb,0.01
+SynthNaNSample,NaN,pb,0.01
+SynthHugeUnitSlip,5.0e12,pb,0.02
+SynthTinyUnitSlip,2.0e-14,pb,0.02
+SynthFbSample,1500.0,fb,2%

@@ -1,0 +1,6 @@
+{
+  "TTto2L2Nu_22EE": 97.5,
+  "TTtoLNu2Q_22EE": { "xsec": 405.0, "unit": "pb", "unc_down": 0.05, "unc_up": 0.04 },
+  "SynthExtraSample": { "xsec_fb": 2500.0 },
+  "SynthBroken": "0.0"
+}

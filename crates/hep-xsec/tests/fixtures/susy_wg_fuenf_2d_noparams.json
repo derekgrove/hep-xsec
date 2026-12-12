@@ -1,0 +1,18 @@
+{
+  "process_id": "synth_glsq_tri",
+  "order": "NNLO+NNLL",
+  "data": {
+    "1000": {
+      "1000": { "xsec_pb": 0.420, "unc_up_pb": 0.050, "unc_down_pb": -0.062 },
+      "1200": { "xsec_pb": 0.215, "unc_up_pb": 0.026, "unc_down_pb": -0.031 },
+      "1400": { "xsec_pb": 0.112, "unc_up_pb": 0.014, "unc_down_pb": -0.017 }
+    },
+    "1200": {
+      "1200": { "xsec_pb": 0.098, "unc_up_pb": 0.013, "unc_down_pb": -0.016 },
+      "1400": { "xsec_pb": 0.051, "unc_up_pb": 0.007, "unc_down_pb": -0.009 }
+    },
+    "1400": {
+      "1400": { "xsec_pb": 0.024, "unc_up_pb": 0.0035, "unc_down_pb": -0.0044 }
+    }
+  }
+}
