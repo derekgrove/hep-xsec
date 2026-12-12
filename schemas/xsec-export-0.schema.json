@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "ExportRow": {
+      "additionalProperties": false,
+      "properties": {
+        "dataset": {
+          "type": "string"
+        },
+        "implied_k": {
+          "type": "number"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "order": {
+          "type": "string"
+        },
+        "process": {
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sqrt_s_tev": {
+          "maximum": 200.0,
+          "minimum": 1.0,
+          "type": "number"
+        },
+        "unc_down_rel": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "unc_up_rel": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "xsec_pb": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "sqrt_s_tev",
+        "xsec_pb",
+        "refs"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://hep-xsec.org/schemas/xsec-export-0.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Flat, fully resolved cross-section table exported from an `xsec-lock/0` lockfile for downstream analysis frameworks.",
+  "properties": {
+    "lock_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "samples": {
+      "items": {
+        "$ref": "#/$defs/ExportRow"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": "xsec-export/0"
+    }
+  },
+  "required": [
+    "schema",
+    "lock_sha256",
+    "samples"
+  ],
+  "title": "hep-xsec Resolved Export Payload (xsec-export/0)",
+  "type": "object"
+}

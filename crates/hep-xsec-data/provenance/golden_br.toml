@@ -1,0 +1,821 @@
+# Value-as-printed golden transcription ledger for bundled branching ratios.
+# Every bundled `[[br]]` in `hep-xsec-data` MUST trace 1-to-1 to primary publication
+# entries recorded here. Checked by `cargo run -p xtask -- verify-packs`.
+
+# ============================================================================
+# pdg-br@2026 — W boson branching ratios (PDG 2024 / 2026 Gauge & Higgs Summary)
+# ============================================================================
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:w_to_enu"
+printed    = 0.1071
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (W -> e+ nu)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:w_to_munu"
+printed    = 0.1063
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (W -> mu+ nu)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:w_to_taunu"
+printed    = 0.1138
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (W -> tau+ nu)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:w_to_lnu_1f"
+printed    = 0.1086
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (W -> l+ nu, single flavor average)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:w_to_lnu"
+printed    = 0.3258
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (W -> l+ nu, 3-flavor sum 3 x 0.1086)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:w_to_qq"
+printed    = 0.6741
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (W -> hadrons)"
+
+# ============================================================================
+# pdg-br@2026 — Z boson branching ratios (PDG 2024 / 2026 Gauge & Higgs Summary)
+# ============================================================================
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:z_to_ee"
+printed    = 0.033632
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (Z -> e+ e-)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:z_to_mumu"
+printed    = 0.033662
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (Z -> mu+ mu-)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:z_to_tautau"
+printed    = 0.033696
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (Z -> tau+ tau-)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:z_to_emu"
+printed    = 0.067294
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (Z -> ee + mumu sum)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:z_to_ll"
+printed    = 0.10099
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (Z -> l+ l-, 3-flavor sum)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:z_to_nunu"
+printed    = 0.2
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (Z -> invisible)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:z_to_qq"
+printed    = 0.69911
+source_ref = "S. Navas et al. (PDG), Phys. Rev. D 110, 030001 (2024); unchanged in PDG 2026"
+doi        = "10.1103/PhysRevD.110.030001"
+table_ref  = "Gauge and Higgs Bosons Summary Table (Z -> hadrons)"
+
+# ============================================================================
+# pdg-br@2026 — Top quark branching ratios (PDG 2026 Quarks Summary Table)
+# ============================================================================
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:t_to_wb"
+printed    = 0.957
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Quarks Summary Table p. 2 (Gamma(W b) / Gamma(W q))"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:t_to_wq"
+printed    = 1.0
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Quarks Summary Table p. 2 (SM unitarity t -> W q = 1)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:t_to_enub"
+printed    = 0.111
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Quarks Summary Table p. 2 (t -> e nu_e b)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:t_to_munub"
+printed    = 0.114
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Quarks Summary Table p. 2 (t -> mu nu_mu b)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:t_to_taunub"
+printed    = 0.107
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Quarks Summary Table p. 2 (t -> tau nu_tau b)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:t_to_qqb"
+printed    = 0.665
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Quarks Summary Table p. 2 (t -> q q' b)"
+
+# ============================================================================
+# pdg-br@2026 — Tau lepton branching ratios (PDG 2026 Leptons Summary Table)
+# ============================================================================
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:tau_to_enunu"
+printed    = 0.1785
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Leptons Summary Table p. 3 (tau- -> e- nubar_e nu_tau)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:tau_to_mununu"
+printed    = 0.1737
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Leptons Summary Table p. 3 (tau- -> mu- nubar_mu nu_tau)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:tau_to_lnunu"
+printed    = 0.3522
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Leptons Summary Table p. 3 (tau -> e nu nubar + mu nu nubar)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:tau_to_hadnu"
+printed    = 0.6478
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Leptons Summary Table p. 3 (tau -> hadrons + nu_tau = 1 - BR(leptonic))"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:tau_to_pinu"
+printed    = 0.1082
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Leptons Summary Table p. 3 (tau- -> pi- nu_tau)"
+
+[[golden_br]]
+pack       = "pdg-br"
+edition    = "2026"
+br         = "pdg-br:tau_to_rhonu"
+printed    = 0.2549
+source_ref = "F. Takahashi et al. (PDG), Int. J. Mod. Phys. A 41, 2630011 (2026)"
+doi        = "10.1142/S0217751X26300115"
+table_ref  = "Leptons Summary Table p. 3 (tau- -> pi- pi0 nu_tau)"
+
+# ============================================================================
+# lhc-higgs-wg@yr4 — SM Higgs branching ratios (CERN-2017-002-M / arXiv:1610.07922)
+# Benchmarks at m_H = 120.00, 125.00, 125.09, 130.00 GeV
+# ============================================================================
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_bb"
+m_h        = 120.0
+printed    = 0.6536
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (bb)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_bb"
+m_h        = 125.0
+printed    = 0.5824
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (bb)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_bb"
+m_h        = 125.09
+printed    = 0.5809
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (bb)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_bb"
+m_h        = 130.0
+printed    = 0.4985
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (bb)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_tautau"
+m_h        = 120.0
+printed    = 0.06981
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (tautau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_tautau"
+m_h        = 125.0
+printed    = 0.06272
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (tautau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_tautau"
+m_h        = 125.09
+printed    = 0.06256
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (tautau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_tautau"
+m_h        = 130.0
+printed    = 0.05411
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (tautau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_mumu"
+m_h        = 120.0
+printed    = 0.0002423
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (mumu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_mumu"
+m_h        = 125.0
+printed    = 0.0002176
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (mumu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_mumu"
+m_h        = 125.09
+printed    = 0.0002171
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (mumu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_mumu"
+m_h        = 130.0
+printed    = 0.0001877
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 fermions (mumu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_gamgam"
+m_h        = 120.0
+printed    = 0.002218
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (gamgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_gamgam"
+m_h        = 125.0
+printed    = 0.00227
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (gamgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_gamgam"
+m_h        = 125.09
+printed    = 0.00227
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (gamgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_gamgam"
+m_h        = 130.0
+printed    = 0.002238
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (gamgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zgam"
+m_h        = 120.0
+printed    = 0.0011
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (Zgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zgam"
+m_h        = 125.0
+printed    = 0.001533
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (Zgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zgam"
+m_h        = 125.09
+printed    = 0.001541
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (Zgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zgam"
+m_h        = 130.0
+printed    = 0.001941
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (Zgam)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_ww"
+m_h        = 120.0
+printed    = 0.1405
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (WW)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_ww"
+m_h        = 125.0
+printed    = 0.2137
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (WW)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_ww"
+m_h        = 125.09
+printed    = 0.2152
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (WW)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_ww"
+m_h        = 130.0
+printed    = 0.3021
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (WW)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zz"
+m_h        = 120.0
+printed    = 0.01572
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (ZZ)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zz"
+m_h        = 125.0
+printed    = 0.02619
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (ZZ)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zz"
+m_h        = 125.09
+printed    = 0.02641
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (ZZ)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_zz"
+m_h        = 130.0
+printed    = 0.03955
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 2 gauge bosons (ZZ)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4e"
+m_h        = 120.0
+printed    = 0.00001995
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4e)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4e"
+m_h        = 125.0
+printed    = 0.00003254
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4e)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4e"
+m_h        = 125.09
+printed    = 0.00003280
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4e)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4e"
+m_h        = 130.0
+printed    = 0.00004832
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4e)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2e2mu"
+m_h        = 120.0
+printed    = 0.00003533
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2e2mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2e2mu"
+m_h        = 125.0
+printed    = 0.00005897
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2e2mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2e2mu"
+m_h        = 125.09
+printed    = 0.00005947
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2e2mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2e2mu"
+m_h        = 130.0
+printed    = 0.00008914
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2e2mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l"
+m_h        = 120.0
+printed    = 0.00007524
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l"
+m_h        = 125.0
+printed    = 0.000124
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l"
+m_h        = 125.09
+printed    = 0.0001251
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l"
+m_h        = 130.0
+printed    = 0.0001858
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l_emt"
+m_h        = 120.0
+printed    = 0.0001659
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu,tau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l_emt"
+m_h        = 125.0
+printed    = 0.0002745
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu,tau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l_emt"
+m_h        = 125.09
+printed    = 0.0002768
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu,tau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_4l_emt"
+m_h        = 130.0
+printed    = 0.0004124
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (4l, l=e,mu,tau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu"
+m_h        = 120.0
+printed    = 0.006864
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu"
+m_h        = 125.0
+printed    = 0.01055
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu"
+m_h        = 125.09
+printed    = 0.01062
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu"
+m_h        = 130.0
+printed    = 0.01503
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu_emt"
+m_h        = 120.0
+printed    = 0.01526
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu,tau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu_emt"
+m_h        = 125.0
+printed    = 0.02338
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu,tau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu_emt"
+m_h        = 125.09
+printed    = 0.02354
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu,tau)"
+
+[[golden_br]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+br         = "lhc-higgs-wg:br_h_to_2l2nu_emt"
+m_h        = 130.0
+printed    = 0.03323
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi        = "10.23731/CYRM-2017-002"
+arxiv      = "1610.07922"
+table_ref  = "CERNYellowReportPageBR Higgs -> 4 fermions (2l2nu, l=e,mu,tau)"

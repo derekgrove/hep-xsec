@@ -9,20 +9,49 @@ as recorded in each pack's `license` field and `provenance/` transcription.
 Third-Party Data Attributions:
 
 1. Particle Data Group (PDG)
-   S. Navas et al. (Particle Data Group), Phys. Rev. D 110, 030001 (2024)
-   and 2025/2026 updates (https://pdg.lbl.gov/).
+   - S. Navas et al. (Particle Data Group), "Review of Particle Physics",
+     Phys. Rev. D 110, 030001 (2024), doi:10.1103/PhysRevD.110.030001.
+   - F. Takahashi et al. (Particle Data Group), "Review of Particle Physics",
+     Int. J. Mod. Phys. A 41, 2630011 (2026), doi:10.1142/S0217751X26300115
+     (https://pdg.lbl.gov/).
    Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
    Contains extracted Standard Model W, Z, top, and tau branching ratios only.
 
 2. LHC Higgs Working Group (LHCHWG)
-   - Yellow Report 4: D. de Florian et al., CERN-2017-002-M, arXiv:1610.07922
-     (CC BY 4.0).
-   - Run 3 Ad Interim Recommendations: LHCHWG-2024-001, arXiv:2402.09955
-     (CC BY 4.0).
+   - Yellow Report 4: D. de Florian et al. (LHC Higgs Cross Section Working
+     Group), "Handbook of LHC Higgs Cross Sections: 4. Deciphering the Nature
+     of the Higgs Sector", CERN-2017-002-M, arXiv:1610.07922,
+     doi:10.23731/CYRM-2017-002 (CC BY 4.0).
+   - Run 3 Ad Interim Recommendations: A. Karlberg et al. (LHC Higgs Working
+     Group), "Ad interim recommendations for the Higgs boson cross-sections at
+     13.6 TeV", LHCHWG-2024-001, arXiv:2402.09955 (CC BY 4.0).
 
-3. LHC Top Working Group (LHCTopWG) & Underlying Primary Calculations
+3. LHC Top Working Group (LHCTopWG) & Underlying Primary Calculations (CC BY 4.0)
    - M. Czakon and A. Mitov, "Top++: a program for the calculation of the
      top-pair cross-section at hadron colliders", Comput. Phys. Commun. 185
      (2014) 2930, arXiv:1112.5675.
-   - M. Czakon, P. Fiedler, and A. Mitov, Phys. Rev. Lett. 110 (2013) 252004,
-     arXiv:1303.6254.
+   - M. Czakon, P. Fiedler, and A. Mitov, "Total Top-Quark Pair-Production
+     Cross Section at Hadron Colliders Through O(alpha_s^4)", Phys. Rev. Lett.
+     110 (2013) 252004, arXiv:1303.6254, doi:10.1103/PhysRevLett.110.252004.
+   - J. Campbell, T. Neumann, and Z. Sullivan, "Single-top-quark production in
+     the t-channel at NNLO", JHEP 02 (2021) 040, arXiv:2012.01574,
+     doi:10.1007/JHEP02(2021)040.
+   - Z. L. Liu and J. Gao, "s-channel single top quark production and decay at
+     next-to-next-to-leading-order in QCD", Phys. Rev. D 98 (2018) 071501,
+     arXiv:1807.03835, doi:10.1103/PhysRevD.98.071501.
+   - N. Kidonakis and N. Yamanaka, "Higher-order corrections for tW production
+     at high-energy hadron colliders", JHEP 05 (2021) 278, arXiv:2102.11300,
+     doi:10.1007/JHEP05(2021)278.
+   - A. Kulesza, L. Motyka, D. Schwartlander, T. Stebel, and V. Theeuwes,
+     "Associated production of a top quark pair with a heavy electroweak gauge
+     boson at NLO+NNLL accuracy", Eur. Phys. J. C 79 (2019) 249,
+     arXiv:1812.08622, doi:10.1140/epjc/s10052-019-6746-z.
+   - L. Buonocore, S. Devoto, M. Grazzini, S. Kallweit, J. Mazzitelli,
+     L. Rottoli, and C. Savoini, "Precise Predictions for the Associated
+     Production of a W Boson with a Top-Antitop Quark Pair at the LHC",
+     Phys. Rev. Lett. 131 (2023) 231901, arXiv:2306.16311,
+     doi:10.1103/PhysRevLett.131.231901.
+   - M. van Beekveld, A. Kulesza, M. Lupattelli, and T. Saracco,
+     "Invariant-mass threshold resummation for the production of four top quarks
+     at the LHC", JHEP 10 (2025) 209, arXiv:2505.10381,
+     doi:10.1007/JHEP10(2025)209.

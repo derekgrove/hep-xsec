@@ -1,0 +1,354 @@
+{
+  "$defs": {
+    "AsymRel": {
+      "additionalProperties": false,
+      "properties": {
+        "down": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "down",
+        "up"
+      ],
+      "type": "object"
+    },
+    "LockPayload": {
+      "additionalProperties": false,
+      "properties": {
+        "packs": {
+          "additionalProperties": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "samples": {
+          "additionalProperties": {
+            "$ref": "#/$defs/LockedSample"
+          },
+          "type": "object"
+        },
+        "schema": {
+          "const": "xsec-lock/0"
+        },
+        "sources": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceEntry"
+          },
+          "type": "object"
+        },
+        "suppressed_lints": {
+          "items": {
+            "$ref": "#/$defs/SuppressedLint"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema",
+        "packs",
+        "samples",
+        "sources",
+        "suppressed_lints"
+      ],
+      "type": "object"
+    },
+    "LockedFactors": {
+      "additionalProperties": false,
+      "properties": {
+        "anchor_pb": {
+          "type": "number"
+        },
+        "br": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "filter_eff": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "k_ew": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "k_factor": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "multiplicity": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "anchor_pb",
+        "br",
+        "filter_eff",
+        "multiplicity",
+        "k_factor",
+        "k_ew"
+      ],
+      "type": "object"
+    },
+    "LockedSample": {
+      "additionalProperties": false,
+      "properties": {
+        "campaign": {
+          "type": "string"
+        },
+        "dataset": {
+          "type": "string"
+        },
+        "exact_node": {
+          "type": "boolean"
+        },
+        "factors": {
+          "$ref": "#/$defs/LockedFactors"
+        },
+        "generator_xsec_pb": {
+          "type": "number"
+        },
+        "implied_k": {
+          "type": "number"
+        },
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "order": {
+          "$ref": "#/$defs/Order"
+        },
+        "overridden": {
+          "type": "boolean"
+        },
+        "override_reason": {
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "process": {
+          "type": "string"
+        },
+        "refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sqrt_s_gev": {
+          "maximum": 200000,
+          "minimum": 1000,
+          "type": "integer"
+        },
+        "unc": {
+          "$ref": "#/$defs/TheoryUnc"
+        },
+        "xsec_pb": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "sqrt_s_gev",
+        "exact_node",
+        "params",
+        "overridden",
+        "refs"
+      ],
+      "type": "object"
+    },
+    "Order": {
+      "additionalProperties": false,
+      "description": "Structured perturbative order descriptor (never treated as a scalar total order).",
+      "properties": {
+        "approx": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ew": {
+          "enum": [
+            "lo",
+            "nlo"
+          ],
+          "type": "string"
+        },
+        "label": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "qcd": {
+          "enum": [
+            "lo",
+            "nlo",
+            "nnlo",
+            "n3lo"
+          ],
+          "type": "string"
+        },
+        "resum": {
+          "enum": [
+            "ll",
+            "nll",
+            "nnll",
+            "n3ll"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "SourceEntry": {
+      "additionalProperties": false,
+      "description": "Primary publication bibliographic source record.",
+      "properties": {
+        "arxiv": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "bibtex": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "doi": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "key": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "see_also": {
+          "format": "uri",
+          "type": "string"
+        },
+        "url": {
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "SuppressedLint": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "pattern": "^XS[0-9]{3}$",
+          "type": "string"
+        },
+        "reason": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "rule": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sample": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "rule",
+        "sample",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "TheoryUnc": {
+      "additionalProperties": false,
+      "properties": {
+        "components": {
+          "additionalProperties": {
+            "$ref": "#/$defs/UncComponent"
+          },
+          "type": "object"
+        },
+        "given_total": {
+          "$ref": "#/$defs/AsymRel"
+        },
+        "total_rule": {
+          "$ref": "#/$defs/TotalRule"
+        }
+      },
+      "required": [
+        "total_rule",
+        "components"
+      ],
+      "type": "object"
+    },
+    "TotalRule": {
+      "enum": [
+        "quadrature",
+        "linear",
+        "envelope",
+        "given"
+      ],
+      "type": "string"
+    },
+    "UncComponent": {
+      "additionalProperties": false,
+      "properties": {
+        "correlation": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "down": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "up": {
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "down",
+        "up"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://hep-xsec.org/schemas/xsec-lock-0.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Canonical lockfile schema with SHA-256 integrity hash over canonical UTF-8 payload bytes.",
+  "properties": {
+    "lock_sha256": {
+      "description": "Lowercase hex SHA-256 of compact canonical JSON serialization of `payload`.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "payload": {
+      "$ref": "#/$defs/LockPayload"
+    },
+    "schema": {
+      "const": "xsec-lock/0"
+    }
+  },
+  "required": [
+    "schema",
+    "lock_sha256",
+    "payload"
+  ],
+  "title": "hep-xsec Deterministic Lockfile (xsec-lock/0)",
+  "type": "object"
+}

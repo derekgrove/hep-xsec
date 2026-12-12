@@ -1,40 +1,1606 @@
-# Value-as-printed golden transcription ledger (checked by Phase-0 golden tests).
-# Every bundled value in `hep-xsec-data` MUST trace to a primary publication entry here.
+# Value-as-printed golden transcription ledger for bundled cross-section processes.
+# Every bundled process in `hep-xsec-data` MUST trace 1-to-1 to primary publication
+# entries recorded here (scalar and m_h-parameterized in `[[golden]]`, other-axis
+# grids in `[[golden_param]]`). Checked by `phase0_invariants` test_02 and
+# `cargo run -p xtask -- verify-packs`.
+
+# ============================================================================
+# lhc-top@2022.07 — Scalar cross-section benchmarks (13.0 and 13.6 TeV)
+# ============================================================================
 
 [[golden]]
-pack       = "lhc-top"
-edition    = "2022.07"
-process    = "lhc-top:ttbar"
-sqrt_s_tev = 13.0
-unit       = "pb"
-printed    = 833.9
-source_ref = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar"
+sqrt_s_tev     = 13.0
+unit           = "pb"
+printed        = 833.9
+printed_native = 833.9
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO summary table (PDF4LHC21)"
 
 [[golden]]
-pack       = "lhc-top"
-edition    = "2022.07"
-process    = "lhc-top:ttbar"
-sqrt_s_tev = 13.6
-unit       = "pb"
-printed    = 923.6
-source_ref = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar"
+sqrt_s_tev     = 13.6
+unit           = "pb"
+printed        = 923.6
+printed_native = 923.6
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO summary table (PDF4LHC21)"
 
 [[golden]]
-pack       = "lhc-higgs-wg"
-edition    = "yr4"
-process    = "lhc-higgs-wg:ggf"
-sqrt_s_tev = 13.0
-m_h        = 125.09
-unit       = "pb"
-printed    = 48.52
-source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922) Table B.1"
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:single_top_tchan"
+sqrt_s_tev     = 13.0
+unit           = "pb"
+printed        = 214.2
+printed_native = 214.2
+native_unit    = "pb"
+source_ref     = "Campbell, Neumann, Sullivan JHEP 02 (2021) 040; LHCTopWG SingleTopNNLORef"
+doi            = "10.1007/JHEP02(2021)040"
+arxiv          = "2012.01574"
+table_ref      = "LHCTopWG SingleTopNNLORef t-channel (t+tbar, MCFM NNLO, PDF4LHC21)"
 
 [[golden]]
-pack       = "lhc-higgs-wg"
-edition    = "interim-2024"
-process    = "lhc-higgs-wg:ggf"
-sqrt_s_tev = 13.6
-m_h        = 125.09
-unit       = "pb"
-printed    = 52.17
-source_ref = "LHCHWG-2024-001 (arXiv:2402.09955) Table 1"
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:single_top_tchan"
+sqrt_s_tev     = 13.6
+unit           = "pb"
+printed        = 232.2
+printed_native = 232.2
+native_unit    = "pb"
+source_ref     = "Campbell, Neumann, Sullivan JHEP 02 (2021) 040; LHCTopWG SingleTopNNLORef"
+doi            = "10.1007/JHEP02(2021)040"
+arxiv          = "2012.01574"
+table_ref      = "LHCTopWG SingleTopNNLORef t-channel (t+tbar, MCFM NNLO, PDF4LHC21)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:single_top_schan"
+sqrt_s_tev     = 13.0
+unit           = "pb"
+printed        = 11.073
+printed_native = 11.073
+native_unit    = "pb"
+source_ref     = "Liu, Gao Phys. Rev. D 98 (2018) 071501; LHCTopWG SingleTopNNLORef"
+doi            = "10.1103/PhysRevD.98.071501"
+arxiv          = "1807.03835"
+table_ref      = "LHCTopWG SingleTopNNLORef s-channel (t+tbar, NNLO, PDF4LHC21)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:single_top_schan"
+sqrt_s_tev     = 13.6
+unit           = "pb"
+printed        = 11.778
+printed_native = 11.778
+native_unit    = "pb"
+source_ref     = "Liu, Gao Phys. Rev. D 98 (2018) 071501; LHCTopWG SingleTopNNLORef"
+doi            = "10.1103/PhysRevD.98.071501"
+arxiv          = "1807.03835"
+table_ref      = "LHCTopWG SingleTopNNLORef s-channel (t+tbar, NNLO, PDF4LHC21)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:single_top_tw"
+sqrt_s_tev     = 13.0
+unit           = "pb"
+printed        = 79.3
+printed_native = 79.3
+native_unit    = "pb"
+source_ref     = "Kidonakis, Yamanaka JHEP 05 (2021) 278; LHCTopWG SingleTopNNLORef"
+doi            = "10.1007/JHEP05(2021)278"
+arxiv          = "2102.11300"
+table_ref      = "LHCTopWG SingleTopNNLORef tW-channel (tW+tbarW, NLO+NNLL, PDF4LHC21)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:single_top_tw"
+sqrt_s_tev     = 13.6
+unit           = "pb"
+printed        = 87.9
+printed_native = 87.9
+native_unit    = "pb"
+source_ref     = "Kidonakis, Yamanaka JHEP 05 (2021) 278; LHCTopWG SingleTopNNLORef"
+doi            = "10.1007/JHEP05(2021)278"
+arxiv          = "2102.11300"
+table_ref      = "LHCTopWG SingleTopNNLORef tW-channel (tW+tbarW, NLO+NNLL, PDF4LHC21)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz"
+sqrt_s_tev     = 13.0
+unit           = "pb"
+printed        = 0.86227
+printed_native = 862.27
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL (PDF4LHC21, mu_0=H_T/2, m_t=172.5 GeV)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz"
+sqrt_s_tev     = 13.6
+unit           = "pb"
+printed        = 0.96918
+printed_native = 969.18
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL (PDF4LHC21, mu_0=H_T/2, m_t=172.5 GeV)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttw"
+sqrt_s_tev     = 13.0
+unit           = "pb"
+printed        = 0.7453
+printed_native = 745.3
+native_unit    = "fb"
+source_ref     = "Buonocore et al. Phys. Rev. Lett. 131 (2023) 231901; LHCTopWG TopXRef"
+doi            = "10.1103/PhysRevLett.131.231901"
+arxiv          = "2306.16311"
+table_ref      = "PRL 131 (2023) 231901 Table I (NNLO QCD + NLO EW, NNPDF3.1-luxqed, m_t=173.2 GeV)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:tttt"
+sqrt_s_tev     = 13.0
+unit           = "pb"
+printed        = 0.01016
+printed_native = 10.16
+native_unit    = "fb"
+source_ref     = "van Beekveld et al. JHEP 10 (2025) 209; LHCTopWG FourTopReferenceCrossSections"
+doi            = "10.1007/JHEP10(2025)209"
+arxiv          = "2505.10381"
+table_ref      = "JHEP 10 (2025) 209 Table 1 (NLO(QCD+EW)+NLL', mu_0=Q/2)"
+
+[[golden]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:tttt"
+sqrt_s_tev     = 13.6
+unit           = "pb"
+printed        = 0.012
+printed_native = 12.00
+native_unit    = "fb"
+source_ref     = "van Beekveld et al. JHEP 10 (2025) 209; LHCTopWG FourTopReferenceCrossSections"
+doi            = "10.1007/JHEP10(2025)209"
+arxiv          = "2505.10381"
+table_ref      = "JHEP 10 (2025) 209 Table 1 (NLO(QCD+EW)+NLL', mu_0=Q/2)"
+
+# ============================================================================
+# lhc-higgs-wg@yr4 — 13.0 TeV production cross sections (CERN-2017-002-M)
+# Benchmarks at m_H = 120.00, 125.00, 125.09, 130.00 GeV (and 125.00 for tWH)
+# ============================================================================
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 52.22
+printed_native = 52.22
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ggF N3LO table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 48.58
+printed_native = 48.58
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ggF N3LO table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 48.52
+printed_native = 48.52
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ggF N3LO table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 45.31
+printed_native = 45.31
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ggF N3LO table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:vbf"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 3.935
+printed_native = 3.935
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV VBF table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:vbf"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 3.782
+printed_native = 3.782
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV VBF table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:vbf"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 3.779
+printed_native = 3.779
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV VBF table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:vbf"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 3.637
+printed_native = 3.637
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV VBF table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wh"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 1.565
+printed_native = 1.565
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV WH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wh"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 1.373
+printed_native = 1.373
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV WH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wh"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 1.369
+printed_native = 1.369
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV WH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wh"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 1.209
+printed_native = 1.209
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV WH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wph"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.9558
+printed_native = 0.9558
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W+H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wph"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.84
+printed_native = 0.8400
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W+H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wph"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.838
+printed_native = 0.8380
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W+H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wph"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.7414
+printed_native = 0.7414
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W+H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wmh"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.6092
+printed_native = 0.6092
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W-H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wmh"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.5328
+printed_native = 0.5328
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W-H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wmh"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.5313
+printed_native = 0.5313
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W-H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:wmh"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.4676
+printed_native = 0.4676
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV W-H table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:zh"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.9939
+printed_native = 0.9939
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ZH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:zh"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.8839
+printed_native = 0.8839
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ZH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:zh"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.8824
+printed_native = 0.8824
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ZH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:zh"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.7899
+printed_native = 0.7899
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ZH total table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggzh"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.1299
+printed_native = 0.1299
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV gg->ZH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggzh"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.1227
+printed_native = 0.1227
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV gg->ZH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggzh"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.1227
+printed_native = 0.1227
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV gg->ZH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:ggzh"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.1164
+printed_native = 0.1164
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV gg->ZH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.5697
+printed_native = 0.5697
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ttH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.5071
+printed_native = 0.5071
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ttH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.5065
+printed_native = 0.5065
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ttH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.4539
+printed_native = 0.4539
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV ttH table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.07731
+printed_native = 0.07731
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH t-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.07425
+printed_native = 0.07425
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH t-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.07426
+printed_native = 0.07426
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH t-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.07184
+printed_native = 0.07184
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH t-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.003158
+printed_native = 0.003158
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH s-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.002879
+printed_native = 0.002879
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH s-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.002875
+printed_native = 0.002875
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH s-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.002633
+printed_native = 0.002633
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH s-channel table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:twh"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.01517
+printed_native = 0.01517
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV tH W-associated (DR2) table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:bbh"
+sqrt_s_tev     = 13.0
+m_h            = 120.0
+unit           = "pb"
+printed        = 0.5534
+printed_native = 0.5534
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV bbH (Santander matching) table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:bbh"
+sqrt_s_tev     = 13.0
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.488
+printed_native = 0.4880
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV bbH (Santander matching) table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:bbh"
+sqrt_s_tev     = 13.0
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.4863
+printed_native = 0.4863
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV bbH (Santander matching) table"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "yr4"
+process        = "lhc-higgs-wg:bbh"
+sqrt_s_tev     = 13.0
+m_h            = 130.0
+unit           = "pb"
+printed        = 0.4304
+printed_native = 0.4304
+native_unit    = "pb"
+source_ref     = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922)"
+doi            = "10.23731/CYRM-2017-002"
+arxiv          = "1610.07922"
+table_ref      = "CERNYellowReportPageAt13TeV bbH (Santander matching) table"
+
+# ============================================================================
+# lhc-higgs-wg@interim-2024 — 13.6 TeV production cross sections (arXiv:2402.09955)
+# Tables 1–9 of LHCHWG-2024-001
+# ============================================================================
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.6
+m_h            = 120.0
+unit           = "pb"
+printed        = 56.11
+printed_native = 56.11
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 1 (ggF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 52.23
+printed_native = 52.23
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 1 (ggF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 52.17
+printed_native = 52.17
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 1 (ggF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 51.96
+printed_native = 51.96
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 1 (ggF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggf"
+sqrt_s_tev     = 13.6
+m_h            = 130.0
+unit           = "pb"
+printed        = 48.75
+printed_native = 48.75
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 1 (ggF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:vbf"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 4.078
+printed_native = 4.078
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 2 (VBF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:vbf"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 4.075
+printed_native = 4.075
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 2 (VBF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:vbf"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 4.067
+printed_native = 4.067
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 2 (VBF)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wh"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 1.457
+printed_native = 1.457
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (WH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wh"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 1.453
+printed_native = 1.453
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (WH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wh"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 1.442
+printed_native = 1.442
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (WH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wph"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.8889
+printed_native = 0.8889
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (W+H)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wph"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.887
+printed_native = 0.8870
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (W+H)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wph"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 0.8801
+printed_native = 0.8801
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (W+H)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wmh"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.5677
+printed_native = 0.5677
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (W-H)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wmh"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.5664
+printed_native = 0.5664
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (W-H)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:wmh"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 0.562
+printed_native = 0.5620
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 3 (W-H)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:zh"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.9439
+printed_native = 0.9439
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 4 (ZH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:zh"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.9422
+printed_native = 0.9422
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 4 (ZH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:zh"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 0.9361
+printed_native = 0.9361
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 4 (ZH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggzh"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.136
+printed_native = 0.1360
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 4 (gg->ZH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggzh"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.1359
+printed_native = 0.1359
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 4 (gg->ZH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:ggzh"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 0.1347
+printed_native = 0.1347
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 4 (gg->ZH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.57
+printed_native = 0.5700
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 5 (ttH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.5688
+printed_native = 0.5688
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 5 (ttH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 0.5638
+printed_native = 0.5638
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 5 (ttH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:tth"
+sqrt_s_tev     = 13.6
+m_h            = 125.4
+unit           = "pb"
+printed        = 0.5634
+printed_native = 0.5634
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 5 (ttH)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.08362
+printed_native = 0.08362
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 6 (tH t-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.08353
+printed_native = 0.08353
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 6 (tH t-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 0.0832
+printed_native = 0.08320
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 6 (tH t-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev     = 13.6
+m_h            = 125.4
+unit           = "pb"
+printed        = 0.08317
+printed_native = 0.08317
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 6 (tH t-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.003068
+printed_native = 0.003068
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 7 (tH s-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.003064
+printed_native = 0.003064
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 7 (tH s-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.6
+m_h            = 125.38
+unit           = "pb"
+printed        = 0.003044
+printed_native = 0.003044
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 7 (tH s-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:th_schan"
+sqrt_s_tev     = 13.6
+m_h            = 125.4
+unit           = "pb"
+printed        = 0.00304
+printed_native = 0.003040
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 7 (tH s-channel)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:twh"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.0172
+printed_native = 0.01720
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 8 (tHW DR2)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:bbh"
+sqrt_s_tev     = 13.6
+m_h            = 125.0
+unit           = "pb"
+printed        = 0.5269
+printed_native = 0.5269
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 9 (bbH Santander)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:bbh"
+sqrt_s_tev     = 13.6
+m_h            = 125.09
+unit           = "pb"
+printed        = 0.5257
+printed_native = 0.5257
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 9 (bbH Santander)"
+
+[[golden]]
+pack           = "lhc-higgs-wg"
+edition        = "interim-2024"
+process        = "lhc-higgs-wg:bbh"
+sqrt_s_tev     = 13.6
+m_h            = 125.4
+unit           = "pb"
+printed        = 0.5213
+printed_native = 0.5213
+native_unit    = "pb"
+source_ref     = "LHCHWG-2024-001 (arXiv:2402.09955)"
+arxiv          = "2402.09955"
+table_ref      = "arXiv:2402.09955 Table 9 (bbH Santander)"
+
+# ============================================================================
+# Non-m_h parameterized process grids (e.g. m_top scans) — checked by xtask
+# ============================================================================
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar_mt_scan"
+sqrt_s_tev     = 13.0
+params         = { m_top = 171.5 }
+unit           = "pb"
+printed        = 857.1
+printed_native = 857.1
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=171.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO m_t +/- 1 GeV variation (PDF4LHC21)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar_mt_scan"
+sqrt_s_tev     = 13.0
+params         = { m_top = 172.5 }
+unit           = "pb"
+printed        = 833.9
+printed_native = 833.9
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO m_t +/- 1 GeV variation (PDF4LHC21)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar_mt_scan"
+sqrt_s_tev     = 13.0
+params         = { m_top = 173.5 }
+unit           = "pb"
+printed        = 811.4
+printed_native = 811.4
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=173.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO m_t +/- 1 GeV variation (PDF4LHC21)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar_mt_scan"
+sqrt_s_tev     = 13.6
+params         = { m_top = 171.5 }
+unit           = "pb"
+printed        = 949.0
+printed_native = 949.0
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=171.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO m_t +/- 1 GeV variation (PDF4LHC21)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar_mt_scan"
+sqrt_s_tev     = 13.6
+params         = { m_top = 172.5 }
+unit           = "pb"
+printed        = 923.6
+printed_native = 923.6
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO m_t +/- 1 GeV variation (PDF4LHC21)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttbar_mt_scan"
+sqrt_s_tev     = 13.6
+params         = { m_top = 173.5 }
+unit           = "pb"
+printed        = 899.0
+printed_native = 899.0
+native_unit    = "pb"
+source_ref     = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=173.5 GeV)"
+doi            = "10.1103/PhysRevLett.110.252004"
+arxiv          = "1303.6254"
+table_ref      = "LHCTopWG TtbarNNLO m_t +/- 1 GeV variation (PDF4LHC21)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz_mt_scan"
+sqrt_s_tev     = 13.0
+params         = { m_top = 172.0 }
+unit           = "pb"
+printed        = 0.87069
+printed_native = 870.69
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL m_t scan (PDF4LHC21, mu_0=H_T/2)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz_mt_scan"
+sqrt_s_tev     = 13.0
+params         = { m_top = 172.5 }
+unit           = "pb"
+printed        = 0.86227
+printed_native = 862.27
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL m_t scan (PDF4LHC21, mu_0=H_T/2)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz_mt_scan"
+sqrt_s_tev     = 13.0
+params         = { m_top = 173.0 }
+unit           = "pb"
+printed        = 0.85646
+printed_native = 856.46
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL m_t scan (PDF4LHC21, mu_0=H_T/2)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz_mt_scan"
+sqrt_s_tev     = 13.6
+params         = { m_top = 172.0 }
+unit           = "pb"
+printed        = 0.97847
+printed_native = 978.47
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL m_t scan (PDF4LHC21, mu_0=H_T/2)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz_mt_scan"
+sqrt_s_tev     = 13.6
+params         = { m_top = 172.5 }
+unit           = "pb"
+printed        = 0.96918
+printed_native = 969.18
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL m_t scan (PDF4LHC21, mu_0=H_T/2)"
+
+[[golden_param]]
+pack           = "lhc-top"
+edition        = "2022.07"
+process        = "lhc-top:ttz_mt_scan"
+sqrt_s_tev     = 13.6
+params         = { m_top = 173.0 }
+unit           = "pb"
+printed        = 0.96078
+printed_native = 960.78
+native_unit    = "fb"
+source_ref     = "Kulesza et al. Eur. Phys. J. C 79 (2019) 249; LHCTopWG TopXRef"
+doi            = "10.1140/epjc/s10052-019-6746-z"
+arxiv          = "1812.08622"
+table_ref      = "LHCTopWG TopXRef ttZ NLO+NNLL m_t scan (PDF4LHC21, mu_0=H_T/2)"
