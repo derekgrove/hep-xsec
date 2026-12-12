@@ -6,15 +6,18 @@ Zero third-party test dependencies: runs cleanly under both
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import subprocess
 import sys
 import tempfile
+import typing
 import unittest
 from pathlib import Path
 
 import hep_xsec as hx
+import hep_xsec._cli as hx_cli
 
 
 CUSTOM_PACK_TOML = """\
@@ -371,6 +374,96 @@ value      = 920.0
         with self.assertRaises(ValueError):
             reg.lookup("order:tt", sqrt_s=13.6)
 
+    def test_load_pack_rejects_path_traversal_and_ignores_extension_table_keys(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / "secret.txt"
+            secret.write_text("TOP_SECRET_MARKER\n1,2\n", encoding="utf-8")
+            sub = root / "sub"
+            sub.mkdir()
+
+            traversal_toml = CUSTOM_PACK_TOML.replace(
+                'table      = "tables/zprime.csv"',
+                'table      = "../secret.txt"',
+            )
+            trav_path = sub / "pack_trav.toml"
+            trav_path.write_text(traversal_toml, encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                hx.load_pack(trav_path)
+            self.assertNotIn("TOP_SECRET_MARKER", str(ctx.exception))
+
+            abs_toml = CUSTOM_PACK_TOML.replace(
+                'table      = "tables/zprime.csv"',
+                'table      = "/etc/passwd"',
+            )
+            abs_path = sub / "pack_abs.toml"
+            abs_path.write_text(abs_toml, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                hx.load_pack(abs_path)
+
+            trav_json = sub / "pack_trav.json"
+            trav_json.write_text(
+                json.dumps(
+                    {
+                        "schema": "xsec-pack/0",
+                        "id": "demo-trav-json",
+                        "edition": "2026.01",
+                        "license": "CC-BY-4.0",
+                        "source": [{"key": "DemoBSM:2026"}],
+                        "process": [
+                            {
+                                "id": "zprime",
+                                "sqrt_s_tev": 13.6,
+                                "cc": "self",
+                                "order": {"qcd": "nnlo", "label": "NNLO"},
+                                "source": "DemoBSM:2026",
+                                "unit": "pb",
+                                "axes": [
+                                    {"name": "m_zp", "unit": "GeV", "scale": "log"}
+                                ],
+                                "interp": "pchip",
+                                "table": "../secret.txt",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError) as ctx_json:
+                hx.load_pack(trav_json)
+            self.assertNotIn("TOP_SECRET_MARKER", str(ctx_json.exception))
+
+            # Pack with x-* extension maps containing `table` must load cleanly!
+            ext_pack_path = sub / "pack_ext.toml"
+            ext_pack_path.write_text(
+                """\
+schema  = "xsec-pack/0"
+id      = "demo-ext"
+edition = "2026.01"
+license = "CC-BY-4.0"
+x-provenance = { table = "Table 1" }
+
+[[source]]
+key = "DemoExt:2026"
+
+[[process]]
+id         = "scalar_ext"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", label = "NNLO" }
+source     = "DemoExt:2026"
+unit       = "pb"
+value      = 12.34
+x-provenance = { table = "Table 2 of arXiv:2402.09955" }
+""",
+                encoding="utf-8",
+            )
+            ext_pack = hx.load_pack(ext_pack_path)
+            self.assertEqual(ext_pack.id, "demo-ext")
+            self.assertEqual(ext_pack.process_ids, ["demo-ext:scalar_ext"])
+
 
 class TestLockAndCatalog(unittest.TestCase):
     def test_lock_determinism_indexing_and_exports(self) -> None:
@@ -568,6 +661,192 @@ source = "Internal note"
             self.assertEqual(cat_from_reg.lock_sha256, cat.lock_sha256)
             self.assertEqual(cat_from_pack.lock_sha256, cat.lock_sha256)
 
+    def test_lock_loads_manifest_overlays_and_rejects_missing_or_traversal(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            overlay_dir = root / "overlays"
+            (overlay_dir / "tables").mkdir(parents=True)
+            (overlay_dir / "tables" / "zprime.csv").write_text(
+                CUSTOM_PACK_CSV, encoding="utf-8"
+            )
+            (overlay_dir / "zprime.toml").write_text(CUSTOM_PACK_TOML, encoding="utf-8")
+
+            manifest_ok = root / "xsec_overlay.toml"
+            manifest_ok.write_text(
+                """\
+schema = "xsec-analysis/0"
+overlays = ["overlays/zprime.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ZP_1500_overlay"
+process = "demo-bsm:zprime"
+params = { m_zp = 1500.0 }
+generator = { xsec_pb = 0.24, source = "genxsec", matching = "none" }
+""",
+                encoding="utf-8",
+            )
+            cat, report = hx.lock(manifest_ok)
+            self.assertEqual(report.denied_count, 0)
+            self.assertAlmostEqual(cat["ZP_1500_overlay"].pb, 0.24, places=12)  # type: ignore[arg-type]
+
+            cat_str, _ = hx.lock(str(manifest_ok))
+            self.assertEqual(cat_str.lock_sha256, cat.lock_sha256)
+
+            # Missing overlay must raise FileNotFoundError.
+            manifest_missing = root / "xsec_missing_overlay.toml"
+            manifest_missing.write_text(
+                """\
+schema = "xsec-analysis/0"
+overlays = ["overlays/does_not_exist.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaises(FileNotFoundError):
+                hx.lock(manifest_missing)
+
+            # Traversal / absolute overlays must raise ValueError.
+            manifest_trav = root / "xsec_trav_overlay.toml"
+            manifest_trav.write_text(
+                """\
+schema = "xsec-analysis/0"
+overlays = ["../outside.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                hx.lock(manifest_trav)
+
+            manifest_abs = root / "xsec_abs_overlay.toml"
+            manifest_abs.write_text(
+                """\
+schema = "xsec-analysis/0"
+overlays = ["/etc/passwd"]
+[defaults]
+sqrt_s_tev = 13.6
+""",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                hx.lock(manifest_abs)
+
+    def test_off_node_samples_resolved_in_catalog_exports_and_tables(self) -> None:
+        # Bundled off-node Higgs sample resolves automatically with registry=None.
+        higgs_manifest = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ggF_offnode"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
+"""
+        cat, report = hx.lock(higgs_manifest)
+        self.assertEqual(report.denied_count, 0)
+        self.assertFalse(cat["ggF_offnode"].exact_node)
+        self.assertIsNone(cat["ggF_offnode"].pb)
+
+        exp_json = json.loads(cat.export_json())
+        self.assertEqual(len(exp_json["samples"]), 1)
+        row = exp_json["samples"][0]
+        self.assertEqual(row["name"], "ggF_offnode")
+        self.assertGreater(row["xsec_pb"], 52.17)
+        self.assertLess(row["xsec_pb"], 52.23)
+
+        exp_csv_lines = [ln for ln in cat.export_csv().splitlines() if ln.strip()]
+        self.assertEqual(len(exp_csv_lines), 2)
+        self.assertTrue(exp_csv_lines[1].startswith("ggF_offnode,"))
+
+        tex = cat.to_latex(format="latex")
+        self.assertIn("ggF\\_offnode", tex)
+        self.assertIn("Factor breakdown", cat.explain())
+
+        # Custom pack off-node sample resolves when custom registry is passed.
+        custom_pack = hx.Pack.from_toml_str(
+            CUSTOM_PACK_TOML, tables={"tables/zprime.csv": CUSTOM_PACK_CSV}
+        )
+        reg = hx.PackRegistry.bundled()
+        reg.mount(custom_pack)
+        zp_manifest = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ZP_1750_off"
+process = "demo-bsm:zprime"
+params = { m_zp = 1750.0 }
+generator = { xsec_pb = 0.11, source = "genxsec", matching = "none" }
+"""
+        zp_cat, zp_rep = hx.lock(zp_manifest, packs=reg)
+        self.assertEqual(zp_rep.denied_count, 0)
+        zp_json = json.loads(zp_cat.export_json(registry=reg))
+        self.assertEqual(len(zp_json["samples"]), 1)
+        self.assertGreater(zp_json["samples"][0]["xsec_pb"], 0.055)
+        self.assertLess(zp_json["samples"][0]["xsec_pb"], 0.240)
+        zp_csv_lines = [
+            ln for ln in zp_cat.export_csv(registry=reg).splitlines() if ln.strip()
+        ]
+        self.assertEqual(len(zp_csv_lines), 2)
+        zp_tex = zp_cat.to_latex(format="markdown", registry=reg)
+        self.assertIn("ZP", zp_tex)
+
+    def test_missing_file_paths_raise_file_not_found_and_default_rel_tol(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            hx.lock("nonexistent_xsec.toml")
+        with self.assertRaises(FileNotFoundError):
+            hx.check_table("nonexistent_table.csv")
+        with self.assertRaises(FileNotFoundError):
+            hx.lock("missing_dir/xsec_manifest")
+
+        # Single-line inline JSON still works without triggering FileNotFoundError.
+        inline_report = json.loads(hx.check_table('{"TT": 923.6}', as_json=True))
+        self.assertEqual(inline_report["findings"], [])
+
+        # Default rel_tol is 1e-4 (5e-4 drift is detected as drift, not match).
+        cat, _ = hx.lock(SAMPLE_MANIFEST_A)
+        exact_pb = cat["TTto2L2Nu_22EE"].pb
+        assert exact_pb is not None
+        drifted_pb = exact_pb * (1.0 + 5e-4)
+        audit_payload = json.loads(
+            hx.check_table(
+                f"name,xsec_pb\nTTto2L2Nu_22EE,{drifted_pb}\n",
+                against=cat,
+                as_json=True,
+            )
+        )
+        self.assertAlmostEqual(audit_payload["rel_tol"], 1e-4, places=15)
+        tt_row = next(
+            r for r in audit_payload["rows"] if r["name"] == "TTto2L2Nu_22EE"
+        )
+        self.assertEqual(tt_row["status"], "drift")
+
+    def test_get_type_hints_python39_compatible_for_all_public_functions(self) -> None:
+        public_funcs = [
+            getattr(hx, name)
+            for name in hx.__all__
+            if inspect.isfunction(getattr(hx, name))
+        ]
+        self.assertGreaterEqual(len(public_funcs), 4)
+        for fn in public_funcs:
+            hints = typing.get_type_hints(fn)
+            self.assertIn("return", hints)
+
+        # Also verify CLI helpers do not use PEP 604 `|` unions at runtime.
+        for fn in (hx_cli.build_parser, hx_cli.main):
+            hints = typing.get_type_hints(fn)
+            self.assertIn("return", hints)
+
 
 class TestCliModule(unittest.TestCase):
     def _run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -581,12 +860,35 @@ class TestCliModule(unittest.TestCase):
     def test_cli_version_packs_and_lookup(self) -> None:
         ver = self._run_cli("--version")
         self.assertEqual(ver.returncode, 0, ver.stderr)
+        self.assertEqual(hx.__version__, "0.1.0")
         self.assertIn(hx.__version__, ver.stdout)
+
+        ver_short = self._run_cli("-V")
+        self.assertEqual(ver_short.returncode, 0, ver_short.stderr)
+        self.assertIn(hx.__version__, ver_short.stdout)
 
         packs = self._run_cli("packs")
         self.assertEqual(packs.returncode, 0, packs.stderr)
         self.assertIn("lhc-top@2022.07", packs.stdout)
         self.assertIn("pdg-br@2026", packs.stdout)
+
+        packs_list = self._run_cli("packs", "list")
+        self.assertEqual(packs_list.returncode, 0, packs_list.stderr)
+        self.assertEqual(packs_list.stdout, packs.stdout)
+
+        packs_show = self._run_cli("packs", "show", "lhc-top@2022.07")
+        self.assertEqual(packs_show.returncode, 0, packs_show.stderr)
+        self.assertIn("Pack:      lhc-top@2022.07", packs_show.stdout)
+        self.assertIn("lhc-top:ttbar", packs_show.stdout)
+
+        packs_show_json = self._run_cli("packs", "show", "lhc-top", "--json")
+        self.assertEqual(packs_show_json.returncode, 0, packs_show_json.stderr)
+        shown = json.loads(packs_show_json.stdout)
+        self.assertEqual(len(shown), 1)
+        self.assertEqual(shown[0]["id"], "lhc-top")
+
+        packs_missing = self._run_cli("packs", "show", "no-such-pack@9999")
+        self.assertEqual(packs_missing.returncode, 1)
 
         lk = self._run_cli("lookup", "lhc-top:ttbar", "--sqrt-s", "13.6")
         self.assertEqual(lk.returncode, 0, lk.stderr)
@@ -659,6 +961,146 @@ class TestCliModule(unittest.TestCase):
             audit_table = f"name,xsec_pb\nTTto2L2Nu_22EE,{cat_a['TTto2L2Nu_22EE'].pb}\n"
             aud = json.loads(hx.check_table(audit_table, against=cat_a, as_json=True))
             self.assertEqual(aud["lock_sha256"], cat_a.lock_sha256)
+
+    def test_cli_check_and_audit_exit_codes_text_and_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "xsec.toml"
+            lockfile = root / "xsec.lock.json"
+            manifest.write_text(SAMPLE_MANIFEST_A, encoding="utf-8")
+
+            res_lock = self._run_cli(
+                "lock", str(manifest), "-o", str(lockfile), "--explain"
+            )
+            self.assertEqual(res_lock.returncode, 0, res_lock.stderr)
+            self.assertIn("Factor breakdown", res_lock.stdout)
+            self.assertIn("anchor=", res_lock.stdout)
+
+            cat = hx.Catalog.from_lock(lockfile)
+            good_csv = root / "good.csv"
+            good_csv.write_text(
+                f"name,xsec_pb\n"
+                f"TTto2L2Nu_22EE,{cat['TTto2L2Nu_22EE'].pb}\n"
+                f"TTtoLNu2Q_22EE,{cat['TTtoLNu2Q_22EE'].pb}\n",
+                encoding="utf-8",
+            )
+            bad_csv = root / "bad.csv"
+            bad_csv.write_text(
+                "name,xsec_pb\n"
+                "ZeroSample,0.0\n"
+                "DupSample,10.0\n"
+                "DupSample,10.0\n",
+                encoding="utf-8",
+            )
+            drifted_csv = root / "drifted.csv"
+            drifted_csv.write_text(
+                f"name,xsec_pb\n"
+                f"TTto2L2Nu_22EE,{(cat['TTto2L2Nu_22EE'].pb or 0.0) * 1.10}\n"
+                f"TTtoLNu2Q_22EE,{cat['TTtoLNu2Q_22EE'].pb}\n",
+                encoding="utf-8",
+            )
+
+            # `check` exit codes: good -> 0, bad -> 1 in BOTH text and --json modes.
+            chk_good_txt = self._run_cli("check", str(good_csv), "-f", "csv")
+            self.assertEqual(chk_good_txt.returncode, 0, chk_good_txt.stdout + chk_good_txt.stderr)
+            chk_good_json = self._run_cli("check", str(good_csv), "--json")
+            self.assertEqual(chk_good_json.returncode, 0, chk_good_json.stdout + chk_good_json.stderr)
+            self.assertEqual(json.loads(chk_good_json.stdout)["findings"], [])
+
+            chk_bad_txt = self._run_cli("check", str(bad_csv))
+            self.assertEqual(chk_bad_txt.returncode, 1, chk_bad_txt.stdout + chk_bad_txt.stderr)
+            self.assertIn("XS001", chk_bad_txt.stdout)
+            chk_bad_json = self._run_cli("check", str(bad_csv), "--json")
+            self.assertEqual(chk_bad_json.returncode, 1, chk_bad_json.stdout + chk_bad_json.stderr)
+            self.assertTrue(len(json.loads(chk_bad_json.stdout)["findings"]) >= 2)
+
+            # `audit` exit codes: good -> 0, drifted -> 1 in BOTH text and --json modes.
+            aud_good_txt = self._run_cli(
+                "audit", str(good_csv), "--against", str(lockfile), "-f", "csv"
+            )
+            self.assertEqual(aud_good_txt.returncode, 0, aud_good_txt.stdout + aud_good_txt.stderr)
+            aud_good_json = self._run_cli(
+                "audit", str(good_csv), "--against", str(lockfile), "--json"
+            )
+            self.assertEqual(aud_good_json.returncode, 0, aud_good_json.stdout + aud_good_json.stderr)
+            self.assertTrue(
+                all(r["status"] == "match" for r in json.loads(aud_good_json.stdout)["rows"])
+            )
+
+            aud_drift_txt = self._run_cli(
+                "audit", str(drifted_csv), "--against", str(lockfile)
+            )
+            self.assertEqual(aud_drift_txt.returncode, 1, aud_drift_txt.stdout + aud_drift_txt.stderr)
+            self.assertIn("DRIFT", aud_drift_txt.stdout)
+            aud_drift_json = self._run_cli(
+                "audit", str(drifted_csv), "--against", str(lockfile), "--json"
+            )
+            self.assertEqual(aud_drift_json.returncode, 1, aud_drift_json.stdout + aud_drift_json.stderr)
+            self.assertTrue(
+                any(r["status"] == "drift" for r in json.loads(aud_drift_json.stdout)["rows"])
+            )
+
+    def test_cli_export_and_table_pack_flag_and_short_format_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tables").mkdir()
+            (root / "tables" / "zprime.csv").write_text(
+                CUSTOM_PACK_CSV, encoding="utf-8"
+            )
+            pack_path = root / "pack.toml"
+            pack_path.write_text(CUSTOM_PACK_TOML, encoding="utf-8")
+
+            manifest = root / "xsec.toml"
+            lockfile = root / "xsec.lock.json"
+            manifest.write_text(
+                """\
+schema = "xsec-analysis/0"
+overlays = ["pack.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ZP_1750_off"
+process = "demo-bsm:zprime"
+params = { m_zp = 1750.0 }
+generator = { xsec_pb = 0.11, source = "genxsec", matching = "none" }
+""",
+                encoding="utf-8",
+            )
+
+            res_lock = self._run_cli("lock", str(manifest), "-o", str(lockfile))
+            self.assertEqual(res_lock.returncode, 0, res_lock.stderr)
+
+            res_exp = self._run_cli(
+                "export", str(lockfile), "-f", "json", "--pack", str(pack_path)
+            )
+            self.assertEqual(res_exp.returncode, 0, res_exp.stderr)
+            exp_data = json.loads(res_exp.stdout)
+            self.assertEqual(len(exp_data["samples"]), 1)
+            self.assertEqual(exp_data["samples"][0]["name"], "ZP_1750_off")
+
+            res_exp_csv = self._run_cli(
+                "export", str(lockfile), "-f", "csv", "--pack", str(pack_path)
+            )
+            self.assertEqual(res_exp_csv.returncode, 0, res_exp_csv.stderr)
+            self.assertIn("ZP_1750_off,", res_exp_csv.stdout)
+
+            res_tbl = self._run_cli(
+                "table", str(lockfile), "-f", "markdown", "--pack", str(pack_path)
+            )
+            self.assertEqual(res_tbl.returncode, 0, res_tbl.stderr)
+            self.assertTrue(
+                "ZP_1750_off" in res_tbl.stdout or "ZP\\_1750\\_off" in res_tbl.stdout,
+                res_tbl.stdout,
+            )
+
+            # Verify -f short flag on diff as well.
+            res_diff = self._run_cli(
+                "diff", str(lockfile), str(lockfile), "-f", "json"
+            )
+            self.assertEqual(res_diff.returncode, 0, res_diff.stderr)
+            diff_data = json.loads(res_diff.stdout)
+            self.assertEqual(diff_data["samples"], [])
 
 
 if __name__ == "__main__":

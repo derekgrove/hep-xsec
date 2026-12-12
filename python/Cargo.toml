@@ -2,7 +2,7 @@
 
 [package]
 name = "hep-xsec-py"
-version = "0.1.0-alpha.0"
+version = "0.1.0"
 description = "Python bindings (abi3-py39) for hep-xsec"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
 repository = "https://gitlab.cern.ch/dgrove/hep-xsec"
@@ -10,6 +10,9 @@ edition = "2021"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
 publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [lib]
 name = "_hep_xsec"

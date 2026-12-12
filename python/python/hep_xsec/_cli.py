@@ -6,19 +6,29 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
-from . import Catalog, PackRegistry, __version__, check_table, diff, load_pack, lock
+from . import (
+    Catalog,
+    PackRegistry,
+    __version__,
+    _check_table_with_status,
+    diff,
+    load_pack,
+    lock,
+)
 
 
-def _build_registry(extra_packs: list[str]) -> PackRegistry:
+def _build_registry(extra_packs: List[str]) -> PackRegistry:
     reg = PackRegistry.bundled()
     for pack_path in extra_packs:
         reg.mount(load_pack(pack_path))
+    reg.check_alias_uniqueness()
     return reg
 
 
-def _parse_params(raw_params: list[str]) -> dict[str, float]:
-    kwargs: dict[str, float] = {}
+def _parse_params(raw_params: List[str]) -> Dict[str, float]:
+    kwargs: Dict[str, float] = {}
     for item in raw_params:
         if "=" not in item:
             raise ValueError(f"--param must be formatted as key=value, got {item!r}")
@@ -27,9 +37,58 @@ def _parse_params(raw_params: list[str]) -> dict[str, float]:
     return kwargs
 
 
+def _print_pack_details(pack: Dict[str, Any]) -> None:
+    print(f"Pack:      {pack['id']}@{pack['edition']}")
+    if "schema" in pack:
+        print(f"Schema:    {pack['schema']}")
+    print(f"License:   {pack['license']}")
+    if pack["superseded_by"]:
+        print(f"Status:    superseded by {pack['superseded_by']}")
+    sources = pack.get("sources", [])
+    if sources:
+        print(f"Sources ({len(sources)}):")
+        for key in sources:
+            print(f"  - {key}")
+    print(f"Processes ({pack['process_count']}):")
+    for pid in pack["process_ids"]:
+        print(f"  - {pid}")
+    if pack["br_count"]:
+        print(f"Branching ratios ({pack['br_count']}):")
+        for bid in pack["br_ids"]:
+            print(f"  - {bid}")
+
+
 def _cmd_packs(ns: argparse.Namespace) -> int:
     reg = _build_registry(ns.pack)
     packs = reg.packs()
+    if ns.action == "show":
+        if not ns.target:
+            raise ValueError("usage: hep-xsec packs show <id[@edition]>")
+        query = ns.target
+        want_ed: Optional[str]
+        if "@" in query:
+            want_id, want_ed = query.split("@", 1)
+        else:
+            want_id, want_ed = query, None
+        matches = [
+            p
+            for p in packs
+            if p["id"] == want_id and (want_ed is None or p["edition"] == want_ed)
+        ]
+        if not matches:
+            raise KeyError(f"no mounted pack matching {query!r}")
+        if ns.json:
+            print(json.dumps(matches, indent=2))
+            return 0
+        for idx, pack in enumerate(matches):
+            if idx > 0:
+                print()
+            _print_pack_details(pack)
+        return 0
+
+    if ns.target is not None:
+        raise ValueError(f"unexpected positional argument {ns.target!r} for 'packs list'")
+
     if ns.json:
         print(json.dumps(packs, indent=2))
         return 0
@@ -90,6 +149,10 @@ def _cmd_lock(ns: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
+    if ns.explain:
+        explain_stream = sys.stderr if (ns.lint_json or ns.output == "-") else sys.stdout
+        explain_stream.write(cat.explain())
+
     if report.denied_count > 0:
         print(
             f"error: lock failed with {report.denied_count} denied lint diagnostic(s)",
@@ -111,11 +174,12 @@ def _cmd_lock(ns: argparse.Namespace) -> int:
 
 
 def _cmd_export(ns: argparse.Namespace) -> int:
+    reg = _build_registry(ns.pack) if ns.pack else None
     cat = Catalog.from_lock(Path(ns.lockfile))
     if ns.format == "json":
-        rendered = cat.export_json() + "\n"
+        rendered = cat.export_json(registry=reg) + "\n"
     else:
-        rendered = cat.export_csv()
+        rendered = cat.export_csv(registry=reg)
 
     if ns.output:
         Path(ns.output).write_text(rendered, encoding="utf-8")
@@ -131,6 +195,7 @@ def _cmd_diff(ns: argparse.Namespace) -> int:
 
 
 def _cmd_table(ns: argparse.Namespace) -> int:
+    reg = _build_registry(ns.pack) if ns.pack else None
     cat = Catalog.from_lock(Path(ns.lockfile))
     rendered = cat.to_latex(
         format=ns.format,
@@ -139,6 +204,7 @@ def _cmd_table(ns: argparse.Namespace) -> int:
         siunitx=ns.siunitx,
         longtable=ns.longtable,
         caption=ns.caption,
+        registry=reg,
     )
     if ns.bib:
         Path(ns.bib).write_text(cat.to_bibtex(), encoding="utf-8")
@@ -150,19 +216,15 @@ def _cmd_table(ns: argparse.Namespace) -> int:
 
 
 def _cmd_check(ns: argparse.Namespace) -> int:
-    rendered = check_table(Path(ns.table), format=ns.format, as_json=ns.json)
+    rendered, has_failure = _check_table_with_status(
+        Path(ns.table), format=ns.format, as_json=ns.json
+    )
     sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
-    if ns.json:
-        payload = json.loads(rendered)
-        has_err = any(
-            f.get("severity") == "deny" for f in payload.get("findings", [])
-        )
-        return 1 if has_err else 0
-    return 1 if "[DENY]" in rendered else 0
+    return 1 if has_failure else 0
 
 
 def _cmd_audit(ns: argparse.Namespace) -> int:
-    rendered = check_table(
+    rendered, has_failure = _check_table_with_status(
         Path(ns.table),
         format=ns.format,
         against=Path(ns.against),
@@ -170,13 +232,7 @@ def _cmd_audit(ns: argparse.Namespace) -> int:
         as_json=ns.json,
     )
     sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
-    if ns.json:
-        payload = json.loads(rendered)
-        has_mismatch = any(
-            r.get("status") != "match" for r in payload.get("rows", [])
-        )
-        return 1 if has_mismatch else 0
-    return 0 if "mismatches: 0" in rendered.lower() else 1
+    return 1 if has_failure else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -185,11 +241,26 @@ def build_parser() -> argparse.ArgumentParser:
         description="Offline-first, typed particle physics cross-section engine.",
     )
     parser.add_argument(
-        "--version", action="version", version=f"hep-xsec {__version__}"
+        "-V", "--version", action="version", version=f"hep-xsec {__version__}"
     )
     sub = parser.add_subparsers(dest="cmd")
 
-    p_packs = sub.add_parser("packs", help="List bundled and mounted reference packs")
+    p_packs = sub.add_parser(
+        "packs", help="List or inspect bundled and mounted reference packs"
+    )
+    p_packs.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=("list", "show"),
+        help="Action to perform (default: list)",
+    )
+    p_packs.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Pack identifier id[@edition] for 'packs show'",
+    )
     p_packs.add_argument(
         "--pack",
         action="append",
@@ -251,6 +322,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Promote all warn lint diagnostics to deny",
     )
     p_lock.add_argument(
+        "--explain",
+        action="store_true",
+        help="Print per-sample multiplicative factor breakdown",
+    )
+    p_lock.add_argument(
         "--lint-json",
         action="store_true",
         help="Emit structured LintReport JSON",
@@ -266,10 +342,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_export.add_argument("lockfile", help="Path to xsec-lock/0 JSON lockfile")
     p_export.add_argument(
+        "-f",
         "--format",
         choices=("json", "csv"),
         required=True,
         help="Export format",
+    )
+    p_export.add_argument(
+        "--pack",
+        action="append",
+        default=[],
+        help="Additional xsec-pack/0 TOML/JSON file to mount for off-node resolution",
     )
     p_export.add_argument(
         "-o",
@@ -282,6 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("old_lock", help="Baseline xsec-lock/0 JSON path")
     p_diff.add_argument("new_lock", help="Updated xsec-lock/0 JSON path")
     p_diff.add_argument(
+        "-f",
         "--format",
         choices=("text", "markdown", "json"),
         default="text",
@@ -293,6 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_table.add_argument("lockfile", help="Path to xsec-lock/0 JSON lockfile")
     p_table.add_argument(
+        "-f",
         "--format",
         choices=("latex", "markdown"),
         default="latex",
@@ -314,6 +399,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_table.add_argument("--longtable", action="store_true", help="Use LaTeX longtable")
     p_table.add_argument("--caption", default=None, help="Custom caption prefix")
     p_table.add_argument("--bib", default=None, help="Write BibTeX references to path")
+    p_table.add_argument(
+        "--pack",
+        action="append",
+        default=[],
+        help="Additional xsec-pack/0 TOML/JSON file to mount for off-node resolution",
+    )
     p_table.add_argument("-o", "--output", default=None, help="Output file path")
 
     p_check = sub.add_parser(
@@ -321,6 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_check.add_argument("table", help="Path to CSV or JSON table")
     p_check.add_argument(
+        "-f",
         "--format",
         choices=("auto", "csv", "json"),
         default="auto",
@@ -334,6 +426,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("table", help="Path to CSV or JSON table")
     p_audit.add_argument("--against", required=True, help="Path to xsec-lock/0 lockfile")
     p_audit.add_argument(
+        "-f",
         "--format",
         choices=("auto", "csv", "json"),
         default="auto",
@@ -350,7 +443,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     ns = parser.parse_args(argv)
     try:

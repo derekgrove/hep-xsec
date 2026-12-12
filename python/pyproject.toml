@@ -11,7 +11,7 @@ license = "MIT OR Apache-2.0"
 authors = [{ name = "Derek Grove", email = "derek.william.grove@cern.ch" }]
 keywords = ["hep", "physics", "cms", "atlas", "cross-section", "lhc"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS :: MacOS X",
@@ -41,7 +41,9 @@ hep-xsec = "hep_xsec._cli:main"
 python-source = "python"
 module-name = "hep_xsec._hep_xsec"
 features = ["pyo3/extension-module"]
+# `cargo package` already ships NOTICE and LICENSES/* in `maturin sdist`;
+# scope the explicit include to `wheel` so sdist does not collide on the same path.
 include = [
-    { path = "../NOTICE", format = "wheel" },
-    { path = "../LICENSES/*", format = "wheel" },
+    { path = "NOTICE", format = "wheel" },
+    { path = "LICENSES/*", format = "wheel" },
 ]

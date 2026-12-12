@@ -38,6 +38,8 @@ jobs:
             echo "Error: tagged commit $GITHUB_SHA is not an ancestor of origin/main" >&2
             exit 1
           fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
       - name: Install Rust toolchain
         run: |
           rustup toolchain install "$RUST" --profile minimal --component rustfmt --component clippy
@@ -101,6 +103,7 @@ jobs:
           cargo clippy --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
       - name: Test workspace & doc tests
         run: |
+          cargo check -p hep-xsec --no-default-features --all-targets
           cargo test --workspace --all-targets
           cargo test --doc --workspace
           cargo test -p hep-xsec --features test-preserve-order
@@ -108,8 +111,10 @@ jobs:
         run: |
           cargo run -p xtask -- verify-packs
           cargo run -p xtask -- generate-schemas --check
-      - name: Build wasm32 target
-        run: cargo build -p hep-xsec --no-default-features --features bundled-packs --target wasm32-unknown-unknown
+      - name: Build wasm32 targets (no default features & bundled packs)
+        run: |
+          cargo build -p hep-xsec --no-default-features --target wasm32-unknown-unknown
+          cargo build -p hep-xsec --no-default-features --features bundled-packs --target wasm32-unknown-unknown
       - name: Dry-run crate packaging
         run: |
           cargo package -p hep-xsec-data
@@ -248,13 +253,20 @@ jobs:
         run: |
           v=$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "hep-xsec-data") | .version')
           cargo publish -p hep-xsec-data
-          # Wait for crates.io index propagation before publishing hep-xsec.
-          for i in $(seq 1 30); do
-            if curl -sf -A "hep-xsec-release" "https://crates.io/api/v1/crates/hep-xsec-data/$v" > /dev/null; then
+          # Wait for crates.io sparse index propagation before publishing hep-xsec.
+          published=0
+          for i in $(seq 1 40); do
+            if curl -sf -A "hep-xsec-release" "https://index.crates.io/he/p-/hep-xsec-data" \
+              | jq -s -e --arg v "$v" 'any(.[]; .vers == $v)' > /dev/null 2>&1; then
+              published=1
               break
             fi
             sleep 3
           done
+          if [ "$published" -ne 1 ]; then
+            echo "Error: timed out waiting for hep-xsec-data $v in crates.io sparse index" >&2
+            exit 1
+          fi
           cargo publish -p hep-xsec
 
   github-release:

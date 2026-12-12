@@ -38,12 +38,16 @@ jobs:
         run: cargo test --doc --workspace
       - name: Test canonical lock determinism with serde_json/preserve_order
         run: cargo test -p hep-xsec --features test-preserve-order
+      - name: Check core crate with --no-default-features
+        run: cargo check -p hep-xsec --no-default-features --all-targets
       - name: Verify bundled physics packs
         run: cargo run -p xtask -- verify-packs
       - name: Verify generated JSON schemas
         run: cargo run -p xtask -- generate-schemas --check
-      - name: Build wasm32 target (bundled packs, no CLI)
-        run: cargo build -p hep-xsec --no-default-features --features bundled-packs --target wasm32-unknown-unknown
+      - name: Build wasm32 targets (no default features & bundled packs)
+        run: |
+          cargo build -p hep-xsec --no-default-features --target wasm32-unknown-unknown
+          cargo build -p hep-xsec --no-default-features --features bundled-packs --target wasm32-unknown-unknown
 
   python:
     strategy:
@@ -76,3 +80,13 @@ jobs:
         run: python -m unittest discover -v tests
       - name: Smoke-test CLI entrypoints
         run: hep-xsec --version && python -m hep_xsec packs
+      - name: Build and smoke-test sdist
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.11'
+        run: |
+          maturin sdist --out dist-sdist -m python/Cargo.toml
+          python -m venv .sdist-venv
+          .sdist-venv/bin/python -m pip install --upgrade pip
+          .sdist-venv/bin/python -m pip install dist-sdist/*.tar.gz
+          .sdist-venv/bin/python -c "import hep_xsec as hx; assert hx.lookup('lhc-top:ttbar', sqrt_s=13.6).pb == 923.6"
+          .sdist-venv/bin/hep-xsec -V
+          rm -rf .sdist-venv dist-sdist
