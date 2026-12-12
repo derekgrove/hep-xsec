@@ -124,15 +124,60 @@ impl Default for LatexOptions {
     }
 }
 
+fn greek_math_macro(ch: char) -> Option<&'static str> {
+    match ch {
+        'α' => Some("\\alpha"),
+        'β' => Some("\\beta"),
+        'γ' => Some("\\gamma"),
+        'δ' => Some("\\delta"),
+        'ε' => Some("\\varepsilon"),
+        'λ' => Some("\\lambda"),
+        'μ' => Some("\\mu"),
+        'ν' => Some("\\nu"),
+        'π' => Some("\\pi"),
+        'ρ' => Some("\\rho"),
+        'σ' => Some("\\sigma"),
+        'τ' => Some("\\tau"),
+        'χ' => Some("\\chi"),
+        'Γ' => Some("\\Gamma"),
+        'Δ' => Some("\\Delta"),
+        'Λ' => Some("\\Lambda"),
+        'Σ' => Some("\\Sigma"),
+        'Ω' => Some("\\Omega"),
+        _ => None,
+    }
+}
+
 /// Escape LaTeX special characters and common physics Unicode symbols in plain text
 /// (sample names, process IDs, captions, footnotes, and provenance labels).
 ///
-/// Uses `\ensuremath{...}` for Greek/math/superscript symbols so the output compiles cleanly
-/// in BOTH text mode and math mode (such as `\mathrm{...}` inside `align*`) under `pdflatex`.
+/// Uses `\ensuremath{...}` for Greek/math/superscript/overbar symbols so the output compiles cleanly
+/// in BOTH text mode and math mode under `pdflatex`.
 /// Never call this on `\cite{...}` keys or raw math-mode expressions.
 pub fn escape_latex(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{0304}' {
+            out.push_str("\\ensuremath{\\bar{}}");
+            continue;
+        }
+        if chars.peek() == Some(&'\u{0304}') {
+            if let Some(mac) = greek_math_macro(ch) {
+                chars.next();
+                let _ = write!(&mut out, "\\ensuremath{{\\bar{{{mac}}}}}");
+                continue;
+            }
+            if ch.is_ascii_alphanumeric() {
+                chars.next();
+                let _ = write!(&mut out, "\\ensuremath{{\\bar{{{ch}}}}}");
+                continue;
+            }
+        }
+        if let Some(mac) = greek_math_macro(ch) {
+            let _ = write!(&mut out, "\\ensuremath{{{mac}}}");
+            continue;
+        }
         match ch {
             '\\' => out.push_str("\\textbackslash{}"),
             '{' => out.push_str("\\{"),
@@ -144,25 +189,6 @@ pub fn escape_latex(s: &str) -> String {
             '$' => out.push_str("\\$"),
             '~' => out.push_str("\\textasciitilde{}"),
             '^' => out.push_str("\\textasciicircum{}"),
-            // Common physics Greek letters
-            'α' => out.push_str("\\ensuremath{\\alpha}"),
-            'β' => out.push_str("\\ensuremath{\\beta}"),
-            'γ' => out.push_str("\\ensuremath{\\gamma}"),
-            'δ' => out.push_str("\\ensuremath{\\delta}"),
-            'ε' => out.push_str("\\ensuremath{\\varepsilon}"),
-            'λ' => out.push_str("\\ensuremath{\\lambda}"),
-            'μ' => out.push_str("\\ensuremath{\\mu}"),
-            'ν' => out.push_str("\\ensuremath{\\nu}"),
-            'π' => out.push_str("\\ensuremath{\\pi}"),
-            'ρ' => out.push_str("\\ensuremath{\\rho}"),
-            'σ' => out.push_str("\\ensuremath{\\sigma}"),
-            'τ' => out.push_str("\\ensuremath{\\tau}"),
-            'χ' => out.push_str("\\ensuremath{\\chi}"),
-            'Γ' => out.push_str("\\ensuremath{\\Gamma}"),
-            'Δ' => out.push_str("\\ensuremath{\\Delta}"),
-            'Λ' => out.push_str("\\ensuremath{\\Lambda}"),
-            'Σ' => out.push_str("\\ensuremath{\\Sigma}"),
-            'Ω' => out.push_str("\\ensuremath{\\Omega}"),
             // Common math operators, relations, arrows, punctuation, and superscripts
             '±' => out.push_str("\\ensuremath{\\pm}"),
             '×' => out.push_str("\\ensuremath{\\times}"),
@@ -210,6 +236,7 @@ pub fn export_table_resolved(
     registry: Option<&PackRegistry>,
     opts: &LatexOptions,
 ) -> Result<String> {
+    crate::ledger::verify_lock_hash(lock)?;
     let resolved = prepare_rows(lock, registry)?;
 
     // Group rows deterministically.
@@ -1029,11 +1056,23 @@ struct RoundedValue {
 /// The central value and both asymmetric uncertainty bounds are always formatted to that exact
 /// same decimal place.
 fn round_consistent(val: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> RoundedValue {
+    const MIN_DISPLAY_REL_UNC: f64 = 5.0e-13;
+
     let Some(rel) = unc else {
         return round_plain(val);
     };
-    let abs_up = val.abs() * rel.up;
-    let abs_dn = val.abs() * rel.down;
+    let eff_rel_up = if rel.up >= MIN_DISPLAY_REL_UNC {
+        rel.up
+    } else {
+        0.0
+    };
+    let eff_rel_dn = if rel.down >= MIN_DISPLAY_REL_UNC {
+        rel.down
+    } else {
+        0.0
+    };
+    let abs_up = val.abs() * eff_rel_up;
+    let abs_dn = val.abs() * eff_rel_dn;
     if (!abs_up.is_finite() || !abs_dn.is_finite()) || (abs_up == 0.0 && abs_dn == 0.0) {
         return round_plain(val);
     }
@@ -1112,6 +1151,10 @@ fn round_consistent(val: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> 
             r_up = normalize_zero(round_to_step(s_up, step));
             r_dn = normalize_zero(round_to_step(s_dn, step));
         }
+    }
+
+    if r_up == 0.0 && r_dn == 0.0 {
+        return round_plain(val);
     }
 
     let decimals = if step_exp < 0 {
@@ -1282,10 +1325,18 @@ fn format_sig_figs(val: f64, sig_figs: i32) -> String {
     if val == 0.0 {
         return "0".to_string();
     }
-    let exp = libm::floor(libm::log10(val.abs())) as i32;
+    let mut exp = libm::floor(libm::log10(val.abs())) as i32;
+    let mut step = libm::pow(10.0, f64::from(exp - (sig_figs - 1)));
+    let mut rounded = normalize_zero(round_to_step(val, step));
+    if rounded != 0.0 {
+        let new_exp = libm::floor(libm::log10(rounded.abs() * (1.0 + 1e-12))) as i32;
+        if new_exp > exp {
+            exp = new_exp;
+            step = libm::pow(10.0, f64::from(exp - (sig_figs - 1)));
+            rounded = normalize_zero(round_to_step(val, step));
+        }
+    }
     let decimals = (sig_figs - 1 - exp).clamp(0, 6) as usize;
-    let step = libm::pow(10.0, f64::from(exp - (sig_figs - 1)));
-    let rounded = normalize_zero(round_to_step(val, step));
     format!("{rounded:.decimals$}")
 }
 
@@ -1420,6 +1471,17 @@ mod tests {
         let plain_carry = format_scalar_latex(9.9996e6, false);
         assert_eq!(plain_carry, "$1.000 \\times 10^{7}$");
 
+        // [m5] format_sig_figs carry preserves exact sig figs (9.9996 -> "10.00", not "10.000").
+        assert_eq!(format_sig_figs(9.9996, 4), "10.00");
+        assert_eq!(format_sig_figs(99.996, 4), "100.0");
+        assert_eq!(format_sig_figs(0.99996, 4), "1.000");
+
+        // [m5] Ultra-tiny relative uncertainty (< 5e-13) falls back cleanly instead of 0.000000000000.
+        let ultra_tiny =
+            format_xsec_latex(100.0, Some(AsymRel::symmetric(1e-14).unwrap()), false, sf2);
+        assert_eq!(ultra_tiny, "$100.0$");
+        assert!(!ultra_tiny.contains("0.000000000000"));
+
         // [P-m4] Markdown escaping escapes underscores so sample names don't italicize.
         assert_eq!(escape_md("TT_2L2Nu_22EE"), "TT\\_2L2Nu\\_22EE");
     }
@@ -1519,6 +1581,10 @@ mod tests {
         assert!(esc.contains("\\ensuremath{{}^{-}}\\ensuremath{{}^{1}}"));
         assert!(esc.contains("\\ensuremath{\\alpha}\\_s"));
         assert!(esc.contains("\\ensuremath{\\approx}"));
+        assert!(esc.contains("\\ensuremath{\\bar{t}}/t\\ensuremath{\\bar{t}}"));
+        assert!(!esc.contains('\u{0304}'));
+        assert_eq!(escape_latex("\u{0304}"), "\\ensuremath{\\bar{}}");
+        assert_eq!(escape_latex("ν\u{0304}"), "\\ensuremath{\\bar{\\nu}}");
         assert!(esc.contains(
             "\\ensuremath{\\chi}\\ensuremath{{}^{2}}--\\ensuremath{\\mu}\\ensuremath{{}^{\\prime}}"
         ));
@@ -1723,6 +1789,7 @@ source = "ARC Review Note"
         for s in fallback_lock.payload.samples.values_mut() {
             s.campaign = None;
         }
+        let fallback_lock = LockFile::from_payload(fallback_lock.payload).unwrap();
         let fb_tex = export_table(
             &fallback_lock,
             &LatexOptions {

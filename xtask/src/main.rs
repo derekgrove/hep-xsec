@@ -255,9 +255,12 @@ mod tests {
                 "samples": {
                     "TTto2L2Nu": {
                         "name": "TTto2L2Nu",
+                        "dataset": "/TTto2L2Nu/Run3Summer22EE/NANOAODSIM",
                         "era": "Summer22EE",
                         "campaign": "Summer22EE",
                         "sqrt_s_gev": 13600,
+                        "process": "lhc-top:ttbar@2026.12",
+                        "params": { "m_top": 172.5 },
                         "xsec_pb": 97.6,
                         "lumi_inv_pb": 26670.0,
                         "sum_gen_weights": 4.2e7,

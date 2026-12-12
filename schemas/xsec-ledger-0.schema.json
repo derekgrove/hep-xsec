@@ -157,6 +157,9 @@
           },
           "type": "object"
         },
+        "dataset": {
+          "type": "string"
+        },
         "era": {
           "minLength": 1,
           "type": "string"
@@ -186,6 +189,15 @@
         },
         "name": {
           "minLength": 1,
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "process": {
           "type": "string"
         },
         "refs": {

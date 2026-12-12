@@ -195,7 +195,7 @@ fn band_bounds(y: f64, down_rel: f64, up_rel: f64, log_y: bool) -> (f64, f64) {
         (raw_hi, raw_lo)
     };
     if log_y && y > 0.0 && lo <= 0.0 {
-        ((y * 1.0e-6).max(1.0e-30), hi.max(y))
+        ((y * 1.0e-6).max(f64::MIN_POSITIVE).min(y), hi.max(y))
     } else {
         (lo, hi)
     }
@@ -487,19 +487,24 @@ pub fn export_fig_process_curve(
         )));
     }
 
-    // 1. Evaluate exact tabulated nodes.
+    // 1. Evaluate tabulated nodes (or N-D slice points when fixed coordinates are off-node).
     let mut node_y = Vec::with_capacity(x_nodes.len());
     let mut node_err_lo = Vec::with_capacity(x_nodes.len());
     let mut node_err_hi = Vec::with_capacity(x_nodes.len());
+    let mut all_nodes_exact = true;
     for &x in &x_nodes {
         let mut params = fixed_params.clone();
         params.insert(axis.name.clone(), x);
         let eval = proc.evaluate(&params)?;
+        if !eval.exact_node {
+            all_nodes_exact = false;
+        }
         let y = eval.xsec.in_unit(opts.unit);
         let tot = eval.unc.total()?;
+        let (lo, hi) = band_bounds(y, tot.down, tot.up, false);
         node_y.push(y);
-        node_err_lo.push(y.abs() * tot.down);
-        node_err_hi.push(y.abs() * tot.up);
+        node_err_lo.push(y - lo);
+        node_err_hi.push(hi - y);
     }
 
     // 2. Evaluate dense curve points.
@@ -536,7 +541,11 @@ pub fn export_fig_process_curve(
     };
 
     let points = vec![PointsLayer {
-        label: "Tabulated nodes".to_string(),
+        label: if all_nodes_exact {
+            "Tabulated nodes".to_string()
+        } else {
+            "Slice points".to_string()
+        },
         x: x_nodes,
         values: node_y,
         errors_lo: node_err_lo,
@@ -602,6 +611,7 @@ pub fn export_fig_process_curve(
 
 struct ResolvedLockPoint {
     name: String,
+    process: Option<String>,
     sqrt_s_gev: u32,
     params: BTreeMap<String, f64>,
     y: f64,
@@ -610,9 +620,58 @@ struct ResolvedLockPoint {
     unc: Option<TheoryUnc>,
 }
 
-/// Detect whether all samples share the same parameter keys with exactly one varying numeric axis.
+/// Extract canonical `(pack_id, slug)` ignoring `@edition` so continuous curves never connect
+/// distinct processes or unanchored samples.
+fn canonical_process_id(proc_ref: Option<&str>) -> Option<(&str, &str)> {
+    let raw = proc_ref?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some((pack, _edition, slug)) = crate::lock::parse_process_edition_ref(raw) {
+        return Some((pack, slug));
+    }
+    if raw.contains('@') {
+        return None;
+    }
+    let (pack, slug) = raw.split_once(':')?;
+    if pack.is_empty() || slug.is_empty() {
+        return None;
+    }
+    Some((pack, slug))
+}
+
+fn has_single_canonical_process(points: &[ResolvedLockPoint]) -> bool {
+    let Some(first) = points
+        .first()
+        .and_then(|p| canonical_process_id(p.process.as_deref()))
+    else {
+        return false;
+    };
+    points
+        .iter()
+        .skip(1)
+        .all(|p| canonical_process_id(p.process.as_deref()) == Some(first))
+}
+
+fn all_coords_strictly_distinct(mut xs: Vec<f64>) -> bool {
+    if xs.len() < 2 {
+        return false;
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.windows(2).all(|w| {
+        let tol = 1e-12 * w[0].abs().max(w[1].abs()).max(1.0);
+        w[1] > w[0] && (w[1] - w[0]) > tol
+    })
+}
+
+/// Detect whether all samples belong to the same canonical process and `sqrt(s)`, share identical
+/// parameter keys with exactly one varying numeric axis, and have strictly distinct x coordinates.
 fn detect_single_varying_param(points: &[ResolvedLockPoint]) -> Option<String> {
-    if points.len() < 2 {
+    if points.len() < 2 || !has_single_canonical_process(points) {
+        return None;
+    }
+    let first_energy = points[0].sqrt_s_gev;
+    if !points.iter().all(|p| p.sqrt_s_gev == first_energy) {
         return None;
     }
     let first_keys: Vec<&String> = points[0].params.keys().collect();
@@ -645,15 +704,19 @@ fn detect_single_varying_param(points: &[ResolvedLockPoint]) -> Option<String> {
             varying.push(k.clone());
         }
     }
-    if varying.len() == 1 {
-        Some(varying.remove(0))
-    } else {
-        None
+    if varying.len() != 1 {
+        return None;
     }
+    let param = varying.remove(0);
+    let xs: Vec<f64> = points.iter().map(|p| p.params[&param]).collect();
+    if !all_coords_strictly_distinct(xs) {
+        return None;
+    }
+    Some(param)
 }
 
 fn detect_varying_sqrt_s(points: &[ResolvedLockPoint]) -> bool {
-    if points.len() < 2 {
+    if points.len() < 2 || !has_single_canonical_process(points) {
         return false;
     }
     let first_params = &points[0].params;
@@ -661,7 +724,7 @@ fn detect_varying_sqrt_s(points: &[ResolvedLockPoint]) -> bool {
         return false;
     }
     let energies: BTreeSet<u32> = points.iter().map(|p| p.sqrt_s_gev).collect();
-    energies.len() >= 2
+    energies.len() == points.len()
 }
 
 /// Emit a `hep-fig curve1d` JSON specification summarizing a [`LockFile`] (plotting against
@@ -672,6 +735,7 @@ pub fn export_fig_lock(
     registry: Option<&PackRegistry>,
     opts: &FigOptions,
 ) -> Result<String> {
+    crate::ledger::verify_lock_hash(lock)?;
     if let Some(reg) = registry {
         lock.verify_lock_packs(reg)?;
     }
@@ -710,13 +774,15 @@ pub fn export_fig_lock(
         let (err_lo, err_hi) = match &unc {
             Some(u) => {
                 let tot = u.total()?;
-                (y.abs() * tot.down, y.abs() * tot.up)
+                let (lo, hi) = band_bounds(y, tot.down, tot.up, false);
+                (y - lo, hi - y)
             }
             None => (0.0, 0.0),
         };
 
         resolved_pts.push(ResolvedLockPoint {
             name: name.clone(),
+            process: sample.process.clone(),
             sqrt_s_gev: sample.sqrt_s_gev,
             params: sample.params.clone(),
             y,
@@ -985,9 +1051,24 @@ points = [
         .unwrap();
         let v: Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(v["x_title"], "m1 [GeV]");
+        assert_eq!(v["points"][0]["label"], "Slice points");
         assert_eq!(v["points"][0]["x"].as_array().unwrap().len(), 2);
         assert!(v["curves"][0]["x"].as_array().unwrap().len() > 2);
         assert!(v["footnote"].as_str().unwrap().contains("10.1000/test2d"));
+
+        // Exact on-node slice keeps "Tabulated nodes" label.
+        let fixed_exact = BTreeMap::from([("m2".to_string(), 50.0)]);
+        let json_exact = export_fig_process_curve(
+            &reg,
+            "test-2d:scan",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &fixed_exact,
+            None,
+            &FigOptions::default(),
+        )
+        .unwrap();
+        let v_exact: Value = serde_json::from_str(&json_exact).unwrap();
+        assert_eq!(v_exact["points"][0]["label"], "Tabulated nodes");
     }
 
     #[cfg(feature = "bundled-packs")]

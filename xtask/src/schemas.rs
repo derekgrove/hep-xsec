@@ -1258,9 +1258,15 @@ fn def_ledger_sample() -> Value {
         "additionalProperties": false,
         "properties": {
             "name": { "type": "string", "minLength": 1 },
+            "dataset": { "type": "string" },
             "era": { "type": "string", "minLength": 1 },
             "campaign": { "type": "string" },
             "sqrt_s_gev": { "type": "integer", "minimum": 50, "maximum": 200000 },
+            "process": { "type": "string" },
+            "params": {
+                "type": "object",
+                "additionalProperties": { "type": "number" }
+            },
             "xsec_pb": { "type": "number" },
             "lumi_inv_pb": { "type": "number", "exclusiveMinimum": 0 },
             "sum_gen_weights": { "type": "number" },

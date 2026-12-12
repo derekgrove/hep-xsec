@@ -381,6 +381,8 @@ pub fn audit_table_against_lock_resolved(
     registry: Option<&crate::lock::PackRegistry>,
     rel_tol: f64,
 ) -> Result<TableAuditReport> {
+    crate::ledger::verify_lock_hash(lock)?;
+
     if !rel_tol.is_finite() || rel_tol < 0.0 {
         return Err(XsecError::InvalidValue {
             field: "rel_tol",
@@ -430,8 +432,11 @@ pub fn audit_table_against_lock_resolved(
         match table_by_name.get(&name) {
             Some(t_list) => {
                 let is_duplicate = t_list.len() > 1;
+                let allow_signed = locked.is_some_and(|s| s.signed);
                 for tr in t_list {
-                    let valid_table = tr.xsec_pb.filter(|v| v.is_finite() && *v > 0.0);
+                    let valid_table = tr
+                        .xsec_pb
+                        .filter(|v| v.is_finite() && (allow_signed || *v > 0.0));
                     if is_duplicate {
                         let ratio = match (valid_table, lock_pb) {
                             (Some(tx), Some(lx)) if lx.is_finite() && lx != 0.0 => Some(tx / lx),
@@ -490,6 +495,14 @@ pub fn audit_table_against_lock_resolved(
                                         lock_xsec_pb: Some(lx),
                                         ratio: Some(ratio),
                                         status,
+                                    });
+                                } else if lx.is_finite() && lx == 0.0 && tx == 0.0 {
+                                    audit_rows.push(TableAuditRow {
+                                        name: name.clone(),
+                                        table_xsec_pb: Some(tx),
+                                        lock_xsec_pb: Some(lx),
+                                        ratio: None,
+                                        status: TableAuditStatus::Match,
                                     });
                                 } else {
                                     audit_rows.push(TableAuditRow {
