@@ -1,0 +1,92 @@
+[
+  {
+    "process_name": "SynthTTto2L2Nu_13p6TeV",
+    "campaign": "Run3Summer22",
+    "dataset": "SYNTH_TTto2L2Nu_Run3Summer22_NANO",
+    "cross_section": "96.82",
+    "total_uncertainty": "2%",
+    "kFactor": "1.15",
+    "filter_efficiency": "1.0",
+    "energy": "13.6",
+    "accuracy": "NLO",
+    "MCM": "SYNTH-Run3Summer22-00001"
+  },
+  {
+    "process_name": "SynthTTto2L2Nu_13p6TeV",
+    "campaign": "Run3Summer22EE",
+    "dataset": "SYNTH_TTto2L2Nu_Run3Summer22EE_NANO",
+    "cross_section": "97.50",
+    "total_uncertainty": "1.95",
+    "kFactor": "",
+    "filter_efficiency": 1.0,
+    "energy": 13.6,
+    "accuracy": "NLO",
+    "MCM": "SYNTH-Run3Summer22EE-00002"
+  },
+  {
+    "process_name": "SynthDYto2L_M50",
+    "campaign": "Run3Summer23",
+    "cross_section": 6225.4,
+    "total_uncertainty": "+-1.5%",
+    "kFactor": "none",
+    "filter_efficiency": "0.985",
+    "energy": 13.6,
+    "accuracy": "NNLO"
+  },
+  {
+    "process_name": "SynthDYto2L_M50",
+    "campaign": "Run3Summer23BPix",
+    "cross_section": "6230.1",
+    "total_uncertainty": 93.45,
+    "kFactor": 1.0,
+    "filter_efficiency": "0.985",
+    "energy": 13.6,
+    "accuracy": "NNLO"
+  },
+  {
+    "process_name": "SynthWJets_UL",
+    "campaign": "RunIISummer20UL16",
+    "cross_section": "61526.7",
+    "total_uncertainty": "3.2%",
+    "kFactor": "1.21",
+    "energy": 13.0,
+    "accuracy": "NNLO"
+  },
+  {
+    "process_name": "SynthWJets_UL",
+    "campaign": "RunIISummer20UL16APV",
+    "cross_section": "61500.0",
+    "total_uncertainty": "3.2%",
+    "kFactor": "1.21",
+    "energy": 13.0,
+    "accuracy": "NNLO"
+  },
+  {
+    "process_name": "SynthBrokenZeroString",
+    "campaign": "Run3Summer22",
+    "cross_section": "0.0",
+    "total_uncertainty": "0.0",
+    "kFactor": "1.0"
+  },
+  {
+    "process_name": "SynthBrokenZeroInt",
+    "campaign": "Run3Summer22",
+    "cross_section": 0,
+    "total_uncertainty": "0%",
+    "kFactor": "1.0"
+  },
+  {
+    "process_name": "SynthBrokenNaN",
+    "campaign": "Run3Summer22",
+    "cross_section": "NaN",
+    "total_uncertainty": "1%",
+    "kFactor": "1.0"
+  },
+  {
+    "process_name": "SynthBrokenNegative",
+    "campaign": "Run3Summer22",
+    "cross_section": "-4.2",
+    "total_uncertainty": "0.2",
+    "kFactor": "1.0"
+  }
+]

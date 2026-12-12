@@ -1,0 +1,23 @@
+# Synthetic ATLAS PMGxsecDB fixture modeling mc15, mc16, mc21, and mc23 campaigns
+# Strictly synthetic data (no real internal ATLAS files).
+# Columns: dataset_number physics_short crossSection genFiltEff kFactor relUncertUP relUncertDOWN generator_name etag
+dataset_number physics_short crossSection genFiltEff kFactor relUncertUP relUncertDOWN generator_name etag
+
+# mc15 / mc16 duplicate DSID with different e-tags and different cross sections
+410470 PhPy8EG_A14_ttbar_hdamp258p75_nonallhad 729.77 0.54382 1.139756 0.048 -0.056 PowhegPythia8EvtGen e6337
+410470 PhPy8EG_A14_ttbar_hdamp258p75_nonallhad 831.76 0.54382 1.000000 0.048 -0.056 PowhegPythia8EvtGen e8514
+
+# mc16 Sherpa V+jets with nan and '-' uncertainty entries
+364156 Sherpa_221_NNPDF30NNLO_Wmunu_MAXHTPTV0_70_CVetoBVeto 19143.0 0.8245 0.9702 nan - Sherpa e5340
+
+# mc21 13.6 TeV single-lepton ttbar and MadGraph FxFx DY
+601229 PhPy8EG_A14_ttbar_hdamp258p75_SingleLep 762.10 0.43840 1.211900 0.035 -0.043 PowhegPythia8EvtGen e8453
+506193 MGPy8EG_FxFx_Zee_3jets_HT2bias 2105.4 1.0000 1.0000 0.025 -0.030 MadGraphPythia8EvtGen_FxFx e8382
+
+# mc23 7-digit DSIDs (e.g. 7000000+ / 9000000+ range)
+9000123 Synthetic7Digit_mc23_Diboson_WW 12.345 0.3125 1.0500 0.021 -0.019 Sherpa e9001
+9000123 Synthetic7Digit_mc23_Diboson_WW 12.890 0.3125 1.0000 0.021 -0.019 Sherpa e9102
+
+# Negative and zero off-shell interference rows (signed = true in xsec-pack/0)
+7008801 Synthetic_ggH_Offshell_Interference_Neg -0.0425 1.0000 1.0000 0.15 -0.18 Sherpa e8550
+7008802 Synthetic_ggH_Offshell_Interference_Zero 0.0 1.0000 1.0000 nan - Sherpa e8551

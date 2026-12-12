@@ -1,0 +1,8 @@
+------------------------------------
+GenXSecAnalyzer (synthetic POWHEG unmatched fixture)
+------------------------------------
+Before matching: total cross section = 9.754e+01 +- 1.420e-01 pb
+Filter efficiency (taking into account weights) = (1.000e+04) / (1.000e+04) = 1.000e+00 +- 0.000e+00
+Filter efficiency (event-level) = (10000) / (10000) = 1.000e+00 +- 0.000e+00
+After filter: final cross section = 9.754e+01 +- 1.420e-01 pb
+After filter: final fraction of events with negative weights = 3.100e-03
