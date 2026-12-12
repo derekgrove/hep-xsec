@@ -466,9 +466,18 @@ pub enum BranchingRatioGrid {
 }
 
 impl BranchingRatio {
-    pub fn evaluate(&self, params: &BTreeMap<String, f64>) -> Result<(f64, TheoryUnc)> {
+    /// Axis parameter name required by this branching ratio, if tabulated on a 1D grid.
+    pub fn axis_name(&self) -> Option<&str> {
         match &self.value {
-            BranchingRatioGrid::Scalar { value, unc } => Ok((*value, unc.clone())),
+            BranchingRatioGrid::Scalar { .. } => None,
+            BranchingRatioGrid::Grid1D { axis, .. } => Some(axis.name.as_str()),
+        }
+    }
+
+    /// Evaluate this branching ratio, returning `(value, unc, exact_node)`.
+    pub fn evaluate_exact(&self, params: &BTreeMap<String, f64>) -> Result<(f64, TheoryUnc, bool)> {
+        match &self.value {
+            BranchingRatioGrid::Scalar { value, unc } => Ok((*value, unc.clone(), true)),
             BranchingRatioGrid::Grid1D {
                 axis,
                 interp,
@@ -495,8 +504,12 @@ impl BranchingRatio {
                     .collect::<Result<_>>()?;
                 let g = Grid1D::new(axis.clone(), *interp, nodes_x.clone(), data)?;
                 let res = g.eval(&self.id.to_string(), x)?;
-                Ok((res.xsec.pb(), res.unc))
+                Ok((res.xsec.pb(), res.unc, res.exact_node))
             }
         }
+    }
+
+    pub fn evaluate(&self, params: &BTreeMap<String, f64>) -> Result<(f64, TheoryUnc)> {
+        self.evaluate_exact(params).map(|(v, u, _)| (v, u))
     }
 }

@@ -110,8 +110,8 @@ pub use glob::{CapturePattern, GlobPattern};
 pub use interp::{DiscreteGrid, Grid1D, RectilinearGrid};
 pub use lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
 pub use lock::{
-    build_lock, lock_strict_checked, LockBuildResult, LockFile, LockOptions, LockPayload,
-    LockedFactors, LockedSample, LookupOutcome, PackRegistry,
+    build_lock, lock_strict_checked, DeferredRecipe, LockBuildResult, LockFile, LockOptions,
+    LockPayload, LockedFactors, LockedSample, LookupOutcome, PackRegistry,
 };
 pub use pack::Pack;
 pub use process::{
@@ -120,7 +120,7 @@ pub use process::{
     ProcessId, QcdOrder, ResumOrder, SourceEntry, SqrtSGeV,
 };
 pub use sample::{
-    AnalysisDefaults, AnalysisManifest, BrTerm, FamilySpec, GeneratorWitness, LintLevel,
+    AnalysisDefaults, AnalysisManifest, BrLiteral, BrTerm, FamilySpec, GeneratorWitness, LintLevel,
     LintSuppression, MatchingScheme, MonotonicityExpect, OverrideSpec, OverrideValue, RouteRule,
     SampleSpec,
 };

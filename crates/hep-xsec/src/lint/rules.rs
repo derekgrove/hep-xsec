@@ -155,6 +155,7 @@ pub struct LintDiagnostic {
 
 /// Record of an explicitly suppressed diagnostic (stored in lockfile and printed as an AN footnote).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SuppressedLint {
     pub code: String,
     pub rule: String,

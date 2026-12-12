@@ -145,6 +145,8 @@ fn match_segments(
     }
 }
 
+const MAX_BRACE_EXPANSIONS: usize = 4096;
+
 fn expand_braces(pattern: &str) -> Result<Vec<String>, String> {
     let bytes = pattern.as_bytes();
     let Some(open) = bytes.iter().position(|&b| b == b'{') else {
@@ -200,6 +202,12 @@ fn expand_braces(pattern: &str) -> Result<Vec<String>, String> {
     let mut results = Vec::new();
     for alt in alternatives {
         let alt_expanded = expand_braces(alt)?;
+        let additional = alt_expanded.len().saturating_mul(suffix_expanded.len());
+        if results.len().saturating_add(additional) > MAX_BRACE_EXPANSIONS {
+            return Err(format!(
+                "glob pattern '{pattern}' exceeds maximum brace expansion limit ({MAX_BRACE_EXPANSIONS})"
+            ));
+        }
         for a in &alt_expanded {
             for s in &suffix_expanded {
                 let mut combined = String::with_capacity(prefix.len() + a.len() + s.len());

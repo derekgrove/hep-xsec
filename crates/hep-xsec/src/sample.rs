@@ -77,12 +77,20 @@ impl GeneratorWitness {
     }
 }
 
+/// Explicit tagged branching-ratio literal inside `br = [...]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrLiteral {
+    pub value: f64,
+    pub source: String,
+}
+
 /// One branching-ratio factor in a binding: either a pack reference (`"pdg-br:w_to_lnu"`) or an explicit tagged literal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BrTerm {
     Ref(String),
-    Literal { value: f64, source: String },
+    Literal(BrLiteral),
 }
 
 /// Optional sample-level inline lint suppression with mandatory justification.
@@ -287,6 +295,15 @@ impl AnalysisManifest {
         }
         if let Some(tev) = m.defaults.sqrt_s_tev {
             SqrtSGeV::from_tev(tev)?;
+        }
+        for ov in &m.overrides {
+            if !ov.expect_rel_tol.is_finite() || ov.expect_rel_tol < 0.0 {
+                return Err(XsecError::InvalidValue {
+                    field: "expect_rel_tol",
+                    value: ov.expect_rel_tol,
+                    reason: "must be finite and >= 0",
+                });
+            }
         }
         Ok(m)
     }

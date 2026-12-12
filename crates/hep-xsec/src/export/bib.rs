@@ -146,7 +146,7 @@ fn synthesize_source_misc(cite_key: &str, src: &SourceEntry, short8: &str) -> St
         let _ = writeln!(
             &mut out,
             "  howpublished = {{\\url{{{}}}}},",
-            escape_bibtex_value(url)
+            escape_bibtex_url(url)
         );
     }
     let _ = writeln!(
@@ -164,10 +164,28 @@ fn synthesize_literal_misc(cite_key: &str, raw_label: &str, short8: &str) -> Str
     )
 }
 
+fn escape_bibtex_url(url: &str) -> String {
+    // Inside verbatim `\url{...}`, underscores, ampersands, tildes, etc. must stay raw
+    // so clickable URLs are preserved; only escape TeX comment/macro/brace breakers.
+    let mut out = String::with_capacity(url.len());
+    for ch in url.chars() {
+        match ch {
+            '{' => out.push_str("\\{"),
+            '}' => out.push_str("\\}"),
+            '%' => out.push_str("\\%"),
+            '#' => out.push_str("\\#"),
+            '\n' | '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn escape_bibtex_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
+            '\\' => out.push_str("\\textbackslash{}"),
             '{' => out.push_str("\\{"),
             '}' => out.push_str("\\}"),
             '%' => out.push_str("\\%"),
@@ -175,6 +193,8 @@ fn escape_bibtex_value(s: &str) -> String {
             '#' => out.push_str("\\#"),
             '$' => out.push_str("\\$"),
             '_' => out.push_str("\\_"),
+            '^' => out.push_str("\\textasciicircum{}"),
+            '~' => out.push_str("\\textasciitilde{}"),
             '\n' | '\r' => out.push(' '),
             c => out.push(c),
         }
@@ -231,6 +251,7 @@ mod tests {
                 xsec_pb: Some(100.0),
                 generator_xsec_pb: None,
                 factors: None,
+                deferred_recipe: None,
                 implied_k: None,
                 unc: None,
                 overridden: true,
@@ -265,5 +286,61 @@ mod tests {
         assert!(pos_audit < pos_czakon && pos_czakon < pos_nobib);
         assert!(bib.contains("eprint = {2501.00001}"));
         assert!(bib.contains("doi = {10.1000/test}"));
+    }
+
+    #[test]
+    fn bibtex_keeps_raw_underscores_in_url_and_escapes_specials_in_values() {
+        let mut sources = BTreeMap::new();
+        sources.insert(
+            "UrlSource:2026".to_string(),
+            SourceEntry {
+                key: r"Special \ ^ ~ _ title".into(),
+                doi: None,
+                arxiv: None,
+                url: Some("https://twiki.cern.ch/twiki/bin/view/LHCPhysics/CERNYellowReportPageAt13TeV_2026".into()),
+                see_also: None,
+                bibtex: None,
+            },
+        );
+        let mut samples = BTreeMap::new();
+        samples.insert(
+            "S1".to_string(),
+            LockedSample {
+                name: "S1".into(),
+                dataset: None,
+                campaign: None,
+                sqrt_s_gev: 13600,
+                process: None,
+                order: None,
+                exact_node: true,
+                params: BTreeMap::new(),
+                xsec_pb: Some(1.0),
+                generator_xsec_pb: None,
+                factors: None,
+                deferred_recipe: None,
+                implied_k: None,
+                unc: None,
+                overridden: false,
+                override_reason: None,
+                refs: vec!["UrlSource:2026".into()],
+            },
+        );
+        let lock = LockFile::from_payload(LockPayload {
+            schema: "xsec-lock/0".into(),
+            packs: BTreeMap::new(),
+            samples,
+            sources,
+            suppressed_lints: Vec::new(),
+        })
+        .unwrap();
+
+        let bib = export_bibtex(&lock);
+        assert!(bib.contains(
+            r"howpublished = {\url{https://twiki.cern.ch/twiki/bin/view/LHCPhysics/CERNYellowReportPageAt13TeV_2026}}"
+        ));
+        assert!(bib.contains(r"\textbackslash{}"));
+        assert!(bib.contains(r"\textasciicircum{}"));
+        assert!(bib.contains(r"\textasciitilde{}"));
+        assert!(bib.contains(r"\_"));
     }
 }

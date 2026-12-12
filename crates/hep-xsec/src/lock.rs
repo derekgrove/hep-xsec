@@ -15,6 +15,7 @@ use crate::unc::TheoryUnc;
 use crate::units::CrossSection;
 
 type PackEntryRef = (String, String, usize);
+type ExclusiveSumKey = (String, u32, Option<String>, Option<String>);
 
 /// In-memory registry of mounted `xsec-pack/0` packs with strict alias-uniqueness enforcement.
 #[derive(Debug, Clone, Default)]
@@ -148,9 +149,8 @@ impl PackRegistry {
 
     pub fn resolve_br(&self, br_id: &str) -> Result<(&Pack, &BranchingRatio)> {
         let Some(hits) = self.br_index.get(br_id) else {
-            return Err(XsecError::UnknownProcess {
+            return Err(XsecError::UnknownBranchingRatio {
                 query: br_id.to_string(),
-                sqrt_s_gev: 0,
             });
         };
         if hits.len() > 1 {
@@ -200,6 +200,7 @@ impl Default for LockOptions {
 
 /// Exact factor decomposition recorded for a locked sample.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockedFactors {
     pub anchor_pb: f64,
     pub br: f64,
@@ -209,13 +210,31 @@ pub struct LockedFactors {
     pub k_ew: f64,
 }
 
+/// Exact unevaluated multiplicative factor recipe persisted on deferred off-node locked samples.
+///
+/// Stores zero transcendental-derived values so `xsec-lock/0` remains bit-identical across
+/// platforms while allowing resolved exporters to reconstruct effective cross sections,
+/// full factor breakdowns, `implied_k`, and combined uncertainties.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeferredRecipe {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub br: Vec<BrTerm>,
+    pub filter_eff: f64,
+    pub multiplicity: f64,
+    pub k_factor: f64,
+    pub k_ew: f64,
+}
+
 /// Locked sample entry inside `xsec-lock/0`.
 ///
-/// Contains **no transcendental-derived numbers** (Decision 10.2): for exact/scalar samples,
-/// `xsec_pb` is the exact product of tabulated nodes and rational/decimal factors. For off-node
-/// grid bindings, `deferred_eval` records the exact query parameters so lock bytes stay bit-identical
+/// Contains **no transcendental-derived numbers** (Decision 10.2): for exact/scalar samples
+/// (and explicit user overrides), `xsec_pb` is exact with zero `libm` transcendentals. For
+/// deferred off-node grid/BR bindings, `xsec_pb`/`factors`/`implied_k`/`unc` are omitted and
+/// `deferred_recipe` records the exact unevaluated factor recipe so lock bytes stay bit-identical
 /// across every platform regardless of `libm`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockedSample {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,6 +255,8 @@ pub struct LockedSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub factors: Option<LockedFactors>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_recipe: Option<DeferredRecipe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implied_k: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unc: Option<TheoryUnc>,
@@ -250,6 +271,7 @@ pub struct LockedSample {
 /// Every map is a `BTreeMap`, guaranteeing identical key ordering even if another crate in the
 /// Cargo workspace enables `serde_json/preserve_order` (RFC Decision 10.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockPayload {
     pub schema: String,
     pub packs: BTreeMap<String, String>,
@@ -260,6 +282,7 @@ pub struct LockPayload {
 
 /// Complete `xsec-lock/0` file with deterministic SHA-256 over the canonical payload bytes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LockFile {
     pub schema: String,
     pub lock_sha256: String,
@@ -323,6 +346,27 @@ pub fn build_lock(
 ) -> Result<LockBuildResult> {
     registry.check_alias_uniqueness()?;
 
+    // Validate that every required pack declared in `manifest.packs` is mounted in `registry`.
+    for req in &manifest.packs {
+        let req_trimmed = req.trim();
+        let matched = match req_trimmed.split_once('@') {
+            Some((want_id, want_ed)) if !want_id.is_empty() && !want_ed.is_empty() => registry
+                .mounted_packs()
+                .any(|p| p.id == want_id && p.edition == want_ed),
+            _ => !req_trimmed.is_empty() && registry.mounted_packs().any(|p| p.id == req_trimmed),
+        };
+        if !matched {
+            let mounted: Vec<String> = registry
+                .mounted_packs()
+                .map(|p| format!("{}@{}", p.id, p.edition))
+                .collect();
+            return Err(XsecError::InvalidAnalysis(format!(
+                "manifest declares required pack '{req}', which is not mounted in registry (mounted: [{}])",
+                mounted.join(", ")
+            )));
+        }
+    }
+
     let mut report = LintReport::default();
 
     // Parse routing globs once.
@@ -360,7 +404,7 @@ pub fn build_lock(
     let mut seen_partitions: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut pdf_schemes: BTreeSet<String> = BTreeSet::new();
     let mut mtop_values: BTreeSet<i64> = BTreeSet::new();
-    let mut exclusive_sums_by_proc: BTreeMap<(String, u32), (f64, f64)> = BTreeMap::new();
+    let mut exclusive_sums_by_proc: BTreeMap<ExclusiveSumKey, (f64, f64)> = BTreeMap::new();
     let mut resolved_xsec_for_family: BTreeMap<String, f64> = BTreeMap::new();
 
     for sample in &manifest.samples {
@@ -556,48 +600,97 @@ pub fn build_lock(
             }
         };
 
-        // Resolve branching ratio product & uncertainties.
+        // Resolve branching ratio product, uncertainties (scaling repeated identical refs linearly
+        // for 100% self-correlation, e.g. BR^2 -> 2 * dBR/BR), exactness, and axis parameters.
         let mut br_product = 1.0f64;
-        let mut br_uncs: Vec<TheoryUnc> = Vec::new();
+        let mut all_br_exact = true;
+        let mut br_axis_names: BTreeSet<String> = BTreeSet::new();
+        let mut br_ref_uncs: BTreeMap<String, (TheoryUnc, usize)> = BTreeMap::new();
         let mut refs: BTreeSet<String> = BTreeSet::new();
         for term in &sample.br {
             match term {
                 BrTerm::Ref(br_id) => {
                     let (br_pack, br_rec) = registry.resolve_br(br_id)?;
                     used_packs.insert((br_pack.id.clone(), br_pack.edition.clone()));
-                    let (v, u) = br_rec.evaluate(&effective_params)?;
+                    if let Some(ax) = br_rec.axis_name() {
+                        br_axis_names.insert(ax.to_string());
+                    }
+                    let (v, u, is_exact) = br_rec.evaluate_exact(&effective_params)?;
+                    if !is_exact {
+                        all_br_exact = false;
+                    }
                     br_product *= v;
-                    br_uncs.push(u);
+                    let canonical_key = format!("{}@{}", br_rec.id, br_pack.edition);
+                    br_ref_uncs
+                        .entry(canonical_key)
+                        .and_modify(|(_, count)| *count += 1)
+                        .or_insert((u, 1));
                     refs.insert(br_rec.source.clone());
                 }
-                BrTerm::Literal { value, source } => {
-                    if !value.is_finite() || *value <= 0.0 || *value > 1.0 {
+                BrTerm::Literal(lit) => {
+                    if !lit.value.is_finite() || lit.value <= 0.0 || lit.value > 1.0 {
                         return Err(XsecError::InvalidValue {
                             field: "br",
-                            value: *value,
+                            value: lit.value,
                             reason: "branching ratio must be in (0, 1]",
                         });
                     }
-                    br_product *= *value;
-                    refs.insert(source.clone());
+                    br_product *= lit.value;
+                    refs.insert(lit.source.clone());
                 }
+            }
+        }
+        let mut br_uncs: Vec<TheoryUnc> = Vec::with_capacity(br_ref_uncs.len());
+        for (u, count) in br_ref_uncs.into_values() {
+            if count > 1 {
+                br_uncs.push(u.scale_linear(count as f64)?);
+            } else {
+                br_uncs.push(u);
             }
         }
         let has_applied_br = !sample.br.is_empty();
         let filter_eff = sample.filter_eff.unwrap_or(1.0);
+        if !filter_eff.is_finite() || filter_eff <= 0.0 || filter_eff > 1.0 {
+            return Err(XsecError::InvalidValue {
+                field: "filter_eff",
+                value: filter_eff,
+                reason: "must be finite and in (0, 1]",
+            });
+        }
         let has_applied_filter = sample.filter_eff.is_some();
         let multiplicity = sample.multiplicity.unwrap_or(1.0);
+        if !multiplicity.is_finite() || multiplicity <= 0.0 {
+            return Err(XsecError::InvalidValue {
+                field: "multiplicity",
+                value: multiplicity,
+                reason: "must be finite and > 0",
+            });
+        }
         let has_applied_mult = sample.multiplicity.is_some();
         let k_factor = sample.k_factor.unwrap_or(1.0);
+        if !k_factor.is_finite() || k_factor <= 0.0 {
+            return Err(XsecError::InvalidValue {
+                field: "k_factor",
+                value: k_factor,
+                reason: "must be finite and > 0",
+            });
+        }
         let has_applied_k = sample.k_factor.is_some();
         let k_ew = sample.k_ew.unwrap_or(1.0);
+        if !k_ew.is_finite() || k_ew <= 0.0 {
+            return Err(XsecError::InvalidValue {
+                field: "k_ew",
+                value: k_ew,
+                reason: "must be finite and > 0",
+            });
+        }
         let has_applied_k_ew = sample.k_ew.is_some();
 
         // Evaluate either Theory-Anchored or Generator-Anchored binding.
         let (
             bound_proc_id,
             bound_order,
-            exact_node,
+            base_exact_node,
             used_params,
             anchor_xsec,
             anchor_unc,
@@ -684,16 +777,29 @@ pub fn build_lock(
 
             if has_applied_br {
                 let entry = exclusive_sums_by_proc
-                    .entry((proc.id.to_string(), sqrt_s.gev()))
+                    .entry((
+                        proc.id.to_string(),
+                        sqrt_s.gev(),
+                        sample.campaign.clone(),
+                        sample.partition.clone(),
+                    ))
                     .or_insert((0.0, eval.xsec.pb()));
                 entry.0 += eval.xsec.pb() * br_product * filter_eff * multiplicity;
             }
 
+            let mut stored_params = proc_params;
+            for ax in &br_axis_names {
+                if let Some(&v) = effective_params.get(ax) {
+                    stored_params.insert(ax.clone(), v);
+                }
+            }
+            let proc_exact = eval.exact_node || matches!(proc.grid, ProcessGrid::Scalar(_));
+
             (
                 Some(format!("{}@{}", proc.id, pack.edition)),
                 Some(proc.order.clone()),
-                eval.exact_node || matches!(proc.grid, ProcessGrid::Scalar(_)),
-                proc_params,
+                proc_exact && all_br_exact,
+                stored_params,
                 Some(eval.xsec),
                 Some(eval.unc),
                 baked,
@@ -707,11 +813,17 @@ pub fn build_lock(
             } else {
                 EwTreatment::None
             };
+            let mut stored_params = BTreeMap::new();
+            for ax in &br_axis_names {
+                if let Some(&v) = effective_params.get(ax) {
+                    stored_params.insert(ax.clone(), v);
+                }
+            }
             (
                 None,
                 None,
-                true,
-                BTreeMap::new(),
+                all_br_exact,
+                stored_params,
                 gen_xsec,
                 None,
                 baked,
@@ -900,21 +1012,8 @@ pub fn build_lock(
             }
         }
 
-        // Combine uncertainties across anchor + BRs (independent quadrature).
-        let combined_unc = match anchor_unc {
-            Some(au) => {
-                let mut refs_unc: Vec<&TheoryUnc> = vec![&au];
-                for u in &br_uncs {
-                    refs_unc.push(u);
-                }
-                if refs_unc.len() == 1 {
-                    Some(au)
-                } else {
-                    Some(TheoryUnc::product_independent(&refs_unc)?)
-                }
-            }
-            None => None,
-        };
+        // Combine uncertainties across anchor + BRs (independent quadrature; repeated BRs already scaled linearly).
+        let combined_unc = combine_anchor_and_br_uncs(anchor_unc, &br_uncs)?;
 
         // Warn on unused inline suppressions (`XS018`).
         for (idx, sup) in sample.allow_lints.iter().enumerate() {
@@ -939,9 +1038,40 @@ pub fn build_lock(
             resolved_xsec_for_family.insert(sample.name.clone(), xs.pb());
         }
 
-        // Decision 10.2: store exact xsec_pb/factors only when exact_node (zero transcendentals in lock!).
-        let (stored_xsec_pb, stored_factors, stored_implied_k) = if exact_node {
+        // Decision 10.2: store exact xsec_pb/factors/unc only when zero transcendentals enter the lock!
+        // - Overridden samples store the exact user override literal (`exact_node = true`, `deferred_recipe = None`);
+        //   if the underlying base process/BR was off-node, omit `factors` and `unc` so zero `libm` floats enter.
+        // - Non-overridden off-node samples omit `xsec_pb`, `factors`, `implied_k`, and `unc`, storing `deferred_recipe`.
+        let (
+            stored_exact_node,
+            stored_xsec_pb,
+            stored_factors,
+            stored_deferred_recipe,
+            stored_implied_k,
+            stored_unc,
+        ) = if overridden {
             (
+                true,
+                final_xsec.map(|x| x.pb()),
+                if base_exact_node {
+                    anchor_xsec.map(|ax| LockedFactors {
+                        anchor_pb: ax.pb(),
+                        br: br_product,
+                        filter_eff,
+                        multiplicity,
+                        k_factor,
+                        k_ew,
+                    })
+                } else {
+                    None
+                },
+                None,
+                implied_k,
+                if base_exact_node { combined_unc } else { None },
+            )
+        } else if base_exact_node {
+            (
+                true,
                 final_xsec.map(|x| x.pb()),
                 anchor_xsec.map(|ax| LockedFactors {
                     anchor_pb: ax.pb(),
@@ -951,10 +1081,25 @@ pub fn build_lock(
                     k_factor,
                     k_ew,
                 }),
+                None,
                 implied_k,
+                combined_unc,
             )
         } else {
-            (None, None, None)
+            (
+                false,
+                None,
+                None,
+                Some(DeferredRecipe {
+                    br: sample.br.clone(),
+                    filter_eff,
+                    multiplicity,
+                    k_factor,
+                    k_ew,
+                }),
+                None,
+                None,
+            )
         };
 
         for r in &refs {
@@ -970,13 +1115,14 @@ pub fn build_lock(
                 sqrt_s_gev: sqrt_s.gev(),
                 process: bound_proc_id,
                 order: bound_order,
-                exact_node,
+                exact_node: stored_exact_node,
                 params: used_params,
                 xsec_pb: stored_xsec_pb,
                 generator_xsec_pb: gen_xsec.map(|g| g.pb()),
                 factors: stored_factors,
+                deferred_recipe: stored_deferred_recipe,
                 implied_k: stored_implied_k,
-                unc: combined_unc,
+                unc: stored_unc,
                 overridden,
                 override_reason,
                 refs: refs.into_iter().collect(),
@@ -1003,9 +1149,21 @@ pub fn build_lock(
         }
     }
 
-    // Check BR closure (`XS012`).
-    for ((proc_id, e), (sum_excl, inclusive)) in exclusive_sums_by_proc {
+    // Check BR closure (`XS012`), scoped per (process, sqrt_s, campaign, partition).
+    for ((proc_id, e, campaign, partition), (sum_excl, inclusive)) in exclusive_sums_by_proc {
         if sum_excl > inclusive * 1.005 {
+            let mut scope_parts = Vec::new();
+            if let Some(c) = campaign {
+                scope_parts.push(format!("campaign={c}"));
+            }
+            if let Some(p) = partition {
+                scope_parts.push(format!("partition={p}"));
+            }
+            let scope = if scope_parts.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", scope_parts.join(", "))
+            };
             emit_lint(
                 &mut report,
                 LintRule::BrClosure,
@@ -1015,7 +1173,7 @@ pub fn build_lock(
                 options.strict,
                 false,
                 format!(
-                    "exclusive samples bound to '{proc_id}' ({} TeV) sum to {sum_excl:.4} pb, exceeding inclusive {inclusive:.4} pb",
+                    "exclusive samples bound to '{proc_id}' ({} TeV{scope}) sum to {sum_excl:.4} pb, exceeding inclusive {inclusive:.4} pb",
                     f64::from(e) / 1000.0
                 ),
             );
@@ -1111,6 +1269,11 @@ pub fn build_lock(
         }
     }
 
+    // Sort suppressed lints deterministically so lock_sha256 is invariant under manifest sample reordering.
+    report.suppressed.sort_by(|a, b| {
+        (&a.sample, &a.code, &a.rule, &a.reason).cmp(&(&b.sample, &b.code, &b.rule, &b.reason))
+    });
+
     let payload = LockPayload {
         schema: "xsec-lock/0".to_string(),
         packs: locked_packs,
@@ -1124,6 +1287,27 @@ pub fn build_lock(
         lock,
         lint_report: report,
     })
+}
+
+pub(crate) fn combine_anchor_and_br_uncs(
+    anchor_unc: Option<TheoryUnc>,
+    br_uncs: &[TheoryUnc],
+) -> Result<Option<TheoryUnc>> {
+    match anchor_unc {
+        Some(au) => {
+            if br_uncs.is_empty() {
+                Ok(Some(au))
+            } else {
+                let mut refs_unc: Vec<&TheoryUnc> = Vec::with_capacity(1 + br_uncs.len());
+                refs_unc.push(&au);
+                for u in br_uncs {
+                    refs_unc.push(u);
+                }
+                Ok(Some(TheoryUnc::product_independent(&refs_unc)?))
+            }
+        }
+        None => Ok(None),
+    }
 }
 
 /// Convenience helper that builds a lockfile and returns `Err(XsecError::LintDenied)` if any `Deny` diagnostic fired.

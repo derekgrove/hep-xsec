@@ -18,7 +18,7 @@ use hep_xsec::import::{
 };
 use hep_xsec::{
     build_lock, AnalysisManifest, LintLevel, LockFile, LockOptions, MatchingScheme, Pack,
-    PackRegistry, SqrtSGeV, XsecError,
+    PackRegistry, SqrtSGeV, TotalRule, XsecError,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -70,8 +70,8 @@ fn cmd_packs(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .is_some_and(|a| matches!(a.as_str(), "-h" | "--help"))
     {
         println!("Usage:");
-        println!("  hep-xsec packs [list] [--pack <path.toml|json> ...]");
-        println!("  hep-xsec packs show <id[@edition]> [--pack <path.toml|json> ...]");
+        println!("  hep-xsec packs [list] [--pack <path.toml|json> ...] [--json]");
+        println!("  hep-xsec packs show <id[@edition]> [--pack <path.toml|json> ...] [--json]");
         return Ok(());
     }
 
@@ -89,15 +89,19 @@ fn cmd_packs(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut pack_paths = Vec::new();
     let mut target: Option<String> = None;
+    let mut as_json = false;
     let mut i = 0;
     while i < rest.len() {
         if let Some((val, step)) = take_flag_value(rest, i, "--pack")? {
             pack_paths.push(PathBuf::from(val));
             i += step;
+        } else if rest[i] == "--json" {
+            as_json = true;
+            i += 1;
         } else if matches!(rest[i].as_str(), "-h" | "--help") {
             println!("Usage:");
-            println!("  hep-xsec packs [list] [--pack <path.toml|json> ...]");
-            println!("  hep-xsec packs show <id[@edition]> [--pack <path.toml|json> ...]");
+            println!("  hep-xsec packs [list] [--pack <path.toml|json> ...] [--json]");
+            println!("  hep-xsec packs show <id[@edition]> [--pack <path.toml|json> ...] [--json]");
             return Ok(());
         } else if rest[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'packs {sub}'", rest[i]).into());
@@ -113,6 +117,12 @@ fn cmd_packs(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     match sub {
         "list" => {
+            if as_json {
+                let items: Vec<serde_json::Value> =
+                    reg.mounted_packs().map(pack_summary_json).collect();
+                println!("{}", serde_json::to_string_pretty(&items)?);
+                return Ok(());
+            }
             for pack in reg.mounted_packs() {
                 let status = pack
                     .superseded_by
@@ -143,6 +153,12 @@ fn cmd_packs(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             if matches.is_empty() {
                 return Err(format!("no mounted pack matching '{query}'").into());
             }
+            if as_json {
+                let items: Vec<serde_json::Value> =
+                    matches.into_iter().map(pack_summary_json).collect();
+                println!("{}", serde_json::to_string_pretty(&items)?);
+                return Ok(());
+            }
             for (idx, pack) in matches.iter().enumerate() {
                 if idx > 0 {
                     println!();
@@ -152,6 +168,42 @@ fn cmd_packs(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         _ => unreachable!(),
+    }
+}
+
+fn pack_summary_json(pack: &Pack) -> serde_json::Value {
+    let process_ids: Vec<String> = pack
+        .processes
+        .iter()
+        .map(|p| p.id.to_string())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let br_ids: Vec<String> = pack
+        .branching_ratios
+        .iter()
+        .map(|b| b.id.to_string())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    serde_json::json!({
+        "id": pack.id,
+        "edition": pack.edition,
+        "license": pack.license,
+        "superseded_by": pack.superseded_by,
+        "process_count": pack.processes.len(),
+        "br_count": pack.branching_ratios.len(),
+        "process_ids": process_ids,
+        "br_ids": br_ids,
+    })
+}
+
+fn total_rule_str(rule: TotalRule) -> &'static str {
+    match rule {
+        TotalRule::Quadrature => "quadrature",
+        TotalRule::Linear => "linear",
+        TotalRule::Envelope => "envelope",
+        TotalRule::Given => "given",
     }
 }
 
@@ -279,14 +331,18 @@ fn cmd_lookup(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "process": out.process.id.to_string(),
             "edition": out.process.edition,
             "sqrt_s_tev": out.process.sqrt_s.tev(),
-            "xsec_pb": out.eval.xsec.pb(),
-            "xsec_fb": out.eval.xsec.fb(),
+            "pb": out.eval.xsec.pb(),
+            "fb": out.eval.xsec.fb(),
+            "nb": out.eval.xsec.nb(),
+            "mb": out.eval.xsec.mb(),
             "unc_down_rel": tot.down,
             "unc_up_rel": tot.up,
-            "order": out.process.order.label,
+            "total_rule": total_rule_str(out.eval.unc.total_rule),
+            "order_label": out.process.order.label,
             "exact_node": out.eval.exact_node,
             "interp_err_pb": out.eval.interp_err_pb,
             "source": out.process.source,
+            "refs": vec![out.process.source.clone()],
         });
         println!("{}", serde_json::to_string_pretty(&obj)?);
         return Ok(());
@@ -339,6 +395,7 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut strict = false;
     let mut explain = false;
     let mut lint_json = false;
+    let mut canonical = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -357,9 +414,12 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         } else if args[i] == "--lint-json" {
             lint_json = true;
             i += 1;
+        } else if args[i] == "--canonical" {
+            canonical = true;
+            i += 1;
         } else if matches!(args[i].as_str(), "-h" | "--help") {
             println!(
-                "Usage: hep-xsec lock [xsec.toml] [-o xsec.lock.json] [--pack <path> ...] [--strict] [--explain] [--lint-json]"
+                "Usage: hep-xsec lock [xsec.toml] [-o xsec.lock.json|-] [--pack <path> ...] [--strict] [--explain] [--lint-json] [--canonical]"
             );
             return Ok(());
         } else if args[i].starts_with('-') {
@@ -377,17 +437,26 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("failed to read '{}': {e}", manifest_path.display()))?;
     let manifest = AnalysisManifest::from_toml_str(&manifest_text)?;
 
-    // Also mount any local overlay pack files declared in `manifest.overlays`.
+    // Mount all local overlay pack files declared in `manifest.overlays`, rejecting path traversal
+    // and failing loudly if any declared overlay is missing.
     let manifest_dir = manifest_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mut all_pack_paths = Vec::new();
     for overlay in &manifest.overlays {
+        validate_relative_subpath(overlay, &manifest_path, "overlay")?;
         let candidate = manifest_dir.join(overlay);
-        if candidate.is_file() {
-            all_pack_paths.push(candidate);
+        if !candidate.is_file() {
+            return Err(format!(
+                "manifest '{}' declares overlay '{}', which does not exist at '{}'",
+                manifest_path.display(),
+                overlay,
+                candidate.display()
+            )
+            .into());
         }
+        all_pack_paths.push(candidate);
     }
     all_pack_paths.extend(pack_paths);
 
@@ -397,9 +466,15 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         ..LockOptions::default()
     };
     let result = build_lock(&manifest, &reg, opts)?;
+    let to_stdout = output_path.as_os_str() == "-";
 
     if lint_json {
-        println!("{}", result.lint_report.to_json_pretty()?);
+        let json = result.lint_report.to_json_pretty()?;
+        if to_stdout {
+            eprintln!("{json}");
+        } else {
+            println!("{json}");
+        }
     } else {
         for diag in &result.lint_report.diagnostics {
             let lvl = match diag.level {
@@ -425,7 +500,7 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     if explain {
         let explanation = format_lock_explain(&result.lock);
-        if lint_json {
+        if lint_json || to_stdout {
             eprint!("{explanation}");
         } else {
             print!("{explanation}");
@@ -437,7 +512,17 @@ fn cmd_lock(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err(Box::new(XsecError::LintDenied { denied }));
     }
 
-    let lock_json = result.lock.to_pretty_json()?;
+    let lock_json = if canonical {
+        result.lock.to_canonical_json()?
+    } else {
+        let mut pretty = result.lock.to_pretty_json()?;
+        pretty.push('\n');
+        pretty
+    };
+    if to_stdout {
+        print!("{lock_json}");
+        return Ok(());
+    }
     write_output_file(&output_path, &lock_json)?;
     let short8: String = result.lock.lock_sha256.chars().take(8).collect();
     let msg = format!(
@@ -813,6 +898,9 @@ fn cmd_import_pmg(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         } else if let Some((val, step)) = take_flag_value(args, i, "--source-key")? {
             source_key = val.to_string();
             i += step;
+        } else if matches!(args[i].as_str(), "-h" | "--help") {
+            println!("Usage: hep-xsec import pmg <path> -o <pack.toml> [--pack-id <id>] [--edition <ed>] [--sqrt-s <TeV>] [--source-key <key>]");
+            return Ok(());
         } else if args[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'import pmg'", args[i]).into());
         } else if input_path.is_none() {
@@ -877,6 +965,9 @@ fn cmd_import_genxsec(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         } else if let Some((val, step)) = take_flag_value(args, i, "--matching")? {
             matching = parse_matching_scheme(val)?;
             i += step;
+        } else if matches!(args[i].as_str(), "-h" | "--help") {
+            println!("Usage: hep-xsec import genxsec <path> -o <pack.toml> [--pack-id <id>] [--edition <ed>] [--process <slug>] [--sqrt-s <TeV>] [--matching none|mlm|fxfx|ckkw|unknown]");
+            return Ok(());
         } else if args[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'import genxsec'", args[i]).into());
         } else if input_path.is_none() {
@@ -930,6 +1021,9 @@ fn cmd_import_xsdb(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 .parse()
                 .map_err(|_| format!("invalid --sqrt-s value '{val}'"))?;
             i += step;
+        } else if matches!(args[i].as_str(), "-h" | "--help") {
+            println!("Usage: hep-xsec import xsdb <path> -o <pack.toml> [--pack-id <id>] [--edition <ed>] [--sqrt-s <TeV>]");
+            return Ok(());
         } else if args[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'import xsdb'", args[i]).into());
         } else if input_path.is_none() {
@@ -987,6 +1081,9 @@ fn cmd_import_susy_wg(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
                 }
             }
             i += step;
+        } else if matches!(args[i].as_str(), "-h" | "--help") {
+            println!("Usage: hep-xsec import susy-wg <path> -o <pack.toml> [--pack-id <id>] [--edition <ed>] [--sqrt-s <TeV>] [--format auto|fuenfundachtzig|hepi]");
+            return Ok(());
         } else if args[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'import susy-wg'", args[i]).into());
         } else if input_path.is_none() {
@@ -1040,6 +1137,9 @@ fn cmd_check(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         } else if args[i] == "--json" {
             as_json = true;
             i += 1;
+        } else if matches!(args[i].as_str(), "-h" | "--help") {
+            println!("Usage: hep-xsec check <table.csv|json> [--format auto|csv|json] [--json]");
+            return Ok(());
         } else if args[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'check'", args[i]).into());
         } else if table_path.is_none() {
@@ -1093,6 +1193,11 @@ fn cmd_audit(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         } else if args[i] == "--json" {
             as_json = true;
             i += 1;
+        } else if matches!(args[i].as_str(), "-h" | "--help") {
+            println!(
+                "Usage: hep-xsec audit <table.csv|json> --against <xsec.lock.json> [--format auto|csv|json] [--rel-tol <f64>] [--json]"
+            );
+            return Ok(());
         } else if args[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'audit'", args[i]).into());
         } else if table_path.is_none() {
@@ -1205,14 +1310,8 @@ fn run_import_susy_wg_stub(
     if let Some(out) = output_path {
         let base_dir = out.parent().unwrap_or_else(|| Path::new("."));
         for (rel_path, csv_content) in &imported.tables {
-            let p = Path::new(rel_path);
-            if p.is_absolute()
-                || p.components()
-                    .any(|c| matches!(c, Component::ParentDir | Component::RootDir))
-            {
-                return Err(format!("unsafe relative CSV table path '{rel_path}'").into());
-            }
-            write_output_file(&base_dir.join(p), csv_content)?;
+            validate_relative_subpath(rel_path, out, "CSV table")?;
+            write_output_file(&base_dir.join(rel_path), csv_content)?;
         }
         write_output_file(out, &imported.pack_toml)?;
         println!(
@@ -1324,20 +1423,8 @@ fn load_pack_from_path(path: &Path) -> Result<Pack, Box<dyn std::error::Error>> 
 
     let mut loaded_tables: BTreeMap<String, String> = BTreeMap::new();
     for rel in rel_tables {
-        let rel_path = Path::new(&rel);
-        if rel_path.is_absolute()
-            || rel_path
-                .components()
-                .any(|c| matches!(c, Component::ParentDir))
-        {
-            return Err(format!(
-                "pack '{}' references disallowed table path '{}'",
-                path.display(),
-                rel
-            )
-            .into());
-        }
-        let full = parent.join(rel_path);
+        validate_relative_subpath(&rel, path, "table")?;
+        let full = parent.join(&rel);
         let csv_text = fs::read_to_string(&full).map_err(|e| {
             format!(
                 "failed to read CSV table '{}' referenced by '{}': {e}",
@@ -1357,22 +1444,45 @@ fn load_pack_from_path(path: &Path) -> Result<Pack, Box<dyn std::error::Error>> 
     Ok(pack)
 }
 
+fn validate_relative_subpath(
+    rel: &str,
+    owner: &Path,
+    kind: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let p = Path::new(rel);
+    if rel.trim().is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!(
+            "'{}' references disallowed {kind} path '{rel}' (must be a clean relative path without '..')",
+            owner.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn collect_table_refs(val: &serde_json::Value, out: &mut BTreeSet<String>) {
-    match val {
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::String(s)) = map.get("table") {
-                out.insert(s.clone());
-            }
-            for v in map.values() {
-                collect_table_refs(v, out);
+    let Some(root) = val.as_object() else {
+        return;
+    };
+    // Only inspect top-level `process[*].table` and `br[*].table`, ignoring `x-*` extension maps.
+    for section in ["process", "br"] {
+        if let Some(serde_json::Value::Array(items)) = root.get(section) {
+            for item in items {
+                if let Some(serde_json::Value::String(s)) =
+                    item.as_object().and_then(|m| m.get("table"))
+                {
+                    out.insert(s.clone());
+                }
             }
         }
-        serde_json::Value::Array(arr) => {
-            for v in arr {
-                collect_table_refs(v, out);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1440,11 +1550,11 @@ fn print_usage() {
     println!("hep-xsec {VERSION} — Offline-first particle physics cross-section toolkit");
     println!();
     println!("Usage:");
-    println!("  hep-xsec packs [list | show <id[@edition]>] [--pack <path> ...]");
+    println!("  hep-xsec packs [list | show <id[@edition]>] [--pack <path> ...] [--json]");
     println!(
         "  hep-xsec lookup <process> --sqrt-s <TeV> [--param k=v ...] [--pack <path> ...] [--json]"
     );
-    println!("  hep-xsec lock [xsec.toml] [-o xsec.lock.json] [--pack <path> ...] [--strict] [--explain] [--lint-json]");
+    println!("  hep-xsec lock [xsec.toml] [-o xsec.lock.json|-] [--pack <path> ...] [--strict] [--explain] [--lint-json] [--canonical]");
     println!("  hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json]");
     println!(
         "  hep-xsec export <xsec.lock.json> --format json|csv [-o <path>] [--pack <path> ...]"
@@ -1740,6 +1850,159 @@ generator = { xsec_pb = 50000.0, source = "lhe", matching = "mlm", lhe_level = t
             "13.6",
             "--pack",
             pmg_out.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        // [R-M5] packs --json, lookup --json, lock -o - --canonical
+        run(&svec(&["packs", "--json"])).unwrap();
+        run(&svec(&["packs", "show", "lhc-top@2022.07", "--json"])).unwrap();
+        run(&svec(&[
+            "lookup",
+            "lhc-top:ttbar",
+            "--sqrt-s",
+            "13.6",
+            "--json",
+        ]))
+        .unwrap();
+        run(&svec(&[
+            "lock",
+            manifest1.to_str().unwrap(),
+            "-o",
+            "-",
+            "--canonical",
+        ]))
+        .unwrap();
+
+        // [R-m3] --help accepted after positional args on import/check/audit
+        run(&svec(&["check", "foo.csv", "--help"])).unwrap();
+        run(&svec(&["audit", "foo.csv", "--help"])).unwrap();
+        run(&svec(&["import", "pmg", "foo.txt", "--help"])).unwrap();
+        run(&svec(&["import", "genxsec", "foo.log", "--help"])).unwrap();
+        run(&svec(&["import", "xsdb", "foo.json", "--help"])).unwrap();
+        run(&svec(&["import", "susy-wg", "foo.json", "--help"])).unwrap();
+
+        // [R-M3] Pack with x-provenance = { table = "..." } must NOT try to open CSV,
+        // while table = "../secret.txt" or absolute path MUST be rejected!
+        let x_ext_pack = pack_dir.join("x_ext_pack.toml");
+        fs::write(
+            &x_ext_pack,
+            r#"
+schema = "xsec-pack/0"
+id = "x-ext-test"
+edition = "2026.01"
+license = "CC0-1.0"
+x-provenance = { table = "Table 1 of arXiv:2402.09955" }
+
+[[source]]
+key = "Custom:2026"
+
+[[process]]
+id = "p1"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "Custom:2026"
+unit = "pb"
+value = 4.2
+x-provenance = { table = "Table 2" }
+"#,
+        )
+        .unwrap();
+        let loaded_ext = load_pack_from_path(&x_ext_pack).unwrap();
+        assert_eq!(loaded_ext.id, "x-ext-test");
+
+        let bad_traversal_pack = pack_dir.join("traversal_pack.toml");
+        fs::write(
+            &bad_traversal_pack,
+            r#"
+schema = "xsec-pack/0"
+id = "trav-test"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "Custom:2026"
+
+[[process]]
+id = "p1"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "Custom:2026"
+unit = "pb"
+axes = [{ name = "m_x", scale = "log" }]
+table = "../secret.csv"
+"#,
+        )
+        .unwrap();
+        assert!(load_pack_from_path(&bad_traversal_pack).is_err());
+
+        // [R-M1] Missing manifest.overlays and parent-dir traversal overlays must fail loudly.
+        let missing_ov_manifest = base.join("missing_overlay.toml");
+        fs::write(
+            &missing_ov_manifest,
+            r#"
+schema = "xsec-analysis/0"
+overlays = ["does_not_exist.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+generator = { xsec_pb = 1.0, source = "genxsec", matching = "none" }
+"#,
+        )
+        .unwrap();
+        assert!(run(&svec(&[
+            "lock",
+            missing_ov_manifest.to_str().unwrap(),
+            "-o",
+            base.join("missing_ov.lock.json").to_str().unwrap(),
+        ]))
+        .is_err());
+
+        let trav_ov_manifest = base.join("trav_overlay.toml");
+        fs::write(
+            &trav_ov_manifest,
+            r#"
+schema = "xsec-analysis/0"
+overlays = ["../escape.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+generator = { xsec_pb = 1.0, source = "genxsec", matching = "none" }
+"#,
+        )
+        .unwrap();
+        assert!(run(&svec(&[
+            "lock",
+            trav_ov_manifest.to_str().unwrap(),
+            "-o",
+            base.join("trav_ov.lock.json").to_str().unwrap(),
+        ]))
+        .is_err());
+
+        // Valid overlay loads and resolves cleanly!
+        let valid_ov_manifest = base.join("valid_overlay.toml");
+        fs::write(
+            &valid_ov_manifest,
+            r#"
+schema = "xsec-analysis/0"
+overlays = ["custom_pack/x_ext_pack.toml"]
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S_ov"
+process = "x-ext-test:p1"
+generator = { xsec_pb = 4.2, source = "genxsec", matching = "none" }
+"#,
+        )
+        .unwrap();
+        run(&svec(&[
+            "lock",
+            valid_ov_manifest.to_str().unwrap(),
+            "-o",
+            base.join("valid_ov.lock.json").to_str().unwrap(),
         ]))
         .unwrap();
 

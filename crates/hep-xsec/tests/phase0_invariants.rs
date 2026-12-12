@@ -84,7 +84,7 @@ generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
     // Pinned cross-build golden digest: proves byte-identity both with and without `serde_json/preserve_order`.
     assert_eq!(
         res_a.lock.lock_sha256,
-        "27e06da11ccfb0d9b95eb5d44430b6a3fb7c00ea0b3793a2f0be9b9eb5eea96f"
+        "ec1f0a524590b4b3b497d1a0435b97fc02e6b74cddabc3f6d7fb60cce74526bd"
     );
 
     // Round-trip SHA-256 verification & tamper detection.
@@ -742,7 +742,7 @@ fn test_11_uncertainty_algebra() {
         .lookup("lhc-higgs-wg:wmh", SqrtSGeV::from_tev(13.6).unwrap(), &mh)
         .unwrap();
 
-    // Shared correlation tag "higgs_vh_scale" adds linearly -> identical relative 0.7% down / 0.4% up!
+    // Shared WH scale correlation tag adds linearly -> identical relative 0.7% down / 0.4% up!
     let terms = [
         ProcessSumTerm {
             pack_id: &wph.pack.id,
