@@ -124,9 +124,12 @@ impl Default for LatexOptions {
     }
 }
 
-/// Escape LaTeX special characters in plain text (sample names, process IDs, captions, footnotes).
+/// Escape LaTeX special characters and common physics Unicode symbols in plain text
+/// (sample names, process IDs, captions, footnotes, and provenance labels).
 ///
-/// Never call this on `\cite{...}` keys or math-mode expressions.
+/// Uses `\ensuremath{...}` for Greek/math/superscript symbols so the output compiles cleanly
+/// in BOTH text mode and math mode (such as `\mathrm{...}` inside `align*`) under `pdflatex`.
+/// Never call this on `\cite{...}` keys or raw math-mode expressions.
 pub fn escape_latex(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -141,6 +144,47 @@ pub fn escape_latex(s: &str) -> String {
             '$' => out.push_str("\\$"),
             '~' => out.push_str("\\textasciitilde{}"),
             '^' => out.push_str("\\textasciicircum{}"),
+            // Common physics Greek letters
+            'α' => out.push_str("\\ensuremath{\\alpha}"),
+            'β' => out.push_str("\\ensuremath{\\beta}"),
+            'γ' => out.push_str("\\ensuremath{\\gamma}"),
+            'δ' => out.push_str("\\ensuremath{\\delta}"),
+            'ε' => out.push_str("\\ensuremath{\\varepsilon}"),
+            'λ' => out.push_str("\\ensuremath{\\lambda}"),
+            'μ' => out.push_str("\\ensuremath{\\mu}"),
+            'ν' => out.push_str("\\ensuremath{\\nu}"),
+            'π' => out.push_str("\\ensuremath{\\pi}"),
+            'ρ' => out.push_str("\\ensuremath{\\rho}"),
+            'σ' => out.push_str("\\ensuremath{\\sigma}"),
+            'τ' => out.push_str("\\ensuremath{\\tau}"),
+            'χ' => out.push_str("\\ensuremath{\\chi}"),
+            'Γ' => out.push_str("\\ensuremath{\\Gamma}"),
+            'Δ' => out.push_str("\\ensuremath{\\Delta}"),
+            'Λ' => out.push_str("\\ensuremath{\\Lambda}"),
+            'Σ' => out.push_str("\\ensuremath{\\Sigma}"),
+            'Ω' => out.push_str("\\ensuremath{\\Omega}"),
+            // Common math operators, relations, arrows, punctuation, and superscripts
+            '±' => out.push_str("\\ensuremath{\\pm}"),
+            '×' => out.push_str("\\ensuremath{\\times}"),
+            '·' => out.push_str("\\ensuremath{\\cdot}"),
+            '≤' => out.push_str("\\ensuremath{\\leq}"),
+            '≥' => out.push_str("\\ensuremath{\\geq}"),
+            '≠' => out.push_str("\\ensuremath{\\neq}"),
+            '≈' => out.push_str("\\ensuremath{\\approx}"),
+            '→' => out.push_str("\\ensuremath{\\to}"),
+            '←' => out.push_str("\\ensuremath{\\leftarrow}"),
+            '√' => out.push_str("\\ensuremath{\\surd}"),
+            '∞' => out.push_str("\\ensuremath{\\infty}"),
+            '–' => out.push_str("--"),
+            '—' => out.push_str("---"),
+            '−' => out.push_str("\\ensuremath{-}"),
+            '′' => out.push_str("\\ensuremath{{}^{\\prime}}"),
+            '⁰' => out.push_str("\\ensuremath{{}^{0}}"),
+            '¹' => out.push_str("\\ensuremath{{}^{1}}"),
+            '²' => out.push_str("\\ensuremath{{}^{2}}"),
+            '³' => out.push_str("\\ensuremath{{}^{3}}"),
+            '⁻' => out.push_str("\\ensuremath{{}^{-}}"),
+            '⁺' => out.push_str("\\ensuremath{{}^{+}}"),
             c => out.push(c),
         }
     }
@@ -242,24 +286,36 @@ pub fn export_table_resolved(
     let unit_layout = determine_unit_layout(&resolved, opts.units);
 
     match opts.format {
-        LatexTableFormat::Latex => Ok(render_latex(
-            lock,
-            &groups,
-            &row_marks,
-            &footnotes,
-            cols,
-            unit_layout,
-            opts,
-        )),
-        LatexTableFormat::Markdown => Ok(render_markdown(
-            lock,
-            &groups,
-            &row_marks,
-            &footnotes,
-            cols,
-            unit_layout,
-            opts,
-        )),
+        LatexTableFormat::Latex => {
+            let mut out = render_latex(
+                lock,
+                &groups,
+                &row_marks,
+                &footnotes,
+                cols,
+                unit_layout,
+                opts,
+            );
+            if opts.provenance_appendix {
+                append_latex_provenance_appendix(&mut out, lock, registry, &groups)?;
+            }
+            Ok(out)
+        }
+        LatexTableFormat::Markdown => {
+            let mut out = render_markdown(
+                lock,
+                &groups,
+                &row_marks,
+                &footnotes,
+                cols,
+                unit_layout,
+                opts,
+            );
+            if opts.provenance_appendix {
+                append_markdown_provenance_appendix(&mut out, lock, registry, &groups)?;
+            }
+            Ok(out)
+        }
     }
 }
 
@@ -604,7 +660,8 @@ fn render_latex(
             let xsec_cell = match r.xsec_pb {
                 Some(xs_pb) => {
                     let val = xs_pb * row_unit.scale_from_pb();
-                    let formatted = format_xsec_latex(val, r.unc_total, opts.siunitx);
+                    let formatted =
+                        format_xsec_latex(val, r.unc_total, opts.siunitx, opts.rounding);
                     if unit_layout.show_per_row_unit() {
                         format!("{formatted}\\,{}", row_unit.label())
                     } else {
@@ -792,7 +849,7 @@ fn render_markdown(
             let xsec_cell = match r.xsec_pb {
                 Some(xs_pb) => {
                     let val = xs_pb * row_unit.scale_from_pb();
-                    let formatted = format_xsec_markdown(val, r.unc_total);
+                    let formatted = format_xsec_markdown(val, r.unc_total, opts.rounding);
                     if unit_layout.show_per_row_unit() {
                         format!("{formatted} {}", row_unit.label())
                     } else {
@@ -881,6 +938,66 @@ fn render_markdown(
     out
 }
 
+fn append_latex_provenance_appendix(
+    out: &mut String,
+    lock: &LockFile,
+    registry: Option<&PackRegistry>,
+    groups: &[(Option<String>, Vec<&PreparedRow<'_>>)],
+) -> Result<()> {
+    out.push('\n');
+    let _ = writeln!(out, "\\subsection*{{Cross-Section Provenance Appendix}}");
+    let _ = writeln!(
+        out,
+        "\\noindent Provenance derivations for lock SHA-256 \\texttt{{{}}}.",
+        lock.lock_sha256
+    );
+    for (_, rows) in groups {
+        for r in rows {
+            let report = r.sample.explain(lock, registry)?;
+            let block = report.render_latex_appendix_block();
+            out.push('\n');
+            if !block.contains("\\subsubsection") {
+                let _ = writeln!(out, "\\subsubsection*{{{}}}", escape_latex(&r.sample.name));
+            }
+            out.push_str(block.trim_end());
+            out.push('\n');
+            if !r.cite_keys.is_empty() && !block.contains("\\cite{") {
+                let _ = writeln!(
+                    out,
+                    "\\noindent Sources: \\cite{{{}}}.",
+                    r.cite_keys.join(",")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn append_markdown_provenance_appendix(
+    out: &mut String,
+    lock: &LockFile,
+    registry: Option<&PackRegistry>,
+    groups: &[(Option<String>, Vec<&PreparedRow<'_>>)],
+) -> Result<()> {
+    out.push('\n');
+    let _ = writeln!(out, "### Cross-Section Provenance Appendix\n");
+    let _ = writeln!(out, "Lock SHA-256: `{}`", lock.lock_sha256);
+    for (_, rows) in groups {
+        for r in rows {
+            let report = r.sample.explain(lock, registry)?;
+            let _ = writeln!(out, "\n#### {}\n", escape_md(&r.sample.name));
+            let _ = writeln!(out, "```text");
+            out.push_str(report.render_text().trim_end());
+            out.push('\n');
+            let _ = writeln!(out, "```");
+            if !r.cite_keys.is_empty() {
+                let _ = writeln!(out, "\nSources: [{}]", r.cite_keys.join(", "));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn effective_k_value(implied_k: Option<f64>, factors: Option<&LockedFactors>) -> Option<f64> {
     if let Some(ik) = implied_k {
         return Some(ik);
@@ -903,10 +1020,15 @@ struct RoundedValue {
     sci_exp: Option<i32>,
 }
 
-/// Round `(val, abs_up, abs_down)` using the HEP/PDG 2-significant-digit uncertainty convention:
-/// round the smaller positive uncertainty to 2 significant digits and format the central value
-/// and both uncertainty bounds to that exact same decimal place.
-fn round_consistent(val: f64, unc: Option<AsymRel>) -> RoundedValue {
+/// Round `(val, abs_up, abs_down)` consistently according to `rounding`:
+/// - [`LatexRounding::SigFig2`]: round the smaller positive uncertainty to 2 significant digits.
+/// - [`LatexRounding::Pdg354`]: apply PDG Rule-354 on the 3 most significant digits `d3` of the
+///   smaller positive uncertainty (`100..=354` -> 2 digits, `355..=949` -> 1 digit,
+///   `950..=999` -> round up to 1000 keeping 2 digits).
+///
+/// The central value and both asymmetric uncertainty bounds are always formatted to that exact
+/// same decimal place.
+fn round_consistent(val: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> RoundedValue {
     let Some(rel) = unc else {
         return round_plain(val);
     };
@@ -937,17 +1059,36 @@ fn round_consistent(val: f64, unc: Option<AsymRel>) -> RoundedValue {
     let mut s_umin = u_min * scale;
 
     let compute_step_exp = |u: f64| -> i32 {
-        let u_exp = libm::floor(libm::log10(u)) as i32;
-        let initial_step_exp = (u_exp - 1).max(-12);
-        let initial_step = libm::pow(10.0, f64::from(initial_step_exp));
-        let r_u = normalize_zero(round_to_step(u, initial_step));
-        if r_u > 0.0 {
-            let new_u_exp = libm::floor(libm::log10(r_u * (1.0 + 1e-12))) as i32;
-            if new_u_exp > u_exp {
-                return (new_u_exp - 1).max(-12);
+        match rounding {
+            LatexRounding::SigFig2 => {
+                let u_exp = libm::floor(libm::log10(u)) as i32;
+                let initial_step_exp = (u_exp - 1).max(-12);
+                let initial_step = libm::pow(10.0, f64::from(initial_step_exp));
+                let r_u = normalize_zero(round_to_step(u, initial_step));
+                if r_u > 0.0 {
+                    let new_u_exp = libm::floor(libm::log10(r_u * (1.0 + 1e-12))) as i32;
+                    if new_u_exp > u_exp {
+                        return (new_u_exp - 1).max(-12);
+                    }
+                }
+                initial_step_exp
+            }
+            LatexRounding::Pdg354 => {
+                let mut u_exp = libm::floor(libm::log10(u)) as i32;
+                let mut d3 = libm::floor(u * libm::pow(10.0, f64::from(2 - u_exp)) + 1e-9) as i32;
+                if d3 < 100 {
+                    u_exp -= 1;
+                    d3 = libm::floor(u * libm::pow(10.0, f64::from(2 - u_exp)) + 1e-9) as i32;
+                }
+                if d3 <= 354 {
+                    (u_exp - 1).max(-12)
+                } else {
+                    // Covers 355..=949 (1 sig fig -> step_exp = u_exp) and 950..=999 / carry
+                    // (round up to 1000 in decade u_exp+1 keeping 2 sig figs -> step_exp = u_exp).
+                    u_exp.max(-12)
+                }
             }
         }
-        initial_step_exp
     };
 
     let mut step_exp = compute_step_exp(s_umin);
@@ -1029,12 +1170,17 @@ fn round_plain(val: f64) -> RoundedValue {
     }
 }
 
-fn format_xsec_latex(val: f64, unc: Option<AsymRel>, siunitx: bool) -> String {
-    let rv = round_consistent(val, unc);
+fn format_xsec_latex(
+    val: f64,
+    unc: Option<AsymRel>,
+    siunitx: bool,
+    rounding: LatexRounding,
+) -> String {
+    let rv = round_consistent(val, unc, rounding);
     match (rv.up, rv.down, rv.sci_exp) {
         (Some(up), Some(dn), None) if up == dn => {
             if siunitx {
-                format!("\\num{{{} \\pm {}}}", rv.central, up)
+                format!("$\\num{{{}}} \\pm \\num{{{}}}$", rv.central, up)
             } else {
                 format!("${} \\pm {}$", rv.central, up)
             }
@@ -1089,8 +1235,8 @@ fn format_xsec_latex(val: f64, unc: Option<AsymRel>, siunitx: bool) -> String {
     }
 }
 
-fn format_xsec_markdown(val: f64, unc: Option<AsymRel>) -> String {
-    let rv = round_consistent(val, unc);
+fn format_xsec_markdown(val: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> String {
+    let rv = round_consistent(val, unc, rounding);
     match (rv.up, rv.down, rv.sci_exp) {
         (Some(up), Some(dn), None) if up == dn => format!("{} +/- {}", rv.central, up),
         (Some(up), Some(dn), Some(p)) if up == dn => {
@@ -1204,8 +1350,9 @@ mod tests {
 
     #[test]
     fn consistent_asymmetric_and_symmetric_rounding() {
+        let sf2 = LatexRounding::SigFig2;
         // Asymmetric: 52.17 with +5.6% (+2.92) / -7.4% (-3.86) -> 2 sig figs on 2.92 -> 1 decimal place.
-        let asym = format_xsec_latex(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()), false);
+        let asym = format_xsec_latex(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()), false, sf2);
         assert_eq!(asym, "$52.2^{+2.9}_{-3.9}$");
 
         // Symmetric: 923.6 with +/- 4.37 -> 2 sig figs -> 1 decimal place.
@@ -1213,20 +1360,27 @@ mod tests {
             923.6,
             Some(AsymRel::symmetric(4.37 / 923.6).unwrap()),
             false,
+            sf2,
         );
         assert_eq!(sym, "$923.6 \\pm 4.4$");
 
-        // siunitx mode for asymmetric and symmetric.
-        let asym_si = format_xsec_latex(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()), true);
+        // siunitx mode for asymmetric and symmetric (compatible with BOTH siunitx v2 and v3!).
+        let asym_si =
+            format_xsec_latex(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()), true, sf2);
         assert_eq!(asym_si, "$\\num{52.2}^{+\\num{2.9}}_{-\\num{3.9}}$");
-        let sym_si =
-            format_xsec_latex(923.6, Some(AsymRel::symmetric(4.37 / 923.6).unwrap()), true);
-        assert_eq!(sym_si, "\\num{923.6 \\pm 4.4}");
+        let sym_si = format_xsec_latex(
+            923.6,
+            Some(AsymRel::symmetric(4.37 / 923.6).unwrap()),
+            true,
+            sf2,
+        );
+        assert_eq!(sym_si, "$\\num{923.6} \\pm \\num{4.4}$");
 
         // Markdown formatting.
-        let asym_md = format_xsec_markdown(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()));
+        let asym_md = format_xsec_markdown(52.17, Some(AsymRel::new(0.074, 0.056).unwrap()), sf2);
         assert_eq!(asym_md, "52.2 +2.9 / -3.9");
-        let sym_md = format_xsec_markdown(923.6, Some(AsymRel::symmetric(4.37 / 923.6).unwrap()));
+        let sym_md =
+            format_xsec_markdown(923.6, Some(AsymRel::symmetric(4.37 / 923.6).unwrap()), sf2);
         assert_eq!(sym_md, "923.6 +/- 4.4");
 
         // [P-M5] siunitx scientific-notation symmetric error must NOT emit invalid `\num{a \pm b e-5}`.
@@ -1234,6 +1388,7 @@ mod tests {
             1.23e-5,
             Some(AsymRel::symmetric(0.15 / 1.23).unwrap()),
             true,
+            sf2,
         );
         assert_eq!(
             sym_sci_si,
@@ -1241,17 +1396,23 @@ mod tests {
         );
 
         // [P-M5] Tiny relative uncertainty must NOT be clamped to 0.000000.
-        let tiny_unc = format_xsec_latex(100.0, Some(AsymRel::symmetric(1e-7).unwrap()), false);
+        let tiny_unc =
+            format_xsec_latex(100.0, Some(AsymRel::symmetric(1e-7).unwrap()), false, sf2);
         assert_eq!(tiny_unc, "$(1.00000000 \\pm 0.00000010) \\times 10^{2}$");
 
         // [P-m2] Rounding carry on u_min keeps 2 sig figs (never 3 sig figs).
-        let carry_1 =
-            format_xsec_latex(50.0, Some(AsymRel::symmetric(0.996 / 50.0).unwrap()), false);
+        let carry_1 = format_xsec_latex(
+            50.0,
+            Some(AsymRel::symmetric(0.996 / 50.0).unwrap()),
+            false,
+            sf2,
+        );
         assert_eq!(carry_1, "$50.0 \\pm 1.0$");
         let carry_10 = format_xsec_latex(
             100.0,
             Some(AsymRel::symmetric(9.99 / 100.0).unwrap()),
             false,
+            sf2,
         );
         assert_eq!(carry_10, "$100 \\pm 10$");
 
@@ -1261,6 +1422,106 @@ mod tests {
 
         // [P-m4] Markdown escaping escapes underscores so sample names don't italicize.
         assert_eq!(escape_md("TT_2L2Nu_22EE"), "TT\\_2L2Nu\\_22EE");
+    }
+
+    #[test]
+    fn pdg_rule_354_rounding_all_three_regimes_and_asymmetric() {
+        let pdg = LatexRounding::Pdg354;
+
+        // 100..=354 -> 2 sig figs
+        assert_eq!(
+            format_xsec_latex(
+                1.2345,
+                Some(AsymRel::symmetric(0.0354 / 1.2345).unwrap()),
+                false,
+                pdg
+            ),
+            "$1.235 \\pm 0.035$"
+        );
+        // 355..=949 -> 1 sig fig
+        assert_eq!(
+            format_xsec_latex(
+                1.2345,
+                Some(AsymRel::symmetric(0.0355 / 1.2345).unwrap()),
+                false,
+                pdg
+            ),
+            "$1.23 \\pm 0.04$"
+        );
+        assert_eq!(
+            format_xsec_latex(
+                923.6,
+                Some(AsymRel::symmetric(4.37 / 923.6).unwrap()),
+                false,
+                pdg
+            ),
+            "$924 \\pm 4$"
+        );
+        assert_eq!(
+            format_xsec_latex(
+                1.2345,
+                Some(AsymRel::symmetric(0.0949 / 1.2345).unwrap()),
+                false,
+                pdg
+            ),
+            "$1.23 \\pm 0.09$"
+        );
+        // 950..=999 -> round up to 1000 keeping 2 sig figs (0.96 -> 1.0, 0.097 -> 0.10)
+        assert_eq!(
+            format_xsec_latex(
+                12.34,
+                Some(AsymRel::symmetric(0.96 / 12.34).unwrap()),
+                false,
+                pdg
+            ),
+            "$12.3 \\pm 1.0$"
+        );
+        assert_eq!(
+            format_xsec_latex(
+                1.234,
+                Some(AsymRel::symmetric(0.097 / 1.234).unwrap()),
+                false,
+                pdg
+            ),
+            "$1.23 \\pm 0.10$"
+        );
+        // Asymmetric bounds rounded to the exact same decimal place as u_min!
+        assert_eq!(
+            format_xsec_latex(
+                52.17,
+                Some(AsymRel::new(0.074, 0.056).unwrap()), // up=2.92 (d3=292 -> 2 figs), dn=3.86
+                false,
+                pdg
+            ),
+            "$52.2^{+2.9}_{-3.9}$"
+        );
+        assert_eq!(
+            format_xsec_latex(
+                100.0,
+                Some(AsymRel::new(0.082, 0.046).unwrap()), // u_min=4.6 (d3=460 -> 1 fig -> integer)
+                false,
+                pdg
+            ),
+            "$100^{+5}_{-8}$"
+        );
+    }
+
+    #[test]
+    fn escape_latex_escapes_physics_unicode_safely() {
+        let raw = "σ(pp → t̄/tt̄) ± Δ ≤ √s = 13.6 TeV (fb⁻¹), α_s ≈ 0.118, χ²–μ′";
+        let esc = escape_latex(raw);
+        assert!(esc.contains("\\ensuremath{\\sigma}"));
+        assert!(esc.contains("\\ensuremath{\\to}"));
+        assert!(esc.contains("\\ensuremath{\\pm}"));
+        assert!(esc.contains("\\ensuremath{\\Delta}"));
+        assert!(esc.contains("\\ensuremath{\\leq}"));
+        assert!(esc.contains("\\ensuremath{\\surd}"));
+        assert!(esc.contains("\\ensuremath{{}^{-}}\\ensuremath{{}^{1}}"));
+        assert!(esc.contains("\\ensuremath{\\alpha}\\_s"));
+        assert!(esc.contains("\\ensuremath{\\approx}"));
+        assert!(esc.contains(
+            "\\ensuremath{\\chi}\\ensuremath{{}^{2}}--\\ensuremath{\\mu}\\ensuremath{{}^{\\prime}}"
+        ));
     }
 
     #[test]
@@ -1449,7 +1710,12 @@ source = "ARC Review Note"
         ));
 
         // 9. Scientific notation check for ultra-small and ultra-large values.
-        let sci_tex = format_xsec_latex(1.234e-5, Some(AsymRel::new(0.15, 0.12).unwrap()), false);
+        let sci_tex = format_xsec_latex(
+            1.234e-5,
+            Some(AsymRel::new(0.15, 0.12).unwrap()),
+            false,
+            LatexRounding::SigFig2,
+        );
         assert!(sci_tex.contains("\\times 10^{-5}"));
 
         // 10. Era grouping falls back to sqrt_s when campaign is absent.
@@ -1466,5 +1732,68 @@ source = "ARC Review Note"
         )
         .unwrap();
         assert!(fb_tex.contains("\\textbf{13.6 TeV}"));
+    }
+
+    #[cfg(feature = "bundled-packs")]
+    #[test]
+    fn provenance_appendix_emits_equations_tables_and_matches_bibtex_1_to_1() {
+        let reg = crate::bundled_registry().unwrap();
+        let manifest = AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TT_2L2Nu"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+
+[[sample]]
+name = "ggF_offnode"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+"#,
+        )
+        .unwrap();
+        let lock = build_lock(&manifest, &reg, LockOptions::default())
+            .unwrap()
+            .lock;
+
+        let opts = LatexOptions::new()
+            .with_siunitx(true)
+            .with_rounding(LatexRounding::Pdg354)
+            .with_provenance_appendix(true);
+        let tex = export_table_resolved(&lock, Some(&reg), &opts).unwrap();
+
+        assert!(tex.contains("\\subsection*{Cross-Section Provenance Appendix}"));
+        assert!(tex.contains("\\begin{align*}"));
+        assert!(tex.contains("\\begin{tabular}{lll}"));
+        assert!(tex.contains("TT\\_2L2Nu"));
+        assert!(tex.contains("ggF\\_offnode"));
+
+        // Every \cite{...} key across BOTH main table and provenance appendix is in cited_keys(lock)!
+        let mut tex_cite_keys = BTreeSet::new();
+        let mut rest = tex.as_str();
+        while let Some(pos) = rest.find("\\cite{") {
+            let after = &rest[pos + 6..];
+            let end = after.find('}').expect("closing brace for \\cite");
+            for key in after[..end].split(',') {
+                tex_cite_keys.insert(key.trim().to_string());
+            }
+            rest = &after[end + 1..];
+        }
+        assert_eq!(tex_cite_keys, cited_keys(&lock));
+
+        // Markdown provenance appendix renders cleanly as well.
+        let md_opts = LatexOptions::new()
+            .with_format(LatexTableFormat::Markdown)
+            .with_provenance_appendix(true);
+        let md = export_table_resolved(&lock, Some(&reg), &md_opts).unwrap();
+        assert!(md.contains("### Cross-Section Provenance Appendix"));
+        assert!(md.contains("#### TT\\_2L2Nu"));
+        assert!(md.contains("#### ggF\\_offnode"));
     }
 }

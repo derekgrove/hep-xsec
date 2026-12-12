@@ -378,7 +378,7 @@ pub fn audit_table_against_lock_resolved(
     input: &str,
     format: TableFormat,
     lock: &LockFile,
-    _registry: Option<&crate::lock::PackRegistry>,
+    registry: Option<&crate::lock::PackRegistry>,
     rel_tol: f64,
 ) -> Result<TableAuditReport> {
     if !rel_tol.is_finite() || rel_tol < 0.0 {
@@ -387,6 +387,26 @@ pub fn audit_table_against_lock_resolved(
             value: rel_tol,
             reason: "must be finite and >= 0",
         });
+    }
+
+    if let Some(reg) = registry {
+        lock.verify_lock_packs(reg)?;
+    }
+
+    let mut resolved_lock_xsecs: BTreeMap<&str, Option<f64>> = BTreeMap::new();
+    for (name, ls) in &lock.payload.samples {
+        let effective_pb = if let Some(xs) = ls.xsec_pb {
+            Some(xs)
+        } else if !ls.overridden {
+            if let Some(reg) = registry {
+                crate::export::json::resolve_off_node_sample(ls, reg)?.map(|r| r.xsec_pb)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        resolved_lock_xsecs.insert(name.as_str(), effective_pb);
     }
 
     let table_rows = parse_table_rows(input, format)?;
@@ -406,13 +426,13 @@ pub fn audit_table_against_lock_resolved(
     let mut audit_rows = Vec::new();
     for name in all_names {
         let locked = lock.payload.samples.get(&name);
+        let lock_pb = resolved_lock_xsecs.get(name.as_str()).copied().flatten();
         match table_by_name.get(&name) {
             Some(t_list) => {
                 let is_duplicate = t_list.len() > 1;
                 for tr in t_list {
                     let valid_table = tr.xsec_pb.filter(|v| v.is_finite() && *v > 0.0);
                     if is_duplicate {
-                        let lock_pb = locked.and_then(|ls| ls.xsec_pb);
                         let ratio = match (valid_table, lock_pb) {
                             (Some(tx), Some(lx)) if lx.is_finite() && lx != 0.0 => Some(tx / lx),
                             _ => None,
@@ -427,11 +447,11 @@ pub fn audit_table_against_lock_resolved(
                         continue;
                     }
                     match (valid_table, locked) {
-                        (None, Some(ls)) => {
+                        (None, Some(_)) => {
                             audit_rows.push(TableAuditRow {
                                 name: name.clone(),
                                 table_xsec_pb: tr.xsec_pb,
-                                lock_xsec_pb: ls.xsec_pb,
+                                lock_xsec_pb: lock_pb,
                                 ratio: None,
                                 status: TableAuditStatus::InvalidTableValue,
                             });
@@ -454,8 +474,8 @@ pub fn audit_table_against_lock_resolved(
                                 status: TableAuditStatus::MissingInLock,
                             });
                         }
-                        (Some(tx), Some(ls)) => {
-                            if let Some(lx) = ls.xsec_pb {
+                        (Some(tx), Some(_)) => {
+                            if let Some(lx) = lock_pb {
                                 if lx.is_finite() && lx != 0.0 {
                                     let ratio = tx / lx;
                                     let rel_diff = (tx - lx).abs() / lx.abs();
@@ -494,11 +514,10 @@ pub fn audit_table_against_lock_resolved(
                 }
             }
             None => {
-                let ls = locked.unwrap();
                 audit_rows.push(TableAuditRow {
                     name,
                     table_xsec_pb: None,
-                    lock_xsec_pb: ls.xsec_pb,
+                    lock_xsec_pb: lock_pb,
                     ratio: None,
                     status: TableAuditStatus::MissingInTable,
                 });
@@ -1733,5 +1752,63 @@ TooFewCells
                     && f.code == "TBL_COLUMN_COUNT_MISMATCH"
             }));
         }
+    }
+
+    #[cfg(feature = "bundled-packs")]
+    #[test]
+    fn audit_table_against_lock_resolved_evaluates_off_node_samples() {
+        let reg = crate::bundled_registry().unwrap();
+        let manifest = AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TT_exact"
+process = "lhc-top:ttbar"
+
+[[sample]]
+name = "ggF_offnode"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+"#,
+        )
+        .unwrap();
+        let lock = build_lock(&manifest, &reg, LockOptions::default())
+            .unwrap()
+            .lock;
+        assert!(lock.payload.samples["ggF_offnode"].xsec_pb.is_none());
+
+        // Export resolved JSON (contains both exact + interpolated off-node value) and audit!
+        let exp_json = crate::export::export_json_resolved(&lock, &reg).unwrap();
+
+        // Without registry: deferred off-node sample cannot resolve -> Drift with lock_xsec_pb=None.
+        let unres =
+            audit_table_against_lock_resolved(&exp_json, TableFormat::Json, &lock, None, 1e-6)
+                .unwrap();
+        assert!(unres.has_mismatches());
+        let off_unres = unres.rows.iter().find(|r| r.name == "ggF_offnode").unwrap();
+        assert_eq!(off_unres.status, TableAuditStatus::Drift);
+        assert!(off_unres.lock_xsec_pb.is_none());
+
+        // With registry: off-node sample resolves cleanly and matches within rel_tol!
+        let res = audit_table_against_lock_resolved(
+            &exp_json,
+            TableFormat::Json,
+            &lock,
+            Some(&reg),
+            1e-9,
+        )
+        .unwrap();
+        assert!(
+            !res.has_mismatches(),
+            "unexpected mismatches: {:?}",
+            res.rows
+        );
+        let off_res = res.rows.iter().find(|r| r.name == "ggF_offnode").unwrap();
+        assert_eq!(off_res.status, TableAuditStatus::Match);
+        assert!((off_res.lock_xsec_pb.unwrap() - 52.20).abs() < 0.01);
+        assert!((off_res.ratio.unwrap() - 1.0).abs() < 1e-9);
     }
 }
