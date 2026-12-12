@@ -2,29 +2,30 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::ops::Deref;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hep_xsec::cli::{about_json_value, run_cli_args};
 use hep_xsec::diff::{diff_locks, DiffFormat};
 use hep_xsec::export::{
     build_combine_from_ledger, build_combine_from_lock, export_bibtex, export_combine_datacard,
     export_combine_json, export_correctionlib_ledger, export_correctionlib_lock,
-    export_correctionlib_reweight, export_fig_lock, export_fig_process_curve,
-    export_table_resolved, CombineOptions, FigOptions, LatexGroupBy, LatexOptions, LatexRounding,
-    LatexTableFormat, LatexUnits,
+    export_correctionlib_reweight, export_fig_lock, export_fig_process_curve, export_ledger_csv,
+    export_ledger_json, export_table_resolved, CombineOptions, FigOptions, LatexGroupBy,
+    LatexOptions, LatexRounding, LatexTableFormat, LatexUnits,
 };
-use hep_xsec::import::{audit_table_against_lock_resolved, check_table_str, TableFormat};
+use hep_xsec::import::{audit_table_against_lock_full, check_table_str, TableFormat};
 use hep_xsec::provenance::{Derivation, DerivedOp, ExplainReport, UncDerivation};
 use hep_xsec::{
-    build_ledger, build_lock, export, plan_ledger_reweight, plan_reweight, AnalysisManifest,
-    AsymRel, CorrelatedYieldShift, CrossSection, LedgerManifest, LedgerOptions, LedgerSample,
-    LintDiagnostic, LintLevel, LintReport, LockFile, LockOptions, LockedSample, LookupOutcome,
-    NormLedger, Pack, PackRegistry, ProvenanceSumTerm, ReweightEntry, ReweightKind, ReweightPlan,
-    ReweightStatus, SignedNormPolicy, SqrtSGeV, SuppressedLint, TheoryUnc, TotalRule, UncComponent,
-    XsecError, XsecUnit, YieldShift,
+    build_ledger, build_lock, export, plan_ledger_reweight_with_options,
+    plan_reweight_with_options, AnalysisManifest, AsymRel, CorrelatedYieldShift, CrossSection,
+    LedgerManifest, LedgerOptions, LedgerSample, LintDiagnostic, LintLevel, LintReport, LockFile,
+    LockOptions, LockedSample, LookupOutcome, NormLedger, Pack, PackRegistry, ProvenanceSumTerm,
+    ReweightEntry, ReweightKind, ReweightOptions, ReweightPlan, ReweightStatus, SignedNormPolicy,
+    SqrtSGeV, SuppressedLint, TheoryUnc, TotalRule, UncComponent, XsecError, XsecUnit, YieldShift,
 };
-use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyValueError};
+use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyAny, PyDict, PyList, PyTuple, PyType};
@@ -44,9 +45,12 @@ struct ExceptionTypes {
     invalid_lock: Py<PyType>,
     invalid_ledger: Py<PyType>,
     ledger_lock_mismatch: Py<PyType>,
+    invalid_reweight_plan: Py<PyType>,
     reweight_blocked: Py<PyType>,
     export_error: Py<PyType>,
     lint_denied: Py<PyType>,
+    table_audit_error: Py<PyType>,
+    lint_warning: Py<PyType>,
 }
 
 static EXCEPTIONS: PyOnceLock<ExceptionTypes> = PyOnceLock::new();
@@ -98,6 +102,10 @@ class LedgerLockMismatchError(InvalidLedgerError):
     """Raised when a ledger's pinned lock_sha256 disagrees with the target lockfile."""
 
 
+class InvalidReweightPlanError(XsecError):
+    """Raised when an xsec-reweight/0 document fails parsing, SHA-256 verification, or validation."""
+
+
 class ReweightBlockedError(XsecError):
     """Raised when a reweight export is blocked by one or more must_reskim samples."""
 
@@ -128,6 +136,24 @@ class LintDeniedError(XsecError):
 
     def __setstate__(self, state):
         self.report = state.get("report")
+
+
+class TableAuditError(XsecError):
+    """Raised when table checking or lockfile auditing detects errors or mismatches."""
+
+    def __init__(self, message="", *, report=None):
+        super().__init__(message)
+        self.report = message if report is None else report
+
+    def __reduce__(self):
+        return (self.__class__, self.args, {"report": self.report})
+
+    def __setstate__(self, state):
+        self.report = state.get("report", "")
+
+
+class XsecLintWarning(UserWarning):
+    """Warning emitted for warn-level lint diagnostics during lock or ledger compilation."""
 "#;
 
 fn get_exception_type(ns: &Bound<'_, PyDict>, name: &str) -> PyResult<Py<PyType>> {
@@ -153,9 +179,12 @@ fn exceptions(py: Python<'_>) -> PyResult<&'static ExceptionTypes> {
             invalid_lock: get_exception_type(&ns, "InvalidLockError")?,
             invalid_ledger: get_exception_type(&ns, "InvalidLedgerError")?,
             ledger_lock_mismatch: get_exception_type(&ns, "LedgerLockMismatchError")?,
+            invalid_reweight_plan: get_exception_type(&ns, "InvalidReweightPlanError")?,
             reweight_blocked: get_exception_type(&ns, "ReweightBlockedError")?,
             export_error: get_exception_type(&ns, "ExportError")?,
             lint_denied: get_exception_type(&ns, "LintDeniedError")?,
+            table_audit_error: get_exception_type(&ns, "TableAuditError")?,
+            lint_warning: get_exception_type(&ns, "XsecLintWarning")?,
         })
     })
 }
@@ -196,6 +225,9 @@ fn map_err_py(py: Python<'_>, err: XsecError) -> PyErr {
         XsecError::LedgerLockMismatch { .. } => {
             PyErr::from_type(exc.ledger_lock_mismatch.bind(py).clone(), (msg,))
         }
+        XsecError::InvalidReweightPlan(_) => {
+            PyErr::from_type(exc.invalid_reweight_plan.bind(py).clone(), (msg,))
+        }
         XsecError::ReweightBlocked { samples, .. } => {
             let cls = exc.reweight_blocked.bind(py);
             let kwargs = PyDict::new(py);
@@ -222,6 +254,43 @@ fn invalid_value_err(msg: impl Into<String>) -> PyErr {
         Ok(exc) => PyErr::from_type(exc.invalid_value.bind(py).clone(), (msg,)),
         Err(_) => PyValueError::new_err(msg),
     })
+}
+
+fn invalid_reweight_plan_err(msg: impl Into<String>) -> PyErr {
+    let msg = msg.into();
+    Python::attach(|py| match exceptions(py) {
+        Ok(exc) => PyErr::from_type(exc.invalid_reweight_plan.bind(py).clone(), (msg,)),
+        Err(_) => PyValueError::new_err(msg),
+    })
+}
+
+fn map_lock_parse_err(err: XsecError) -> PyErr {
+    match err {
+        XsecError::Json(e) => map_err(XsecError::InvalidLock(format!(
+            "malformed lockfile JSON: {e}"
+        ))),
+        other => map_err(other),
+    }
+}
+
+fn map_ledger_parse_err(err: XsecError) -> PyErr {
+    match err {
+        XsecError::Json(e) => map_err(XsecError::InvalidLedger(format!(
+            "malformed ledger JSON: {e}"
+        ))),
+        other => map_err(other),
+    }
+}
+
+fn map_reweight_parse_err(err: XsecError) -> PyErr {
+    match err {
+        XsecError::Json(e) => map_err(XsecError::InvalidReweightPlan(format!(
+            "malformed reweight plan JSON: {e}"
+        ))),
+        XsecError::InvalidLock(msg) => map_err(XsecError::InvalidReweightPlan(msg)),
+        XsecError::InvalidValue { .. } => map_err(XsecError::InvalidReweightPlan(err.to_string())),
+        other => map_err(other),
+    }
 }
 
 fn map_io_err(path: &Path, err: std::io::Error) -> PyErr {
@@ -469,19 +538,39 @@ fn build_fig_options(
     split_components: bool,
     title: Option<String>,
     lumi_label: Option<String>,
+    x_range: Option<(f64, f64)>,
+    y_range: Option<(f64, f64)>,
+    ratio_pad: bool,
 ) -> PyResult<FigOptions> {
     let mut opts = FigOptions::new()
         .with_unit(parse_xsec_unit(unit)?)
         .with_experiment(experiment)
         .with_status(status)
         .with_log_y(log_y)
-        .with_split_components(split_components);
+        .with_split_components(split_components)
+        .with_ratio_pad(ratio_pad);
     opts.log_x = log_x;
     if let Some(t) = title {
         opts = opts.with_title(t);
     }
     if let Some(l) = lumi_label {
         opts = opts.with_lumi_label(l);
+    }
+    if let Some((lo, hi)) = x_range {
+        if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+            return Err(invalid_value_err(format!(
+                "invalid x_range ({lo}, {hi}): requires finite min < max"
+            )));
+        }
+        opts = opts.with_x_range(lo, hi);
+    }
+    if let Some((lo, hi)) = y_range {
+        if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+            return Err(invalid_value_err(format!(
+                "invalid y_range ({lo}, {hi}): requires finite min < max"
+            )));
+        }
+        opts = opts.with_y_range(lo, hi);
     }
     Ok(opts)
 }
@@ -1004,12 +1093,28 @@ fn collect_derivation_vars(deriv: &Derivation, rows: &mut Vec<PyVarRow>) {
     }
 }
 
+enum RegistryRef<'a> {
+    Static(&'static PackRegistry),
+    Guarded(RwLockReadGuard<'a, PackRegistry>),
+}
+
+impl Deref for RegistryRef<'_> {
+    type Target = PackRegistry;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Static(reg) => reg,
+            Self::Guarded(guard) => guard,
+        }
+    }
+}
+
 fn resolve_optional_locks_registry<'a>(
     locks: &[&LockFile],
     registry: Option<&'a PyPackRegistry>,
-) -> PyResult<Option<&'a PackRegistry>> {
+) -> PyResult<Option<RegistryRef<'a>>> {
     if let Some(r) = registry {
-        return Ok(Some(&r.inner));
+        return Ok(Some(RegistryRef::Guarded(r.read_guard()?)));
     }
     let bundled = cached_bundled_registry()?;
     let all_bundled = locks
@@ -1021,7 +1126,7 @@ fn resolve_optional_locks_registry<'a>(
                 .is_some_and(|(id, ed)| bundled.get_pack(id, ed).is_some())
         });
     if all_bundled {
-        Ok(Some(bundled))
+        Ok(Some(RegistryRef::Static(bundled)))
     } else {
         Ok(None)
     }
@@ -1030,7 +1135,7 @@ fn resolve_optional_locks_registry<'a>(
 fn resolve_optional_lock_registry<'a>(
     lock: &LockFile,
     registry: Option<&'a PyPackRegistry>,
-) -> PyResult<Option<&'a PackRegistry>> {
+) -> PyResult<Option<RegistryRef<'a>>> {
     resolve_optional_locks_registry(&[lock], registry)
 }
 
@@ -1040,7 +1145,7 @@ fn explain_locked_sample(
     registry: Option<&PyPackRegistry>,
 ) -> PyResult<PyProvenance> {
     let reg = resolve_optional_lock_registry(lock, registry)?;
-    let report = sample.explain(lock, reg).map_err(map_err)?;
+    let report = sample.explain(lock, reg.as_deref()).map_err(map_err)?;
     Ok(PyProvenance { inner: report })
 }
 
@@ -1717,11 +1822,38 @@ impl PyPack {
     }
 }
 
-/// In-memory registry of mounted `xsec-pack/0` packs.
-#[pyclass(module = "hep_xsec._hep_xsec", name = "PackRegistry")]
-#[derive(Clone)]
+/// In-memory registry of mounted `xsec-pack/0` packs (thread-safe under free-threaded CPython).
+#[pyclass(frozen, module = "hep_xsec._hep_xsec", name = "PackRegistry")]
 struct PyPackRegistry {
-    inner: PackRegistry,
+    inner: RwLock<PackRegistry>,
+}
+
+impl PyPackRegistry {
+    fn read_guard(&self) -> PyResult<RwLockReadGuard<'_, PackRegistry>> {
+        self.inner
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("PackRegistry lock poisoned"))
+    }
+
+    fn write_guard(&self) -> PyResult<RwLockWriteGuard<'_, PackRegistry>> {
+        self.inner
+            .write()
+            .map_err(|_| PyRuntimeError::new_err("PackRegistry lock poisoned"))
+    }
+}
+
+struct PackMetadataSnapshot {
+    id: String,
+    edition: String,
+    schema: String,
+    license: String,
+    content_sha256: String,
+    superseded_by: Option<String>,
+    sources: Vec<String>,
+    process_count: usize,
+    br_count: usize,
+    process_ids: Vec<String>,
+    br_ids: Vec<String>,
 }
 
 #[pymethods]
@@ -1729,23 +1861,26 @@ impl PyPackRegistry {
     #[classmethod]
     fn bundled(_cls: &Bound<'_, PyType>) -> PyResult<Self> {
         Ok(Self {
-            inner: cached_bundled_registry()?.clone(),
+            inner: RwLock::new(cached_bundled_registry()?.clone()),
         })
     }
 
     #[classmethod]
     fn empty(_cls: &Bound<'_, PyType>) -> Self {
         Self {
-            inner: PackRegistry::new(),
+            inner: RwLock::new(PackRegistry::new()),
         }
     }
 
-    fn mount(&mut self, pack: &PyPack) -> PyResult<()> {
-        self.inner.mount(pack.inner.clone()).map_err(map_err)
+    fn mount(&self, pack: &PyPack) -> PyResult<()> {
+        let cloned = pack.inner.clone();
+        let mut guard = self.write_guard()?;
+        guard.mount(cloned).map_err(map_err)
     }
 
     fn check_alias_uniqueness(&self) -> PyResult<()> {
-        self.inner.check_alias_uniqueness().map_err(map_err)
+        let guard = self.read_guard()?;
+        guard.check_alias_uniqueness().map_err(map_err)
     }
 
     #[pyo3(signature = (process, *, sqrt_s, **params))]
@@ -1757,7 +1892,8 @@ impl PyPackRegistry {
     ) -> PyResult<PyLookupResult> {
         let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
         let param_map = extract_params(params)?;
-        let out = self.inner.lookup(process, e, &param_map).map_err(map_err)?;
+        let guard = self.read_guard()?;
+        let out = guard.lookup(process, e, &param_map).map_err(map_err)?;
         lookup_outcome_to_py(out)
     }
 
@@ -1770,8 +1906,8 @@ impl PyPackRegistry {
     ) -> PyResult<PyProvenance> {
         let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
         let param_map = extract_params(params)?;
-        let report = self
-            .inner
+        let guard = self.read_guard()?;
+        let report = guard
             .explain_process(process, e, &param_map)
             .map_err(map_err)?;
         Ok(PyProvenance { inner: report })
@@ -1784,44 +1920,66 @@ impl PyPackRegistry {
         params: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyProvenance> {
         let param_map = extract_params(params)?;
-        let report = self.inner.explain_br(br_id, &param_map).map_err(map_err)?;
+        let guard = self.read_guard()?;
+        let report = guard.explain_br(br_id, &param_map).map_err(map_err)?;
         Ok(PyProvenance { inner: report })
     }
 
     fn about<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let val = about_json_value(&self.inner);
+        let val = {
+            let guard = self.read_guard()?;
+            about_json_value(&guard)
+        };
         json_to_py(py, &val)
     }
 
     fn packs<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let mut out = Vec::new();
-        for pack in self.inner.mounted_packs() {
+        let snapshots: Vec<PackMetadataSnapshot> = {
+            let guard = self.read_guard()?;
+            guard
+                .mounted_packs()
+                .map(|pack| PackMetadataSnapshot {
+                    id: pack.id.clone(),
+                    edition: pack.edition.clone(),
+                    schema: pack.schema.clone(),
+                    license: pack.license.clone(),
+                    content_sha256: pack.content_sha256.clone(),
+                    superseded_by: pack.superseded_by.clone(),
+                    sources: pack.sources.keys().cloned().collect(),
+                    process_count: pack.processes.len(),
+                    br_count: pack.branching_ratios.len(),
+                    process_ids: unique_process_ids(pack),
+                    br_ids: unique_br_ids(pack),
+                })
+                .collect()
+        };
+        let mut out = Vec::with_capacity(snapshots.len());
+        for snap in snapshots {
             let d = PyDict::new(py);
-            d.set_item("id", &pack.id)?;
-            d.set_item("edition", &pack.edition)?;
-            d.set_item("schema", &pack.schema)?;
-            d.set_item("license", &pack.license)?;
-            d.set_item("content_sha256", &pack.content_sha256)?;
-            d.set_item("superseded_by", pack.superseded_by.as_deref())?;
-            d.set_item(
-                "sources",
-                pack.sources.keys().cloned().collect::<Vec<String>>(),
-            )?;
-            d.set_item("process_count", pack.processes.len())?;
-            d.set_item("br_count", pack.branching_ratios.len())?;
-            d.set_item("process_ids", unique_process_ids(pack))?;
-            d.set_item("br_ids", unique_br_ids(pack))?;
+            d.set_item("id", snap.id)?;
+            d.set_item("edition", snap.edition)?;
+            d.set_item("schema", snap.schema)?;
+            d.set_item("license", snap.license)?;
+            d.set_item("content_sha256", snap.content_sha256)?;
+            d.set_item("superseded_by", snap.superseded_by)?;
+            d.set_item("sources", snap.sources)?;
+            d.set_item("process_count", snap.process_count)?;
+            d.set_item("br_count", snap.br_count)?;
+            d.set_item("process_ids", snap.process_ids)?;
+            d.set_item("br_ids", snap.br_ids)?;
             out.push(d);
         }
         Ok(out)
     }
 
-    fn __len__(&self) -> usize {
-        self.inner.mounted_packs().count()
+    fn __len__(&self) -> PyResult<usize> {
+        let guard = self.read_guard()?;
+        Ok(guard.mounted_packs().count())
     }
 
-    fn __repr__(&self) -> String {
-        format!("PackRegistry(packs={})", self.inner.mounted_packs().count())
+    fn __repr__(&self) -> PyResult<String> {
+        let count = self.read_guard()?.mounted_packs().count();
+        Ok(format!("PackRegistry(packs={count})"))
     }
 }
 
@@ -2221,7 +2379,7 @@ impl PyCatalog {
             .with_provenance_appendix(provenance_appendix);
         opts.caption = caption;
         let reg = resolve_optional_lock_registry(&self.lock, registry)?;
-        export_table_resolved(&self.lock, reg, &opts).map_err(map_err)
+        export_table_resolved(&self.lock, reg.as_deref(), &opts).map_err(map_err)
     }
 }
 
@@ -2230,7 +2388,7 @@ impl PyCatalog {
     #[classmethod]
     fn from_lock(_cls: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
         let text = std::fs::read_to_string(&path).map_err(|err| map_io_err(&path, err))?;
-        let lock = LockFile::from_json_str(&text).map_err(map_err)?;
+        let lock = LockFile::from_json_str(&text).map_err(map_lock_parse_err)?;
         Ok(Self {
             lock: Arc::new(lock),
         })
@@ -2238,7 +2396,7 @@ impl PyCatalog {
 
     #[classmethod]
     fn from_lock_json(_cls: &Bound<'_, PyType>, json_str: &str) -> PyResult<Self> {
-        let lock = LockFile::from_json_str(json_str).map_err(map_err)?;
+        let lock = LockFile::from_json_str(json_str).map_err(map_lock_parse_err)?;
         Ok(Self {
             lock: Arc::new(lock),
         })
@@ -2329,7 +2487,7 @@ impl PyCatalog {
     #[pyo3(signature = (registry = None))]
     fn export_json(&self, registry: Option<&PyPackRegistry>) -> PyResult<String> {
         match resolve_optional_lock_registry(&self.lock, registry)? {
-            Some(reg) => export::export_json_resolved(&self.lock, reg).map_err(map_err),
+            Some(reg) => export::export_json_resolved(&self.lock, &reg).map_err(map_err),
             None => export::export_json(&self.lock).map_err(map_err),
         }
     }
@@ -2337,7 +2495,7 @@ impl PyCatalog {
     #[pyo3(signature = (registry = None))]
     fn export_csv(&self, registry: Option<&PyPackRegistry>) -> PyResult<String> {
         match resolve_optional_lock_registry(&self.lock, registry)? {
-            Some(reg) => export::export_csv_resolved(&self.lock, reg).map_err(map_err),
+            Some(reg) => export::export_csv_resolved(&self.lock, &reg).map_err(map_err),
             None => export::export_csv(&self.lock).map_err(map_err),
         }
     }
@@ -2345,7 +2503,7 @@ impl PyCatalog {
     #[pyo3(signature = (registry = None))]
     fn export_correctionlib(&self, registry: Option<&PyPackRegistry>) -> PyResult<String> {
         let reg = resolve_optional_lock_registry(&self.lock, registry)?;
-        export_correctionlib_lock(&self.lock, reg).map_err(map_err)
+        export_correctionlib_lock(&self.lock, reg.as_deref()).map_err(map_err)
     }
 
     #[pyo3(signature = (*, registry = None, datacard = false, bin_name = "ch1", signal_processes = None))]
@@ -2357,8 +2515,13 @@ impl PyCatalog {
         signal_processes: Option<Vec<String>>,
     ) -> PyResult<String> {
         let opts = build_combine_options(bin_name, signal_processes);
+        if datacard && opts.signal_processes.is_empty() {
+            return Err(map_err(XsecError::ExportError(
+                "Combine datacard export requires non-empty signal_processes".to_string(),
+            )));
+        }
         let reg = resolve_optional_lock_registry(&self.lock, registry)?;
-        let cb = build_combine_from_lock(&self.lock, reg, &opts).map_err(map_err)?;
+        let cb = build_combine_from_lock(&self.lock, reg.as_deref(), &opts).map_err(map_err)?;
         if datacard {
             export_combine_datacard(&cb, &opts).map_err(map_err)
         } else {
@@ -2366,7 +2529,7 @@ impl PyCatalog {
         }
     }
 
-    #[pyo3(signature = (*, registry = None, unit = "pb", experiment = "none", status = "Theory", log_x = false, log_y = true, split_components = true, title = None, lumi_label = None))]
+    #[pyo3(signature = (*, registry = None, unit = "pb", experiment = "none", status = "Theory", log_x = false, log_y = true, split_components = true, title = None, lumi_label = None, x_range = None, y_range = None, ratio_pad = false))]
     #[allow(clippy::too_many_arguments)]
     fn export_fig(
         &self,
@@ -2379,6 +2542,9 @@ impl PyCatalog {
         split_components: bool,
         title: Option<String>,
         lumi_label: Option<String>,
+        x_range: Option<(f64, f64)>,
+        y_range: Option<(f64, f64)>,
+        ratio_pad: bool,
     ) -> PyResult<String> {
         let opts = build_fig_options(
             unit,
@@ -2389,9 +2555,12 @@ impl PyCatalog {
             split_components,
             title,
             lumi_label,
+            x_range,
+            y_range,
+            ratio_pad,
         )?;
         let reg = resolve_optional_lock_registry(&self.lock, registry)?;
-        export_fig_lock(&self.lock, reg, &opts).map_err(map_err)
+        export_fig_lock(&self.lock, reg.as_deref(), &opts).map_err(map_err)
     }
 
     #[pyo3(signature = (*, format = "latex", group_by = "none", units = "auto", siunitx = false, longtable = false, caption = None, provenance_appendix = false, rounding = "sigfig", registry = None))]
@@ -2792,7 +2961,7 @@ impl PyLedgerSample {
         let reg = resolve_optional_lock_registry(&lock.lock, registry)?;
         let report = self
             .ledger
-            .explain_sample(&self.inner.name, &lock.lock, reg)
+            .explain_sample(&self.inner.name, &lock.lock, reg.as_deref())
             .map_err(map_err)?;
         Ok(PyProvenance { inner: report })
     }
@@ -2806,7 +2975,7 @@ impl PyLedgerSample {
         let reg = resolve_optional_lock_registry(&lock.lock, registry)?;
         let report = self
             .ledger
-            .explain_yield(&self.inner.name, &lock.lock, reg)
+            .explain_yield(&self.inner.name, &lock.lock, reg.as_deref())
             .map_err(map_err)?;
         Ok(PyProvenance { inner: report })
     }
@@ -2851,7 +3020,7 @@ impl PyNormLedger {
     #[classmethod]
     fn from_file(_cls: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
         let text = std::fs::read_to_string(&path).map_err(|err| map_io_err(&path, err))?;
-        let ledger = NormLedger::from_json_str(&text).map_err(map_err)?;
+        let ledger = NormLedger::from_json_str(&text).map_err(map_ledger_parse_err)?;
         Ok(Self {
             ledger: Arc::new(ledger),
         })
@@ -2859,7 +3028,7 @@ impl PyNormLedger {
 
     #[classmethod]
     fn from_json(_cls: &Bound<'_, PyType>, json_str: &str) -> PyResult<Self> {
-        let ledger = NormLedger::from_json_str(json_str).map_err(map_err)?;
+        let ledger = NormLedger::from_json_str(json_str).map_err(map_ledger_parse_err)?;
         Ok(Self {
             ledger: Arc::new(ledger),
         })
@@ -2926,6 +3095,10 @@ impl PyNormLedger {
         }
     }
 
+    fn sample(&self, sample_name: &str) -> PyResult<PyLedgerSample> {
+        self.__getitem__(sample_name)
+    }
+
     fn __contains__(&self, sample_name: &str) -> bool {
         self.ledger.payload.samples.contains_key(sample_name)
     }
@@ -2977,6 +3150,14 @@ impl PyNormLedger {
         self.ledger.to_pretty_json().map_err(map_err)
     }
 
+    fn export_json(&self) -> PyResult<String> {
+        export_ledger_json(&self.ledger).map_err(map_err)
+    }
+
+    fn export_csv(&self) -> PyResult<String> {
+        export_ledger_csv(&self.ledger).map_err(map_err)
+    }
+
     fn export_correctionlib(&self) -> PyResult<String> {
         export_correctionlib_ledger(&self.ledger).map_err(map_err)
     }
@@ -2989,6 +3170,11 @@ impl PyNormLedger {
         signal_processes: Option<Vec<String>>,
     ) -> PyResult<String> {
         let opts = build_combine_options(bin_name, signal_processes);
+        if datacard && opts.signal_processes.is_empty() {
+            return Err(map_err(XsecError::ExportError(
+                "Combine datacard export requires non-empty signal_processes".to_string(),
+            )));
+        }
         let cb = build_combine_from_ledger(&self.ledger, &opts).map_err(map_err)?;
         if datacard {
             export_combine_datacard(&cb, &opts).map_err(map_err)
@@ -3005,14 +3191,22 @@ impl PyNormLedger {
         yield_mode: bool,
         registry: Option<&PyPackRegistry>,
     ) -> PyResult<PyProvenance> {
+        self.ledger
+            .verify_against_lock(&lock.lock)
+            .map_err(map_err)?;
+        if !self.ledger.payload.samples.contains_key(sample)
+            || !lock.lock.payload.samples.contains_key(sample)
+        {
+            return Err(PyKeyError::new_err(sample.to_string()));
+        }
         let reg = resolve_optional_lock_registry(&lock.lock, registry)?;
         let report = if yield_mode {
             self.ledger
-                .explain_yield(sample, &lock.lock, reg)
+                .explain_yield(sample, &lock.lock, reg.as_deref())
                 .map_err(map_err)?
         } else {
             self.ledger
-                .explain_sample(sample, &lock.lock, reg)
+                .explain_sample(sample, &lock.lock, reg.as_deref())
                 .map_err(map_err)?
         };
         Ok(PyProvenance { inner: report })
@@ -3115,6 +3309,16 @@ impl PyReweightEntry {
         self.inner.new_refs.clone()
     }
 
+    #[getter]
+    fn notes(&self) -> Vec<String> {
+        self.inner.notes.clone()
+    }
+
+    #[getter]
+    fn acknowledged(&self) -> Vec<String> {
+        self.inner.acknowledged.clone()
+    }
+
     fn __hash__(&self) -> isize {
         let val = serde_json::to_value(&self.inner).unwrap_or(serde_json::Value::Null);
         hash_tagged_json("ReweightEntry", &val)
@@ -3149,7 +3353,7 @@ impl PyReweightPlan {
     #[classmethod]
     fn from_file(_cls: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
         let text = std::fs::read_to_string(&path).map_err(|err| map_io_err(&path, err))?;
-        let plan = ReweightPlan::from_json_str(&text).map_err(map_err)?;
+        let plan = parse_and_validate_reweight_plan(&text)?;
         Ok(Self {
             plan: Arc::new(plan),
         })
@@ -3157,7 +3361,7 @@ impl PyReweightPlan {
 
     #[classmethod]
     fn from_json(_cls: &Bound<'_, PyType>, json_str: &str) -> PyResult<Self> {
-        let plan = ReweightPlan::from_json_str(json_str).map_err(map_err)?;
+        let plan = parse_and_validate_reweight_plan(json_str)?;
         Ok(Self {
             plan: Arc::new(plan),
         })
@@ -3199,6 +3403,11 @@ impl PyReweightPlan {
     }
 
     #[getter]
+    fn acknowledged(&self) -> Vec<String> {
+        self.plan.payload.acknowledged.clone()
+    }
+
+    #[getter]
     fn entries<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (k, v) in &self.plan.payload.entries {
@@ -3212,6 +3421,10 @@ impl PyReweightPlan {
             Some(entry) => Ok(PyReweightEntry::from(entry)),
             None => Err(PyKeyError::new_err(sample_name.to_string())),
         }
+    }
+
+    fn entry(&self, sample_name: &str) -> PyResult<PyReweightEntry> {
+        self.__getitem__(sample_name)
     }
 
     fn __contains__(&self, sample_name: &str) -> bool {
@@ -3252,6 +3465,10 @@ impl PyReweightPlan {
         new_lock: Option<&PyCatalog>,
         registry: Option<&PyPackRegistry>,
     ) -> PyResult<PyProvenance> {
+        self.plan.verify_hash().map_err(map_reweight_parse_err)?;
+        if !self.plan.payload.entries.contains_key(sample) {
+            return Err(PyKeyError::new_err(sample.to_string()));
+        }
         let mut locks: Vec<&LockFile> = Vec::with_capacity(2);
         if let Some(c) = old_lock {
             locks.push(&c.lock);
@@ -3266,7 +3483,7 @@ impl PyReweightPlan {
                 sample,
                 old_lock.map(|c| &*c.lock),
                 new_lock.map(|c| &*c.lock),
-                reg,
+                reg.as_deref(),
             )
             .map_err(map_err)?;
         Ok(PyProvenance { inner: report })
@@ -3456,6 +3673,68 @@ fn validate_correlated_yield_shift(inner: &CorrelatedYieldShift) -> PyResult<()>
         ));
     }
     Ok(())
+}
+
+fn validate_reweight_entry_strict(inner: &ReweightEntry) -> PyResult<()> {
+    if inner.name.trim().is_empty() {
+        return Err(invalid_reweight_plan_err(
+            "reweight entry 'name' must be non-empty",
+        ));
+    }
+    inner.validate().map_err(map_reweight_parse_err)?;
+    if inner.must_reskim {
+        if inner.reasons.is_empty() {
+            return Err(invalid_reweight_plan_err(format!(
+                "reweight entry '{}' is must_reskim=true but carries no reasons",
+                inner.name
+            )));
+        }
+    } else {
+        if !inner.reasons.is_empty() {
+            return Err(invalid_reweight_plan_err(format!(
+                "reweight entry '{}' is not must_reskim but carries reskim reasons",
+                inner.name
+            )));
+        }
+        if let (Some(ov), Some(nv), Some(sf)) =
+            (inner.old_value, inner.new_value, inner.scale_factor)
+        {
+            if ov == 0.0 || !approx_eq_rel(sf, nv / ov, 1e-9) {
+                return Err(invalid_reweight_plan_err(format!(
+                    "reweight entry '{}' scale_factor ({sf}) disagrees with new_value / old_value ({nv} / {ov})",
+                    inner.name
+                )));
+            }
+        }
+        if inner.status == ReweightStatus::Unchanged {
+            if let Some(sf) = inner.scale_factor {
+                if (sf - 1.0).abs() > 1e-9 {
+                    return Err(invalid_reweight_plan_err(format!(
+                        "reweight entry '{}' has status='unchanged' but scale_factor={sf}",
+                        inner.name
+                    )));
+                }
+            }
+        }
+        if let (Some(d), Some(sf)) = (&inner.derivation, inner.scale_factor) {
+            if !approx_eq_rel(sf, d.value(), 1e-9) {
+                return Err(invalid_reweight_plan_err(format!(
+                    "reweight entry '{}' scale_factor ({sf}) disagrees with derivation value ({})",
+                    inner.name,
+                    d.value()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_and_validate_reweight_plan(json_str: &str) -> PyResult<ReweightPlan> {
+    let plan = ReweightPlan::from_json_str(json_str).map_err(map_reweight_parse_err)?;
+    for entry in plan.payload.entries.values() {
+        validate_reweight_entry_strict(entry)?;
+    }
+    Ok(plan)
 }
 
 #[pyfunction]
@@ -3676,7 +3955,7 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
             Ok(Py::new(py, PyLintReport { inner })?.into_any())
         }
         "Catalog" => {
-            let lock = LockFile::from_json_str(payload_json).map_err(map_err)?;
+            let lock = LockFile::from_json_str(payload_json).map_err(map_lock_parse_err)?;
             Ok(Py::new(
                 py,
                 PyCatalog {
@@ -3690,7 +3969,7 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
             let lock_json = json_str_field(&v, "lock_json")?;
             let sample_name = json_str_field(&v, "sample_name")?;
-            let lock = Arc::new(LockFile::from_json_str(lock_json).map_err(map_err)?);
+            let lock = Arc::new(LockFile::from_json_str(lock_json).map_err(map_lock_parse_err)?);
             let sample = lock
                 .payload
                 .samples
@@ -3719,7 +3998,7 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
             Ok(Py::new(py, PyCorrelatedYieldShift { inner })?.into_any())
         }
         "NormLedger" => {
-            let ledger = NormLedger::from_json_str(payload_json).map_err(map_err)?;
+            let ledger = NormLedger::from_json_str(payload_json).map_err(map_ledger_parse_err)?;
             Ok(Py::new(
                 py,
                 PyNormLedger {
@@ -3733,7 +4012,8 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
                 serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
             let ledger_json = json_str_field(&v, "ledger_json")?;
             let sample_name = json_str_field(&v, "sample_name")?;
-            let ledger = Arc::new(NormLedger::from_json_str(ledger_json).map_err(map_err)?);
+            let ledger =
+                Arc::new(NormLedger::from_json_str(ledger_json).map_err(map_ledger_parse_err)?);
             let sample = ledger
                 .payload
                 .samples
@@ -3750,30 +4030,13 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
             .into_any())
         }
         "ReweightEntry" => {
-            let inner: ReweightEntry =
-                serde_json::from_str(payload_json).map_err(|e| invalid_value_err(e.to_string()))?;
-            if inner.name.trim().is_empty() {
-                return Err(invalid_value_err(
-                    "malformed ReweightEntry pickle: name must be non-empty",
-                ));
-            }
-            inner.validate().map_err(map_err)?;
+            let inner: ReweightEntry = serde_json::from_str(payload_json)
+                .map_err(|e| invalid_reweight_plan_err(e.to_string()))?;
+            validate_reweight_entry_strict(&inner)?;
             Ok(Py::new(py, PyReweightEntry { inner })?.into_any())
         }
         "ReweightPlan" => {
-            let plan = ReweightPlan::from_json_str(payload_json).map_err(map_err)?;
-            let mut expected_blocked: Vec<String> = Vec::new();
-            for (key, entry) in &plan.payload.entries {
-                entry.validate().map_err(map_err)?;
-                if entry.must_reskim {
-                    expected_blocked.push(key.clone());
-                }
-            }
-            if plan.payload.blocked_samples != expected_blocked {
-                return Err(invalid_value_err(
-                    "malformed ReweightPlan pickle: blocked_samples disagrees with must_reskim entries",
-                ));
-            }
+            let plan = parse_and_validate_reweight_plan(payload_json)?;
             Ok(Py::new(
                 py,
                 PyReweightPlan {
@@ -3820,8 +4083,8 @@ fn explain_process(
     let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
     let param_map = extract_params(params)?;
     let reg = match registry {
-        Some(r) => &r.inner,
-        None => cached_bundled_registry()?,
+        Some(r) => RegistryRef::Guarded(r.read_guard()?),
+        None => RegistryRef::Static(cached_bundled_registry()?),
     };
     let report = reg
         .explain_process(process, e, &param_map)
@@ -3838,8 +4101,8 @@ fn explain_br(
 ) -> PyResult<PyProvenance> {
     let param_map = extract_params(params)?;
     let reg = match registry {
-        Some(r) => &r.inner,
-        None => cached_bundled_registry()?,
+        Some(r) => RegistryRef::Guarded(r.read_guard()?),
+        None => RegistryRef::Static(cached_bundled_registry()?),
     };
     let report = reg.explain_br(br_id, &param_map).map_err(map_err)?;
     Ok(PyProvenance { inner: report })
@@ -3848,11 +4111,13 @@ fn explain_br(
 #[pyfunction]
 #[pyo3(signature = (*, registry = None))]
 fn about<'py>(py: Python<'py>, registry: Option<&PyPackRegistry>) -> PyResult<Bound<'py, PyAny>> {
-    let reg = match registry {
-        Some(r) => &r.inner,
-        None => cached_bundled_registry()?,
+    let val = {
+        let reg = match registry {
+            Some(r) => RegistryRef::Guarded(r.read_guard()?),
+            None => RegistryRef::Static(cached_bundled_registry()?),
+        };
+        about_json_value(&reg)
     };
-    let val = about_json_value(reg);
     json_to_py(py, &val)
 }
 
@@ -3865,6 +4130,11 @@ fn lock_manifest(
     manifest_dir: Option<PathBuf>,
 ) -> PyResult<(PyCatalog, PyLintReport)> {
     let manifest = AnalysisManifest::from_toml_str(manifest_toml).map_err(map_err)?;
+    if !manifest.overlays.is_empty() && manifest_dir.is_none() {
+        return Err(invalid_value_err(
+            "inline manifest declares overlays but manifest_dir was not provided",
+        ));
+    }
     let options = LockOptions::new().with_strict(strict);
     let built = if let Some(base_dir) = manifest_dir.filter(|_| !manifest.overlays.is_empty()) {
         let base = if base_dir.as_os_str().is_empty() {
@@ -3873,7 +4143,7 @@ fn lock_manifest(
             base_dir.as_path()
         };
         let mut reg = match registry {
-            Some(r) => r.inner.clone(),
+            Some(r) => r.read_guard()?.clone(),
             None => cached_bundled_registry()?.clone(),
         };
         for overlay in &manifest.overlays {
@@ -3886,7 +4156,10 @@ fn lock_manifest(
         build_lock(&manifest, &reg, options).map_err(map_err)?
     } else {
         match registry {
-            Some(reg) => build_lock(&manifest, &reg.inner, options).map_err(map_err)?,
+            Some(r) => {
+                let guard = r.read_guard()?;
+                build_lock(&manifest, &guard, options).map_err(map_err)?
+            }
             None => {
                 let reg = cached_bundled_registry()?;
                 build_lock(&manifest, reg, options).map_err(map_err)?
@@ -3914,14 +4187,14 @@ fn build_ledger_manifest(
 ) -> PyResult<(PyNormLedger, PyLintReport)> {
     let parse_as_json = is_json.unwrap_or_else(|| manifest_str.trim_start().starts_with('{'));
     let manifest = if parse_as_json {
-        LedgerManifest::from_json_str(manifest_str).map_err(map_err)?
+        LedgerManifest::from_json_str(manifest_str).map_err(map_ledger_parse_err)?
     } else {
         LedgerManifest::from_toml_str(manifest_str).map_err(map_err)?
     };
     let reg = resolve_optional_lock_registry(&lock.lock, registry)?;
     let mut opts = LedgerOptions::default();
     opts.strict = strict;
-    let built = build_ledger(&manifest, &lock.lock, reg, opts).map_err(map_err)?;
+    let built = build_ledger(&manifest, &lock.lock, reg.as_deref(), opts).map_err(map_err)?;
     Ok((
         PyNormLedger {
             ledger: Arc::new(built.ledger),
@@ -3933,32 +4206,113 @@ fn build_ledger_manifest(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old_lock, new_lock, *, registry = None))]
+#[pyo3(signature = (old_lock, new_lock, *, registry = None, old_registry = None, new_registry = None, allow_anchor_change = None, trust_sample_names = false, allow_sumw_change = false))]
+#[allow(clippy::too_many_arguments)]
 fn plan_reweight_locks(
     old_lock: &PyCatalog,
     new_lock: &PyCatalog,
     registry: Option<&PyPackRegistry>,
+    old_registry: Option<&PyPackRegistry>,
+    new_registry: Option<&PyPackRegistry>,
+    allow_anchor_change: Option<Vec<String>>,
+    trust_sample_names: bool,
+    allow_sumw_change: bool,
 ) -> PyResult<PyReweightPlan> {
-    let reg = resolve_optional_locks_registry(&[&old_lock.lock, &new_lock.lock], registry)?;
-    let plan = plan_reweight(&old_lock.lock, &new_lock.lock, reg).map_err(map_err)?;
+    let opts = ReweightOptions::new()
+        .with_allow_anchor_change(
+            allow_anchor_change
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        )
+        .with_trust_sample_names(trust_sample_names)
+        .with_allow_sumw_change(allow_sumw_change);
+
+    let eff_old = old_registry.or(registry);
+    let eff_new = new_registry.or(registry);
+
+    let plan = match (eff_old, eff_new) {
+        (Some(a), Some(b)) if std::ptr::eq(a, b) => {
+            let guard = a.read_guard()?;
+            plan_reweight_with_options(
+                &old_lock.lock,
+                &new_lock.lock,
+                Some(&*guard),
+                Some(&*guard),
+                &opts,
+            )
+            .map_err(map_err)?
+        }
+        (Some(a), Some(b)) => {
+            if (std::ptr::from_ref(a) as usize) < (std::ptr::from_ref(b) as usize) {
+                let ga = a.read_guard()?;
+                let gb = b.read_guard()?;
+                plan_reweight_with_options(
+                    &old_lock.lock,
+                    &new_lock.lock,
+                    Some(&*ga),
+                    Some(&*gb),
+                    &opts,
+                )
+                .map_err(map_err)?
+            } else {
+                let gb = b.read_guard()?;
+                let ga = a.read_guard()?;
+                plan_reweight_with_options(
+                    &old_lock.lock,
+                    &new_lock.lock,
+                    Some(&*ga),
+                    Some(&*gb),
+                    &opts,
+                )
+                .map_err(map_err)?
+            }
+        }
+        (old_opt, new_opt) => {
+            let old_reg = resolve_optional_lock_registry(&old_lock.lock, old_opt)?;
+            let new_reg = resolve_optional_lock_registry(&new_lock.lock, new_opt)?;
+            plan_reweight_with_options(
+                &old_lock.lock,
+                &new_lock.lock,
+                old_reg.as_deref(),
+                new_reg.as_deref(),
+                &opts,
+            )
+            .map_err(map_err)?
+        }
+    };
     Ok(PyReweightPlan {
         plan: Arc::new(plan),
     })
 }
 
 #[pyfunction]
+#[pyo3(signature = (old_ledger, new_ledger, *, allow_anchor_change = None, trust_sample_names = false, allow_sumw_change = false))]
 fn plan_reweight_ledgers(
     old_ledger: &PyNormLedger,
     new_ledger: &PyNormLedger,
+    allow_anchor_change: Option<Vec<String>>,
+    trust_sample_names: bool,
+    allow_sumw_change: bool,
 ) -> PyResult<PyReweightPlan> {
-    let plan = plan_ledger_reweight(&old_ledger.ledger, &new_ledger.ledger).map_err(map_err)?;
+    let opts = ReweightOptions::new()
+        .with_allow_anchor_change(
+            allow_anchor_change
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+        )
+        .with_trust_sample_names(trust_sample_names)
+        .with_allow_sumw_change(allow_sumw_change);
+    let plan = plan_ledger_reweight_with_options(&old_ledger.ledger, &new_ledger.ledger, &opts)
+        .map_err(map_err)?;
     Ok(PyReweightPlan {
         plan: Arc::new(plan),
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (process, *, sqrt_s, registry = None, unit = "pb", experiment = "none", status = "Theory", log_x = false, log_y = true, split_components = true, scan_axis = None, title = None, lumi_label = None, **params))]
+#[pyo3(signature = (process, *, sqrt_s, registry = None, unit = "pb", experiment = "none", status = "Theory", log_x = false, log_y = true, split_components = true, scan_axis = None, title = None, lumi_label = None, x_range = None, y_range = None, ratio_pad = false, **params))]
 #[allow(clippy::too_many_arguments)]
 fn export_fig_process(
     process: &str,
@@ -3973,6 +4327,9 @@ fn export_fig_process(
     scan_axis: Option<&str>,
     title: Option<String>,
     lumi_label: Option<String>,
+    x_range: Option<(f64, f64)>,
+    y_range: Option<(f64, f64)>,
+    ratio_pad: bool,
     params: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
     let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
@@ -3986,12 +4343,15 @@ fn export_fig_process(
         split_components,
         title,
         lumi_label,
+        x_range,
+        y_range,
+        ratio_pad,
     )?;
     let reg = match registry {
-        Some(r) => &r.inner,
-        None => cached_bundled_registry()?,
+        Some(r) => RegistryRef::Guarded(r.read_guard()?),
+        None => RegistryRef::Static(cached_bundled_registry()?),
     };
-    export_fig_process_curve(reg, process, e, &param_map, scan_axis, &opts).map_err(map_err)
+    export_fig_process_curve(&reg, process, e, &param_map, scan_axis, &opts).map_err(map_err)
 }
 
 #[pyfunction]
@@ -4083,8 +4443,14 @@ fn sum_lookup_results(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old_lock, new_lock, *, format = "text"))]
-fn diff(old_lock: &PyCatalog, new_lock: &PyCatalog, format: &str) -> PyResult<String> {
+#[pyo3(signature = (old_lock, new_lock, *, format = "text", return_changed = false))]
+fn diff<'py>(
+    py: Python<'py>,
+    old_lock: &PyCatalog,
+    new_lock: &PyCatalog,
+    format: &str,
+    return_changed: bool,
+) -> PyResult<Bound<'py, PyAny>> {
     let diff_fmt = match format.to_ascii_lowercase().as_str() {
         "text" => DiffFormat::Text,
         "markdown" | "md" => DiffFormat::Markdown,
@@ -4095,21 +4461,33 @@ fn diff(old_lock: &PyCatalog, new_lock: &PyCatalog, format: &str) -> PyResult<St
             )))
         }
     };
-    diff_locks(&old_lock.lock, &new_lock.lock)
-        .format(diff_fmt)
-        .map_err(map_err)
+    let d = diff_locks(&old_lock.lock, &new_lock.lock);
+    let changed = !d.is_empty();
+    let rendered = d.format(diff_fmt).map_err(map_err)?;
+    if return_changed {
+        Ok((rendered, changed).into_pyobject(py)?.into_any())
+    } else {
+        Ok(rendered.into_pyobject(py)?.into_any())
+    }
 }
 
 #[pyfunction]
-#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-4, as_json = false, registry = None))]
+#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-4, unc_rel_tol = 0.01, as_json = false, registry = None))]
+#[allow(clippy::too_many_arguments)]
 fn check_table_with_status(
     table_str: &str,
     format: &str,
     against: Option<&PyCatalog>,
     rel_tol: f64,
+    unc_rel_tol: f64,
     as_json: bool,
     registry: Option<&PyPackRegistry>,
 ) -> PyResult<(String, bool)> {
+    if !unc_rel_tol.is_finite() || unc_rel_tol < 0.0 {
+        return Err(invalid_value_err(format!(
+            "invalid numeric value for unc_rel_tol: {unc_rel_tol} (must be finite and >= 0)"
+        )));
+    }
     let tbl_fmt = match format.to_ascii_lowercase().as_str() {
         "auto" => TableFormat::Auto,
         "csv" => TableFormat::Csv,
@@ -4123,9 +4501,15 @@ fn check_table_with_status(
     match against {
         Some(cat) => {
             let reg = resolve_optional_lock_registry(&cat.lock, registry)?;
-            let report =
-                audit_table_against_lock_resolved(table_str, tbl_fmt, &cat.lock, reg, rel_tol)
-                    .map_err(map_err)?;
+            let report = audit_table_against_lock_full(
+                table_str,
+                tbl_fmt,
+                &cat.lock,
+                reg.as_deref(),
+                rel_tol,
+                Some(unc_rel_tol),
+            )
+            .map_err(map_err)?;
             let failed = report.has_mismatches();
             let rendered = if as_json {
                 report.to_json_pretty().map_err(map_err)?
@@ -4148,16 +4532,27 @@ fn check_table_with_status(
 }
 
 #[pyfunction]
-#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-4, as_json = false, registry = None))]
+#[pyo3(signature = (table_str, *, format = "auto", against = None, rel_tol = 1e-4, unc_rel_tol = 0.01, as_json = false, registry = None))]
+#[allow(clippy::too_many_arguments)]
 fn check_table(
     table_str: &str,
     format: &str,
     against: Option<&PyCatalog>,
     rel_tol: f64,
+    unc_rel_tol: f64,
     as_json: bool,
     registry: Option<&PyPackRegistry>,
 ) -> PyResult<String> {
-    Ok(check_table_with_status(table_str, format, against, rel_tol, as_json, registry)?.0)
+    Ok(check_table_with_status(
+        table_str,
+        format,
+        against,
+        rel_tol,
+        unc_rel_tol,
+        as_json,
+        registry,
+    )?
+    .0)
 }
 
 #[pymodule(gil_used = false)]
@@ -4167,7 +4562,7 @@ fn _hep_xsec(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
 
-    // Exception hierarchy
+    // Exception & warning hierarchy
     m.add("XsecError", exc.xsec_error.bind(py))?;
     m.add("UnknownProcessError", exc.unknown_process.bind(py))?;
     m.add("UnknownBranchingRatioError", exc.unknown_br.bind(py))?;
@@ -4178,9 +4573,15 @@ fn _hep_xsec(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("InvalidLockError", exc.invalid_lock.bind(py))?;
     m.add("InvalidLedgerError", exc.invalid_ledger.bind(py))?;
     m.add("LedgerLockMismatchError", exc.ledger_lock_mismatch.bind(py))?;
+    m.add(
+        "InvalidReweightPlanError",
+        exc.invalid_reweight_plan.bind(py),
+    )?;
     m.add("ReweightBlockedError", exc.reweight_blocked.bind(py))?;
     m.add("ExportError", exc.export_error.bind(py))?;
     m.add("LintDeniedError", exc.lint_denied.bind(py))?;
+    m.add("TableAuditError", exc.table_audit_error.bind(py))?;
+    m.add("XsecLintWarning", exc.lint_warning.bind(py))?;
 
     // Value & domain classes
     m.add_class::<PyCrossSection>()?;

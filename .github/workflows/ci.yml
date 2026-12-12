@@ -1,7 +1,7 @@
 # Continuous integration for `hep-xsec`: formatting, clippy, Rust tests (MSRV 1.91 & stable
 # on Linux & macOS), pack & schema verification, wasm32 build, abi3-py39 Python extension
-# builds across Python 3.9/3.11/3.13, free-threaded CPython (3.13t/3.14t) builds verifying
-# `gil_used = false`, and PEP 803 `abi3t` compile verification.
+# builds across Python 3.9/3.11/3.13, free-threaded CPython (3.14t) builds verifying
+# `gil_used = false`, and PEP 803 `abi3t` compile verification under 3.14t.
 name: ci
 
 on:
@@ -14,6 +14,7 @@ permissions:
 
 env:
   HEP_XSEC_GIT_SHA: ${{ github.sha }}
+  MATURIN: "1.15.0"
 
 jobs:
   rust:
@@ -71,14 +72,12 @@ jobs:
           rustup default stable
       - name: Check formatting (Python extension)
         run: cargo fmt --manifest-path python/Cargo.toml -- --check
-      - name: Clippy (Python extension — abi3-py39 & PEP 803 abi3t readiness)
-        run: |
-          cargo clippy --locked --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
-          cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features abi3t,pyo3/extension-module -- -D warnings
+      - name: Clippy (Python extension — abi3-py39)
+        run: cargo clippy --locked --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
       - name: Build and install Python extension (zero dependencies)
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "maturin>=1.15,<2"
+          python -m pip install "maturin==$MATURIN"
           maturin build --release --locked --out dist -m python/Cargo.toml
           shopt -s nullglob
           wheels=(dist/*.whl)
@@ -105,6 +104,8 @@ jobs:
             printf '%s\n' "$whl_list" | grep -qE '\.dist-info/licenses/LICENSES/CC-BY-4\.0\.txt$'
           done
           python -m pip install --no-index --no-deps --find-links dist hep-xsec
+      - name: Build Rust hep-xsec CLI binary for CLI parity tests
+        run: cargo build --locked --bin hep-xsec
       - name: Test Python bindings
         working-directory: python
         run: python -m unittest discover -v tests
@@ -128,15 +129,15 @@ jobs:
           rm -rf .sdist-venv dist-sdist
 
   # Free-threaded CPython (PEP 703) builds verifying `#[pymodule(gil_used = false)]` keeps the GIL
-  # disabled at runtime on CPython 3.13t / 3.14t. Note: PyO3 0.30.1 builds version-specific
-  # cp313t/cp314t extensions via `--no-default-features --features pyo3/extension-module`, and
-  # `--features abi3t` targets PEP 803 `abi3t-py315` once CPython 3.15t runners are available.
+  # disabled at runtime on CPython 3.14t. Note: PyO3 0.30.1 sets `MIN_FREE_THREADED_VERSION = PY_3_14`
+  # and builds version-specific cp314t extensions via `--no-default-features --features pyo3/extension-module`,
+  # while `--features abi3t` targets PEP 803 `abi3t-py315` once CPython 3.15t runners are available.
   python-free-threaded:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
-        python: ["3.13t", "3.14t"]
+        python: ["3.14t"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,14 +150,16 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
-      - name: Clippy (Python extension — free-threaded)
-        run: cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features pyo3/extension-module -- -D warnings
+      - name: Clippy (Python extension — free-threaded 3.14t & PEP 803 abi3t)
+        run: |
+          cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features pyo3/extension-module -- -D warnings
+          cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features abi3t,pyo3/extension-module -- -D warnings
       - name: Build and install free-threaded wheel (zero dependencies)
         env:
           PY_VER: ${{ matrix.python }}
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "maturin>=1.15,<2"
+          python -m pip install "maturin==$MATURIN"
           maturin build --release --locked --no-default-features --features pyo3/extension-module -i "$(which python)" --out dist -m python/Cargo.toml
           shopt -s nullglob
           wheels=(dist/*.whl)
@@ -193,6 +196,8 @@ jobs:
       - name: Verify importing hep_xsec keeps GIL disabled
         run: |
           python -c "import sys, hep_xsec as hx; assert not sys._is_gil_enabled(), 'hep_xsec re-enabled the GIL!'; assert hx.lookup('lhc-top:ttbar', sqrt_s=13.6).pb == 923.6"
+      - name: Build Rust hep-xsec CLI binary for CLI parity tests
+        run: cargo build --locked --bin hep-xsec
       - name: Test Python bindings (free-threaded)
         working-directory: python
         run: python -m unittest discover -v tests

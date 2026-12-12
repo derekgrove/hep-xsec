@@ -1,13 +1,15 @@
 # Release workflow for `hep-xsec`: verify Rust + Python + packs + schemas, build multi-platform
-# cp39-abi3 wheels AND free-threaded cp313t/cp314t wheels (Linux manylinux_2_28 x86_64/aarch64,
-# macOS universal2) plus sdist, test wheels across Python 3.9-3.14 and 3.13t/3.14t on Linux &
-# macOS, and publish via OIDC Trusted Publishing to crates.io (`hep-xsec-data` before `hep-xsec`),
-# PyPI (only after crates.io succeeds on tag pushes), and GitHub Releases.
+# cp39-abi3 wheels AND free-threaded cp314t wheels (Linux manylinux_2_28 x86_64/aarch64,
+# macOS universal2) plus sdist, test wheels across Python 3.9-3.14 and 3.14t on Linux &
+# macOS, validate dist metadata with `twine check --strict`, and publish via OIDC Trusted
+# Publishing to crates.io (`hep-xsec-data` before `hep-xsec`), PyPI (only after crates.io
+# succeeds on tag pushes), and GitHub Releases.
 #
 # Platform compatibility note: Linux wheels target `manylinux_2_28` (not EOL `manylinux2014` /
-# CentOS 7) because Rust 1.91 MSRV requires glibc >= 2.28 / modern manylinux_2_28 toolchains.
-# Free-threaded builds declare `#[pymodule(gil_used = false)]`; PEP 803 `abi3t` (`--features abi3t`)
-# is ready for CPython 3.15t once 3.15t release runners are available.
+# CentOS 7) for modern wheel compatibility and free-threaded CPython 3.14t toolchain availability
+# (Rust 1.91 itself supports glibc 2.17+). Free-threaded builds declare
+# `#[pymodule(gil_used = false)]`; PEP 803 `abi3t` (`--features abi3t`) is ready for CPython
+# 3.15t once 3.15t release runners are available.
 #
 # Run manually via `workflow_dispatch` to rehearse on TestPyPI only (no tag is pushed).
 name: release
@@ -41,13 +43,17 @@ jobs:
       - name: Verify tagged commit is on main
         if: github.event_name == 'push'
         run: |
-          git fetch origin +refs/heads/main:refs/remotes/origin/main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "Error: tagged commit $GITHUB_SHA is not an ancestor of origin/main" >&2
             exit 1
           fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: setup-python-ft
+        with:
+          python-version: "3.14t"
+          update-environment: false
       - name: Install Rust toolchain
         run: |
           rustup toolchain install "$RUST" --profile minimal --component rustfmt --component clippy
@@ -105,12 +111,15 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path python/Cargo.toml -- --check
-      - name: "Clippy (workspace & Python extension: abi3-py39, non-abi3, abi3t)"
+      - name: "Clippy (workspace & Python extension: abi3-py39, free-threaded 3.14t, abi3t)"
+        env:
+          PY_FT_BIN: ${{ steps.setup-python-ft.outputs.python-path }}
         run: |
+          "$PY_FT_BIN" -c "import sys; assert not sys._is_gil_enabled(), 'expected free-threaded Python 3.14t'"
           cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           cargo clippy --locked --manifest-path python/Cargo.toml --features pyo3/extension-module -- -D warnings
-          cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features pyo3/extension-module -- -D warnings
-          cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features abi3t,pyo3/extension-module -- -D warnings
+          PYO3_PYTHON="$PY_FT_BIN" cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features pyo3/extension-module -- -D warnings
+          PYO3_PYTHON="$PY_FT_BIN" cargo clippy --locked --manifest-path python/Cargo.toml --no-default-features --features abi3t,pyo3/extension-module -- -D warnings
       - name: Test workspace & doc tests
         run: |
           cargo check --locked -p hep-xsec --no-default-features --all-targets
@@ -134,7 +143,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # manylinux_2_28 (glibc >= 2.28) is required by Rust 1.91 MSRV (manylinux2014 is EOL).
+          # manylinux_2_28 is chosen for modern wheel compatibility and free-threaded CPython availability (manylinux2014 is EOL).
           - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28" }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28" }
           - { os: macos-15, target: universal2-apple-darwin }
@@ -148,6 +157,7 @@ jobs:
           rust-toolchain: ${{ env.RUST }}
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'off' }}
+          docker-options: -e HEP_XSEC_GIT_SHA
           # The container's root does not own the checkout, and git refuses it unless trusted.
           before-script-linux: git config --global --add safe.directory "$GITHUB_WORKSPACE"
           args: --release --locked --out dist -m python/Cargo.toml
@@ -180,7 +190,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "wheel-abi3-${{ matrix.os }}", path: dist }
 
-  # Free-threaded CPython (3.13t / 3.14t) wheels built with `#[pymodule(gil_used = false)]`
+  # Free-threaded CPython (3.14t) wheels built with `#[pymodule(gil_used = false)]`
   # and `--no-default-features --features pyo3/extension-module`.
   wheels-free-threaded:
     needs: check
@@ -188,11 +198,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28", python: "3.13t" }
           - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28", python: "3.14t" }
-          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28", python: "3.13t" }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28", python: "3.14t" }
-          - { os: macos-15, target: universal2-apple-darwin, python: "3.13t" }
           - { os: macos-15, target: universal2-apple-darwin, python: "3.14t" }
     runs-on: ${{ matrix.os }}
     steps:
@@ -208,7 +215,7 @@ jobs:
           PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
         run: |
           "$PYTHON_BIN" -c "import sys; assert not sys._is_gil_enabled(), 'expected free-threaded Python'"
-      # Pin the exact free-threaded interpreter on both Linux (`python3.13t`/`python3.14t` inside
+      # Pin the exact free-threaded interpreter on both Linux (`python3.14t` inside
       # manylinux_2_28) and macOS (exact `setup-python` interpreter path for universal2 builds) so
       # maturin never silently falls back to system `/usr/bin/python3`.
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -217,6 +224,7 @@ jobs:
           rust-toolchain: ${{ env.RUST }}
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'off' }}
+          docker-options: -e HEP_XSEC_GIT_SHA
           before-script-linux: git config --global --add safe.directory "$GITHUB_WORKSPACE"
           args: >-
             --release --locked --no-default-features --features pyo3/extension-module
@@ -288,14 +296,14 @@ jobs:
           hep-xsec explain lhc-top:ttbar --sqrt-s 13.6
           python -m hep_xsec packs
 
-  # Free-threaded wheels installed offline and verified with GIL disabled on Python 3.13t / 3.14t.
+  # Free-threaded wheels installed offline and verified with GIL disabled on Python 3.14t.
   test-wheels-free-threaded:
     needs: wheels-free-threaded
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
-        python: ["3.13t", "3.14t"]
+        python: ["3.14t"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -349,15 +357,32 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: sdist, path: dist }
 
+  # Validate all built wheels and sdist metadata with `twine check --strict` before any publish.
+  check-dist:
+    needs: [check, test-wheels, test-wheels-free-threaded, sdist]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: "wheel-*", path: dist, merge-multiple: true }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: sdist, path: dist }
+      - name: Validate wheels and sdist with twine check --strict
+        run: |
+          python -m pip install --upgrade pip twine
+          python -m twine check --strict dist/*
+
   # Publish crates.io BEFORE PyPI on tag pushes so a crates.io failure never leaves a half-published release.
   crates-io:
-    needs: [check, test-wheels, test-wheels-free-threaded, sdist]
+    needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist]
     if: >-
       !cancelled() && github.event_name == 'push' &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&
-      needs.sdist.result == 'success'
+      needs.sdist.result == 'success' &&
+      needs.check-dist.result == 'success'
     runs-on: ubuntu-24.04
     environment: release
     permissions: { contents: read, id-token: write }
@@ -370,13 +395,18 @@ jobs:
         run: |
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
-      - name: Fail if version is already on crates.io
+      - name: Fail on initial attempt if version is already on crates.io
         run: |
           v=$(cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "hep-xsec") | .version')
+          attempt="${GITHUB_RUN_ATTEMPT:-1}"
           for crate in hep-xsec-data hep-xsec; do
             if curl -sf -A "hep-xsec-release" "https://crates.io/api/v1/crates/$crate/$v" > /dev/null; then
-              echo "Error: $crate $v is already published on crates.io" >&2
-              exit 1
+              if [ "$attempt" -gt 1 ]; then
+                echo "Note: $crate $v is already published on crates.io (attempt $attempt); will skip during publish step"
+              else
+                echo "Error: $crate $v is already published on crates.io" >&2
+                exit 1
+              fi
             fi
           done
       # Optional secrets.CARGO_REGISTRY_TOKEN fallback supports the initial crate creation on crates.io
@@ -393,7 +423,12 @@ jobs:
             exit 1
           fi
           v=$(cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "hep-xsec-data") | .version')
-          cargo publish -p hep-xsec-data --locked
+          attempt="${GITHUB_RUN_ATTEMPT:-1}"
+          if [ "$attempt" -gt 1 ] && curl -sf -A "hep-xsec-release" "https://crates.io/api/v1/crates/hep-xsec-data/$v" > /dev/null; then
+            echo "Skipping hep-xsec-data $v: already published on crates.io (attempt $attempt)"
+          else
+            cargo publish -p hep-xsec-data --locked
+          fi
           # Wait for crates.io sparse index propagation before publishing hep-xsec.
           published=0
           for i in $(seq 1 40); do
@@ -408,18 +443,23 @@ jobs:
             echo "Error: timed out waiting for hep-xsec-data $v in crates.io sparse index" >&2
             exit 1
           fi
-          cargo publish -p hep-xsec --locked
+          if [ "$attempt" -gt 1 ] && curl -sf -A "hep-xsec-release" "https://crates.io/api/v1/crates/hep-xsec/$v" > /dev/null; then
+            echo "Skipping hep-xsec $v: already published on crates.io (attempt $attempt)"
+          else
+            cargo publish -p hep-xsec --locked
+          fi
 
-  # Nothing is published to PyPI until every check, wheel test, sdist build, AND (on tag pushes)
-  # crates.io publish has succeeded; workflow_dispatch TestPyPI rehearsals still run cleanly.
+  # Nothing is published to PyPI until every check, wheel test, sdist build, twine check, AND (on
+  # tag pushes) crates.io publish has succeeded; workflow_dispatch TestPyPI rehearsals still run cleanly.
   pypi:
-    needs: [check, test-wheels, test-wheels-free-threaded, sdist, crates-io]
+    needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io]
     if: >-
       !cancelled() &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&
       needs.sdist.result == 'success' &&
+      needs.check-dist.result == 'success' &&
       (github.event_name != 'push' || needs.crates-io.result == 'success')
     runs-on: ubuntu-24.04
     environment: ${{ github.event_name == 'push' && 'pypi' || 'testpypi' }}
@@ -432,16 +472,17 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: ${{ github.event_name == 'push' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
-          skip-existing: ${{ github.event_name != 'push' }}
+          skip-existing: ${{ github.event_name != 'push' || github.run_attempt > 1 }}
 
   github-release:
-    needs: [check, test-wheels, test-wheels-free-threaded, sdist, crates-io, pypi]
+    needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io, pypi]
     if: >-
       !cancelled() && github.event_name == 'push' &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&
       needs.sdist.result == 'success' &&
+      needs.check-dist.result == 'success' &&
       needs.crates-io.result == 'success' &&
       needs.pypi.result == 'success'
     runs-on: ubuntu-24.04

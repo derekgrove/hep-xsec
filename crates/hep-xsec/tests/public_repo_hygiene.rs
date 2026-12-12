@@ -471,3 +471,30 @@ fn v02_release_metadata_and_ledger_schema_exist_and_pass_hygiene() {
         "schemas/xsec-ledger-0.schema.json must define the xsec-ledger/0 schema"
     );
 }
+
+#[test]
+fn workflows_and_python_packaging_exclude_unsupported_313t_and_315_classifier() {
+    let root = workspace_root();
+    let forbidden_313t = [concat!("3.13", "t"), concat!("cp313", "t")];
+
+    for rel in [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "python/README.md",
+    ] {
+        let content = fs::read_to_string(root.join(rel))
+            .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+        for tok in forbidden_313t {
+            assert!(
+                !content.contains(tok),
+                "{rel} must not reference unsupported free-threaded Python '{tok}' (PyO3 0.30.1 requires 3.14t+)"
+            );
+        }
+    }
+
+    let pyproject = fs::read_to_string(root.join("python/pyproject.toml")).unwrap();
+    assert!(
+        !pyproject.contains("Programming Language :: Python :: 3.15"),
+        "python/pyproject.toml must not claim untested Python 3.15 classifier"
+    );
+}
