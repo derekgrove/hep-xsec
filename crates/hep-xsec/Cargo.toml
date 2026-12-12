@@ -45,6 +45,14 @@ required-features = ["bundled-packs"]
 name = "public_bug_regressions"
 required-features = ["bundled-packs"]
 
+[[test]]
+name = "public_ledger_reweight"
+required-features = ["bundled-packs"]
+
+[[test]]
+name = "public_ecosystem_exports"
+required-features = ["bundled-packs"]
+
 [dependencies]
 hep-xsec-data = { workspace = true, optional = true }
 libm.workspace = true

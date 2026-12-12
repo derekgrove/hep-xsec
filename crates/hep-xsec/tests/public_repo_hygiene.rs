@@ -233,7 +233,7 @@ fn public_fixtures_packs_provenance_and_docs_contain_zero_internal_strings_or_pr
             &["internal", "target"],
         ));
     }
-    for rel_file in ["README.md", "NOTICE"] {
+    for rel_file in ["README.md", "NOTICE", "CHANGELOG.md", "CITATION.cff"] {
         let p = root.join(rel_file);
         if p.is_file() {
             files_to_scan.push(p);
@@ -369,6 +369,29 @@ fn hep_xsec_library_modules_contain_zero_fs_wallclock_or_network_calls() {
         .collect();
     assert!(!lib_files.is_empty());
 
+    // Explicitly verify every v0.2 library module is covered by this wasm32 purity scan.
+    let scanned_rel: std::collections::BTreeSet<String> = lib_files
+        .iter()
+        .map(|p| {
+            p.strip_prefix(&root)
+                .unwrap_or(p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    for required_v02_mod in [
+        "crates/hep-xsec/src/ledger.rs",
+        "crates/hep-xsec/src/reweight.rs",
+        "crates/hep-xsec/src/export/correctionlib.rs",
+        "crates/hep-xsec/src/export/combine.rs",
+        "crates/hep-xsec/src/export/fig.rs",
+    ] {
+        assert!(
+            scanned_rel.contains(required_v02_mod),
+            "expected v0.2 library module '{required_v02_mod}' to be scanned for wasm32 purity"
+        );
+    }
+
     let forbidden_std = [
         concat!("std::", "fs"),
         concat!("std::time::", "SystemTime"),
@@ -390,4 +413,60 @@ fn hep_xsec_library_modules_contain_zero_fs_wallclock_or_network_calls() {
             }
         }
     }
+}
+
+#[test]
+fn v02_release_metadata_and_ledger_schema_exist_and_pass_hygiene() {
+    let root = workspace_root();
+    let forbidden_literals = [
+        concat!("/store", "/mc/"),
+        concat!("mcm", "_"),
+        concat!("cms-", "internal"),
+    ];
+
+    for rel in [
+        "CHANGELOG.md",
+        "CITATION.cff",
+        "schemas/xsec-ledger-0.schema.json",
+    ] {
+        let path = root.join(rel);
+        assert!(path.is_file(), "required v0.2 release asset missing: {rel}");
+        let content =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+        assert!(
+            !content.trim().is_empty(),
+            "required v0.2 release asset is empty: {rel}"
+        );
+
+        let lower = content.to_ascii_lowercase();
+        for needle in forbidden_literals {
+            assert!(
+                !lower.contains(needle),
+                "forbidden internal string '{needle}' found in {rel}"
+            );
+        }
+        if let Some(email) = find_email_like_token(&content) {
+            panic!("unexpected email address '{email}' found in {rel}");
+        }
+    }
+
+    let changelog = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+    assert!(
+        changelog.contains("## [0.2.0]"),
+        "CHANGELOG.md must document release 0.2.0"
+    );
+
+    let citation = fs::read_to_string(root.join("CITATION.cff")).unwrap();
+    assert!(
+        citation.contains("cff-version: 1.2.0") && citation.contains("version: 0.2.0"),
+        "CITATION.cff must declare CFF 1.2.0 and version 0.2.0"
+    );
+
+    let schema_raw = fs::read_to_string(root.join("schemas/xsec-ledger-0.schema.json")).unwrap();
+    let schema_val: serde_json::Value = serde_json::from_str(&schema_raw)
+        .expect("schemas/xsec-ledger-0.schema.json must be valid JSON");
+    assert!(
+        schema_val.is_object() && schema_raw.contains("xsec-ledger/0"),
+        "schemas/xsec-ledger-0.schema.json must define the xsec-ledger/0 schema"
+    );
 }
