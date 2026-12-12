@@ -15,11 +15,12 @@ const SHA256_HEX_PATTERN: &str = "^[0-9a-f]{64}$";
 pub fn generate_schemas(check_only: bool) -> Result<usize, Box<dyn Error>> {
     let root = repo_root()?;
     let schemas_dir = root.join("schemas");
-    let specs: [(&str, Value); 4] = [
+    let specs: [(&str, Value); 5] = [
         ("xsec-pack-0.schema.json", build_pack_schema()),
         ("xsec-analysis-0.schema.json", build_analysis_schema()),
         ("xsec-lock-0.schema.json", build_lock_schema()),
         ("xsec-export-0.schema.json", build_export_schema()),
+        ("xsec-ledger-0.schema.json", build_ledger_schema()),
     ];
 
     if !check_only {
@@ -572,14 +573,98 @@ fn def_br_term() -> Value {
     })
 }
 
+fn def_lint_level() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["allow", "info", "warn", "deny"]
+    })
+}
+
+fn def_lint_suppression() -> Value {
+    json!({
+        "type": "object",
+        "required": ["rule", "reason"],
+        "additionalProperties": false,
+        "properties": {
+            "rule": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1 }
+        }
+    })
+}
+
+fn def_locked_pack_ref() -> Value {
+    json!({
+        "type": "object",
+        "description": "Pinned pack license and deterministic content SHA-256 digest.",
+        "required": ["license", "sha256"],
+        "additionalProperties": false,
+        "properties": {
+            "license": { "type": "string", "minLength": 1 },
+            "sha256": { "type": "string", "pattern": SHA256_HEX_PATTERN }
+        }
+    })
+}
+
+fn def_asym_rel() -> Value {
+    json!({
+        "type": "object",
+        "required": ["down", "up"],
+        "additionalProperties": false,
+        "properties": {
+            "down": { "type": "number", "minimum": 0 },
+            "up": { "type": "number", "minimum": 0 }
+        }
+    })
+}
+
+fn def_unc_component() -> Value {
+    json!({
+        "type": "object",
+        "required": ["down", "up"],
+        "additionalProperties": false,
+        "properties": {
+            "down": { "type": "number", "minimum": 0 },
+            "up": { "type": "number", "minimum": 0 },
+            "correlation": { "type": "string", "minLength": 1 }
+        }
+    })
+}
+
+fn def_theory_unc() -> Value {
+    json!({
+        "type": "object",
+        "required": ["total_rule", "components"],
+        "additionalProperties": false,
+        "properties": {
+            "total_rule": { "$ref": "#/$defs/TotalRule" },
+            "given_total": { "$ref": "#/$defs/AsymRel" },
+            "components": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/UncComponent" }
+            }
+        }
+    })
+}
+
+fn def_suppressed_lint() -> Value {
+    json!({
+        "type": "object",
+        "required": ["code", "rule", "sample", "reason"],
+        "additionalProperties": false,
+        "properties": {
+            "code": { "type": "string", "pattern": "^XS[0-9]{3}$" },
+            "rule": { "type": "string", "minLength": 1 },
+            "sample": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1 }
+        }
+    })
+}
+
 fn def_analysis_defs() -> Value {
     json!({
         "ChargeConjugate": def_charge_conjugate(),
         "IncludeTag": def_include_tag(),
-        "LintLevel": {
-            "type": "string",
-            "enum": ["allow", "info", "warn", "deny"]
-        },
+        "LintLevel": def_lint_level(),
         "MatchingScheme": {
             "type": "string",
             "enum": ["none", "mlm", "fxfx", "ckkw", "unknown"],
@@ -629,15 +714,7 @@ fn def_analysis_defs() -> Value {
             }
         },
         "BrTerm": def_br_term(),
-        "LintSuppression": {
-            "type": "object",
-            "required": ["rule", "reason"],
-            "additionalProperties": false,
-            "properties": {
-                "rule": { "type": "string", "minLength": 1 },
-                "reason": { "type": "string", "minLength": 1 }
-            }
-        },
+        "LintSuppression": def_lint_suppression(),
         "SampleSpec": def_sample_spec(),
         "RouteRule": {
             "type": "object",
@@ -723,7 +800,7 @@ fn build_analysis_schema() -> Value {
             "defaults": { "$ref": "#/$defs/AnalysisDefaults" },
             "lint": {
                 "type": "object",
-                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS019`) or rule name.",
+                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name.",
                 "additionalProperties": { "$ref": "#/$defs/LintLevel" }
             },
             "route": {
@@ -796,16 +873,7 @@ fn def_lock_defs() -> Value {
         "XsecUnit": def_xsec_unit(),
         "AxisScale": def_axis_scale(),
         "InterpMethod": def_interp_method(),
-        "LockedPackRef": {
-            "type": "object",
-            "description": "Pinned pack license and deterministic content SHA-256 digest.",
-            "required": ["license", "sha256"],
-            "additionalProperties": false,
-            "properties": {
-                "license": { "type": "string", "minLength": 1 },
-                "sha256": { "type": "string", "pattern": SHA256_HEX_PATTERN }
-            }
-        },
+        "LockedPackRef": def_locked_pack_ref(),
         "LockedTerm": {
             "type": "object",
             "description": "Self-explaining exact multiplicative factor term persisted on a locked sample.",
@@ -870,38 +938,9 @@ fn def_lock_defs() -> Value {
                 "k_ew": { "type": "number", "exclusiveMinimum": 0 }
             }
         },
-        "AsymRel": {
-            "type": "object",
-            "required": ["down", "up"],
-            "additionalProperties": false,
-            "properties": {
-                "down": { "type": "number", "minimum": 0 },
-                "up": { "type": "number", "minimum": 0 }
-            }
-        },
-        "UncComponent": {
-            "type": "object",
-            "required": ["down", "up"],
-            "additionalProperties": false,
-            "properties": {
-                "down": { "type": "number", "minimum": 0 },
-                "up": { "type": "number", "minimum": 0 },
-                "correlation": { "type": "string", "minLength": 1 }
-            }
-        },
-        "TheoryUnc": {
-            "type": "object",
-            "required": ["total_rule", "components"],
-            "additionalProperties": false,
-            "properties": {
-                "total_rule": { "$ref": "#/$defs/TotalRule" },
-                "given_total": { "$ref": "#/$defs/AsymRel" },
-                "components": {
-                    "type": "object",
-                    "additionalProperties": { "$ref": "#/$defs/UncComponent" }
-                }
-            }
-        },
+        "AsymRel": def_asym_rel(),
+        "UncComponent": def_unc_component(),
+        "TheoryUnc": def_theory_unc(),
         "LockedFactors": {
             "type": "object",
             "required": ["anchor_pb", "br", "filter_eff", "multiplicity", "k_factor", "k_ew"],
@@ -916,17 +955,7 @@ fn def_lock_defs() -> Value {
             }
         },
         "LockedSample": def_locked_sample(),
-        "SuppressedLint": {
-            "type": "object",
-            "required": ["code", "rule", "sample", "reason"],
-            "additionalProperties": false,
-            "properties": {
-                "code": { "type": "string", "pattern": "^XS[0-9]{3}$" },
-                "rule": { "type": "string", "minLength": 1 },
-                "sample": { "type": "string", "minLength": 1 },
-                "reason": { "type": "string", "minLength": 1 }
-            }
-        },
+        "SuppressedLint": def_suppressed_lint(),
         "LockPayload": {
             "type": "object",
             "required": ["schema", "packs", "samples", "sources", "suppressed_lints"],
@@ -1039,5 +1068,319 @@ fn build_export_schema() -> Value {
                 }
             }
         }
+    })
+}
+
+fn def_lumi_unit() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["inv_mb", "inv_nb", "inv_pb", "inv_fb"],
+        "default": "inv_fb",
+        "description": "Integrated luminosity unit (`inv_mb`, `inv_nb`, `inv_pb`, `inv_fb`)."
+    })
+}
+
+fn def_signed_norm_policy() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["algebraic_signed", "absolute_magnitude"],
+        "description": "Explicit normalization choice required for `SignPolicy::SignedInterference` samples."
+    })
+}
+
+fn def_era_lumi_spec() -> Value {
+    json!({
+        "type": "object",
+        "description": "Per-era integrated luminosity declaration inside a `LedgerManifest`.",
+        "required": ["lumi"],
+        "additionalProperties": false,
+        "properties": {
+            "lumi": { "type": "number", "exclusiveMinimum": 0 },
+            "unit": { "$ref": "#/$defs/LumiUnit" }
+        }
+    })
+}
+
+fn def_ledger_sample_input() -> Value {
+    json!({
+        "type": "object",
+        "description": "Per-sample Monte Carlo bookkeeping entry inside a `LedgerManifest`.",
+        "required": ["name", "sum_gen_weights", "n_events_raw"],
+        "additionalProperties": false,
+        "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "era": { "type": "string", "minLength": 1 },
+            "sum_gen_weights": {
+                "type": "number",
+                "description": "Sum of generator event weights (`sum(w_i)`), strictly separated from raw event count."
+            },
+            "n_events_raw": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Raw unweighted Monte Carlo event count (`N_raw >= 1`)."
+            },
+            "f_neg": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Optional fraction of negative-weight events in `[0.0, 1.0]`."
+            },
+            "n_eff": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Optional effective statistics `(sum w_i)^2 / (sum w_i^2)` satisfying `0 < n_eff <= n_events_raw`."
+            },
+            "signed_norm_policy": { "$ref": "#/$defs/SignedNormPolicy" }
+        }
+    })
+}
+
+fn def_ledger_manifest() -> Value {
+    json!({
+        "type": "object",
+        "description": "Declarative `xsec-ledger/0` input manifest combining integrated luminosities and per-sample MC bookkeeping.",
+        "required": ["schema", "sample"],
+        "additionalProperties": false,
+        "properties": {
+            "schema": { "const": "xsec-ledger/0" },
+            "lock_sha256": {
+                "type": "string",
+                "pattern": SHA256_HEX_PATTERN,
+                "description": "Optional `xsec-lock/0` SHA-256 digest pin verified against the target lockfile."
+            },
+            "lumi": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Optional global integrated luminosity value interpreted in `lumi_unit` (default `inv_fb`)."
+            },
+            "lumi_unit": { "$ref": "#/$defs/LumiUnit" },
+            "eras": {
+                "type": "object",
+                "description": "Optional per-era integrated luminosities keyed by era or campaign name.",
+                "additionalProperties": { "$ref": "#/$defs/EraLumiSpec" }
+            },
+            "lints": {
+                "type": "object",
+                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name (e.g. `XS020`, `XS021`).",
+                "additionalProperties": { "$ref": "#/$defs/LintLevel" }
+            },
+            "suppress": {
+                "type": "array",
+                "description": "Explicit lint suppressions with mandatory physics reasons.",
+                "items": { "$ref": "#/$defs/LintSuppression" }
+            },
+            "sample": {
+                "type": "array",
+                "description": "Per-sample Monte Carlo bookkeeping entries.",
+                "items": { "$ref": "#/$defs/LedgerSampleInput" }
+            }
+        }
+    })
+}
+
+fn def_lumi_weight() -> Value {
+    json!({
+        "type": "object",
+        "description": "Typed per-event luminosity weight (`w_lumi = sigma_eff * L / sum_gen_weights`).",
+        "required": ["value"],
+        "additionalProperties": false,
+        "properties": {
+            "value": { "type": "number" },
+            "signed": { "type": "boolean", "default": false }
+        }
+    })
+}
+
+fn def_yield_shift() -> Value {
+    json!({
+        "type": "object",
+        "description": "Asymmetric expected-yield variation pair (`down` and `up`).",
+        "required": ["down_yield", "up_yield", "down_rel", "up_rel"],
+        "additionalProperties": false,
+        "properties": {
+            "down_yield": { "type": "number" },
+            "up_yield": { "type": "number" },
+            "down_rel": { "type": "number", "minimum": 0 },
+            "up_rel": { "type": "number", "minimum": 0 }
+        }
+    })
+}
+
+fn def_correlated_yield_shift() -> Value {
+    json!({
+        "type": "object",
+        "description": "Aggregated cross-sample correlated systematic yield shift for one correlation tag.",
+        "required": [
+            "tag",
+            "samples",
+            "nominal_yield",
+            "down_yield",
+            "up_yield",
+            "down_abs",
+            "up_abs",
+            "down_rel",
+            "up_rel"
+        ],
+        "additionalProperties": false,
+        "properties": {
+            "tag": { "type": "string", "minLength": 1 },
+            "samples": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "nominal_yield": { "type": "number" },
+            "down_yield": { "type": "number" },
+            "up_yield": { "type": "number" },
+            "down_abs": { "type": "number", "minimum": 0 },
+            "up_abs": { "type": "number", "minimum": 0 },
+            "down_rel": { "type": "number", "minimum": 0 },
+            "up_rel": { "type": "number", "minimum": 0 }
+        }
+    })
+}
+
+fn def_ledger_sample() -> Value {
+    json!({
+        "type": "object",
+        "description": "One compiled, audited sample record inside a compiled `NormLedger`.",
+        "required": [
+            "name",
+            "sqrt_s_gev",
+            "xsec_pb",
+            "lumi_inv_pb",
+            "sum_gen_weights",
+            "n_events_raw",
+            "lumi_weight",
+            "expected_yield",
+            "signed",
+            "refs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "era": { "type": "string", "minLength": 1 },
+            "campaign": { "type": "string" },
+            "sqrt_s_gev": { "type": "integer", "minimum": 50, "maximum": 200000 },
+            "xsec_pb": { "type": "number" },
+            "lumi_inv_pb": { "type": "number", "exclusiveMinimum": 0 },
+            "sum_gen_weights": { "type": "number" },
+            "n_events_raw": { "type": "integer", "minimum": 1 },
+            "f_neg": { "type": "number", "minimum": 0, "maximum": 1 },
+            "n_eff": { "type": "number", "exclusiveMinimum": 0 },
+            "lumi_weight": { "$ref": "#/$defs/LumiWeight" },
+            "expected_yield": { "type": "number" },
+            "signed": { "type": "boolean" },
+            "signed_norm_policy": { "$ref": "#/$defs/SignedNormPolicy" },
+            "unc": { "$ref": "#/$defs/TheoryUnc" },
+            "total_yield_shift": { "$ref": "#/$defs/YieldShift" },
+            "component_yield_shifts": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/YieldShift" }
+            },
+            "refs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            }
+        }
+    })
+}
+
+fn def_norm_ledger_payload() -> Value {
+    json!({
+        "type": "object",
+        "description": "Canonical hashed payload of a compiled `xsec-ledger/0` document.",
+        "required": ["schema", "lock_sha256", "packs", "samples", "total_expected_yield"],
+        "additionalProperties": false,
+        "properties": {
+            "schema": { "const": "xsec-ledger/0" },
+            "lock_sha256": {
+                "type": "string",
+                "pattern": SHA256_HEX_PATTERN,
+                "description": "Pinned `xsec-lock/0` SHA-256 digest verified when compiling this ledger."
+            },
+            "packs": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/LockedPackRef" }
+            },
+            "eras_inv_pb": {
+                "type": "object",
+                "description": "Resolved per-era integrated luminosities in inverse picobarns (`pb^-1`).",
+                "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
+            },
+            "samples": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/LedgerSample" }
+            },
+            "total_expected_yield": { "type": "number" },
+            "correlated_yield_shifts": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/CorrelatedYieldShift" }
+            },
+            "total_correlated_yield_shift": { "$ref": "#/$defs/YieldShift" },
+            "suppressed_lints": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/SuppressedLint" }
+            }
+        }
+    })
+}
+
+fn def_norm_ledger() -> Value {
+    json!({
+        "type": "object",
+        "description": "Compiled, cryptographically pinned `xsec-ledger/0` normalization ledger with SHA-256 integrity hash over canonical UTF-8 payload bytes.",
+        "required": ["schema", "ledger_sha256", "payload"],
+        "additionalProperties": false,
+        "properties": {
+            "schema": { "const": "xsec-ledger/0" },
+            "ledger_sha256": {
+                "type": "string",
+                "pattern": SHA256_HEX_PATTERN,
+                "description": "Lowercase hex SHA-256 of compact canonical JSON serialization of `payload`."
+            },
+            "payload": { "$ref": "#/$defs/NormLedgerPayload" },
+            "meta": {
+                "type": "object",
+                "description": "Optional non-hashed extension metadata outside `payload` (does not affect `ledger_sha256`)."
+            }
+        }
+    })
+}
+
+fn def_ledger_defs() -> Value {
+    json!({
+        "AsymRel": def_asym_rel(),
+        "CorrelatedYieldShift": def_correlated_yield_shift(),
+        "EraLumiSpec": def_era_lumi_spec(),
+        "LedgerManifest": def_ledger_manifest(),
+        "LedgerSample": def_ledger_sample(),
+        "LedgerSampleInput": def_ledger_sample_input(),
+        "LintLevel": def_lint_level(),
+        "LintSuppression": def_lint_suppression(),
+        "LockedPackRef": def_locked_pack_ref(),
+        "LumiUnit": def_lumi_unit(),
+        "LumiWeight": def_lumi_weight(),
+        "NormLedger": def_norm_ledger(),
+        "NormLedgerPayload": def_norm_ledger_payload(),
+        "SignedNormPolicy": def_signed_norm_policy(),
+        "SuppressedLint": def_suppressed_lint(),
+        "TheoryUnc": def_theory_unc(),
+        "TotalRule": def_total_rule(),
+        "UncComponent": def_unc_component(),
+        "YieldShift": def_yield_shift()
+    })
+}
+
+fn build_ledger_schema() -> Value {
+    json!({
+        "$schema": DRAFT_2020_12,
+        "$id": "https://hep-xsec.org/schemas/xsec-ledger-0.schema.json",
+        "title": "hep-xsec Normalization Ledger (xsec-ledger/0)",
+        "description": "Strict Draft 2020-12 schema for both declarative normalization ledger input manifests (`LedgerManifest`) and compiled, SHA-256-pinned normalization ledgers (`NormLedger`).",
+        "oneOf": [
+            { "$ref": "#/$defs/LedgerManifest" },
+            { "$ref": "#/$defs/NormLedger" }
+        ],
+        "$defs": def_ledger_defs()
     })
 }

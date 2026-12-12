@@ -420,7 +420,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/LintLevel"
       },
-      "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS019`) or rule name.",
+      "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name.",
       "type": "object"
     },
     "overlays": {
