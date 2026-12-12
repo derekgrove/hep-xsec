@@ -1221,6 +1221,9 @@ schema = "xsec-analysis/0"
 packs = ["lhc-top@2022.07", "pdg-br"]
 [defaults]
 sqrt_s_tev = 13.6
+[lint]
+# Bundled packs populate origin/locator metadata in Stage B; allow XS019 here to isolate XS012 strict check.
+XS019 = "allow"
 
 [[sample]]
 name = "TTtoLNu2Q_22"
@@ -1254,15 +1257,7 @@ generator = { xsec_pb = 419.0, source = "genxsec", matching = "none" }
 "#,
     )
     .unwrap();
-    let res_mc = build_lock(
-        &multi_camp,
-        &reg,
-        LockOptions {
-            strict: true,
-            ..LockOptions::default()
-        },
-    )
-    .unwrap();
+    let res_mc = build_lock(&multi_camp, &reg, LockOptions::new().with_strict(true)).unwrap();
     assert!(!res_mc.lint_report.has_rule(LintRule::BrClosure));
     assert_eq!(res_mc.lint_report.denied_count(), 0);
 
@@ -1410,4 +1405,633 @@ source = "test"
         .resolve_process("lhc-top:nonexistent", SqrtSGeV::from_tev(13.6).unwrap())
         .unwrap_err();
     assert!(proc_err.to_string().contains("13.6 TeV"));
+}
+
+// ============================================================================
+// Bug 15 [Audit Fixes 24, 17, 11]: Typed units serde/overflow, non-physical lnN, sub-MeV AxisKey
+// ============================================================================
+
+#[test]
+fn bug_15_units_serde_overflow_nuisance_bounds_and_sub_mev_axis_lookup() {
+    use hep_xsec::{
+        AxisScale, AxisSpec, DiscreteGrid, Grid1D, GridDatum, InterpMethod, Luminosity,
+        RectilinearGrid, XsecUnit,
+    };
+
+    // (a) Fix 24: serde deserialization rejects negative/zero CrossSection & Luminosity unless signed.
+    assert!(serde_json::from_str::<CrossSection>(r#"{"pb": -5.0}"#).is_err());
+    assert!(serde_json::from_str::<CrossSection>(r#"{"pb": 0.0}"#).is_err());
+    let signed_ok: CrossSection =
+        serde_json::from_str(r#"{"pb": -5.0, "sign_policy": "signed_interference"}"#).unwrap();
+    assert!(signed_ok.is_signed() && (signed_ok.pb() + 5.0).abs() < 1e-12);
+    assert!(serde_json::from_str::<Luminosity>(r#"{"inv_pb": -1.0}"#).is_err());
+    assert!(serde_json::from_str::<Luminosity>(r#"{"inv_pb": 0.0}"#).is_err());
+
+    // Post-conversion overflow safety (never silently returns inf!).
+    assert!(matches!(
+        CrossSection::from_mb(1e300),
+        Err(XsecError::InvalidValue { .. })
+    ));
+    assert!(matches!(
+        CrossSection::from_unit_signed(1e300, XsecUnit::Mb),
+        Err(XsecError::InvalidValue { .. })
+    ));
+    assert!(matches!(
+        CrossSection::from_pb(1e300).unwrap().checked_scale(1e10),
+        Err(XsecError::InvalidValue { .. })
+    ));
+    assert!(matches!(
+        CrossSection::from_pb(1e308)
+            .unwrap()
+            .checked_add(CrossSection::from_pb(1e308).unwrap()),
+        Err(XsecError::InvalidValue { .. })
+    ));
+    assert!(matches!(
+        Luminosity::from_inv_fb(1e306),
+        Err(XsecError::InvalidValue { .. })
+    ));
+
+    // (b) Fix 17: down >= 1.0 rejected cleanly by to_combine_lnn() and to_pyhf_normsys().
+    let bad_rel = AsymRel::new(1.0, 0.2).unwrap();
+    assert!(matches!(
+        bad_rel.to_combine_lnn(),
+        Err(XsecError::InvalidUncertainty(_))
+    ));
+    assert!(matches!(
+        bad_rel.to_pyhf_normsys(),
+        Err(XsecError::InvalidUncertainty(_))
+    ));
+    let worse_rel = AsymRel::new(1.5, 0.2).unwrap();
+    assert!(worse_rel.to_combine_lnn().is_err());
+    let bad_unc = TheoryUnc::new(TotalRule::Given, Some(bad_rel), BTreeMap::new()).unwrap();
+    assert!(bad_unc.to_combine_lnn().is_err());
+    assert!(bad_unc.to_pyhf_normsys().is_err());
+    let ok_rel = AsymRel::new(0.99, 0.5).unwrap();
+    let (kdn, kup) = ok_rel.to_combine_lnn().unwrap();
+    assert!((kdn - 0.01).abs() < 1e-12 && (kup - 1.5).abs() < 1e-12);
+
+    // (c) Fix 11: sub-MeV log-scale coupling axis hits EVERY exact node bit-for-bit under all grid types!
+    let couplings = vec![1e-4, 2e-4, 4e-4, 8e-4, 1.2e-3];
+    let sigmas = [1e-6, 4e-6, 1.6e-5, 6.4e-5, 1.44e-4];
+    let data: Vec<GridDatum> = sigmas
+        .iter()
+        .map(|&s| GridDatum {
+            xsec: CrossSection::from_pb(s).unwrap(),
+            unc: TheoryUnc::zero(),
+        })
+        .collect();
+    let axis = AxisSpec {
+        name: "g_dm".to_string(),
+        unit: None,
+        scale: AxisScale::Log,
+    };
+    for mode in [
+        InterpMethod::Pchip,
+        InterpMethod::Linear,
+        InterpMethod::None,
+    ] {
+        let g = Grid1D::new(axis.clone(), mode, couplings.clone(), data.clone()).unwrap();
+        for (&c, &s) in couplings.iter().zip(sigmas.iter()) {
+            let res = g.eval("dm_coupling", c).unwrap();
+            assert!(res.exact_node);
+            assert_eq!(res.xsec.pb().to_bits(), s.to_bits());
+            assert!(res.provenance.recompute_value().is_ok());
+        }
+    }
+    // Off-node Linear returns interp_err_pb: None (NOT Some(0.0)); < 4-node PCHIP fallback also returns None!
+    let g_lin = Grid1D::new(
+        axis.clone(),
+        InterpMethod::Linear,
+        couplings.clone(),
+        data.clone(),
+    )
+    .unwrap();
+    let res_lin = g_lin.eval("dm_coupling", 3e-4).unwrap();
+    assert!(!res_lin.exact_node);
+    assert_eq!(res_lin.interp_err_pb, None);
+    let g_short = Grid1D::new(
+        axis.clone(),
+        InterpMethod::Pchip,
+        couplings[..3].to_vec(),
+        data[..3].to_vec(),
+    )
+    .unwrap();
+    let res_short = g_short.eval("dm_coupling", 3e-4).unwrap();
+    assert!(!res_short.exact_node);
+    assert_eq!(res_short.interp_err_pb, None);
+
+    // 2D DiscreteGrid and RectilinearGrid on sub-MeV couplings have zero false duplicate errors!
+    let axes2d = vec![
+        axis.clone(),
+        AxisSpec {
+            name: "g_q".to_string(),
+            unit: None,
+            scale: AxisScale::Log,
+        },
+    ];
+    let pts2d = vec![
+        (vec![1e-4, 2e-4], data[0].clone()),
+        (vec![1e-4, 1.2e-3], data[1].clone()),
+        (vec![1.2e-3, 2e-4], data[2].clone()),
+        (vec![1.2e-3, 1.2e-3], data[3].clone()),
+    ];
+    let disc = DiscreteGrid::from_points("dm_2d_disc", axes2d.clone(), &pts2d).unwrap();
+    let rect = RectilinearGrid::try_from_points("dm_2d_rect", axes2d, InterpMethod::Linear, &pts2d)
+        .unwrap();
+    for (coords, datum) in &pts2d {
+        let p = BTreeMap::from([("g_dm".into(), coords[0]), ("g_q".into(), coords[1])]);
+        let rd = disc.eval("dm_2d_disc", &p).unwrap();
+        let rr = rect.eval("dm_2d_rect", &p).unwrap();
+        assert_eq!(rd.xsec.pb().to_bits(), datum.xsec.pb().to_bits());
+        assert_eq!(rr.xsec.pb().to_bits(), datum.xsec.pb().to_bits());
+    }
+
+    // Mismatched total_rule across adjacent grid nodes fails loudly during interpolation.
+    let mismatch_data = vec![
+        GridDatum {
+            xsec: CrossSection::from_pb(10.0).unwrap(),
+            unc: TheoryUnc::new(
+                TotalRule::Quadrature,
+                None,
+                BTreeMap::from([("scale".into(), UncComponent::new(0.05, 0.05, None).unwrap())]),
+            )
+            .unwrap(),
+        },
+        GridDatum {
+            xsec: CrossSection::from_pb(5.0).unwrap(),
+            unc: TheoryUnc::new(
+                TotalRule::Linear,
+                None,
+                BTreeMap::from([("scale".into(), UncComponent::new(0.05, 0.05, None).unwrap())]),
+            )
+            .unwrap(),
+        },
+    ];
+    let g_mis = Grid1D::new(
+        axis,
+        InterpMethod::Linear,
+        vec![100.0, 200.0],
+        mismatch_data,
+    )
+    .unwrap();
+    assert!(matches!(
+        g_mis.eval("mismatch", 150.0),
+        Err(XsecError::InvalidUncertainty(_))
+    ));
+
+    // SqrtSGeV accepts LEP (91 GeV), FCC-ee (240 GeV), LHC injection (0.9 TeV), rejects GeV mistakes.
+    assert_eq!(SqrtSGeV::from_tev(0.0912).unwrap().gev(), 91);
+    assert_eq!(SqrtSGeV::from_tev(0.24).unwrap().gev(), 240);
+    assert_eq!(SqrtSGeV::from_tev(0.9).unwrap().gev(), 900);
+    assert!(SqrtSGeV::from_tev(0.04).is_err());
+    assert!(SqrtSGeV::from_tev(13600.0).is_err());
+}
+
+// ============================================================================
+// Bug 16 [Audit Fixes 2, 3, 4, 10, 12, 14, 22, 23 & §7]: Pinning, Scoping, Provenance, Schema, Lints
+// ============================================================================
+
+#[test]
+fn bug_16_provenance_pinning_scoping_schema_peeking_exporters_and_lints() {
+    use hep_xsec::export::{export_csv, LatexUnits};
+    use hep_xsec::PackRegistry;
+
+    // (a) Schema peeking: future `/1` schemas report unsupported schema even with unknown fields!
+    let future_pack = r#"
+schema = "xsec-pack/1"
+id = "future"
+edition = "2030"
+license = "CC-BY-4.0"
+brand_new_v1_field = 42
+"#;
+    let err_p = Pack::from_toml_str(future_pack, |_| None).unwrap_err();
+    assert!(err_p
+        .to_string()
+        .contains("unsupported schema 'xsec-pack/1'"));
+
+    let future_manifest = r#"
+schema = "xsec-analysis/1"
+brand_new_v1_field = true
+"#;
+    let err_m = AnalysisManifest::from_toml_str(future_manifest).unwrap_err();
+    assert!(err_m
+        .to_string()
+        .contains("unsupported analysis schema 'xsec-analysis/1'"));
+
+    let future_lock =
+        r#"{"schema":"xsec-lock/1","brand_new_v1_field":123,"lock_sha256":"0","payload":{}}"#;
+    let err_l = LockFile::from_json_str(future_lock).unwrap_err();
+    assert!(err_l
+        .to_string()
+        .contains("unsupported lock schema 'xsec-lock/1'"));
+
+    // (b) Reject unknown grid columns in pack.rs (never silently treat typos as symmetric unc!).
+    let typo_col_pack = r#"
+schema = "xsec-pack/0"
+id = "typo-col"
+edition = "2026"
+license = "CC0-1.0"
+[[source]]
+key = "Test:2026"
+[[process]]
+id = "sig"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { label = "LO" }
+source = "Test:2026"
+unit = "pb"
+axes = [{ name = "m_x", scale = "log" }]
+columns = ["m_x", "xsec", "scael_typo"]
+points = [[100.0, 10.0, 0.05], [200.0, 2.0, 0.05]]
+[process.unc]
+kind = "rel"
+total_rule = "quadrature"
+"#;
+    assert!(matches!(
+        Pack::from_toml_str(typo_col_pack, |_| None),
+        Err(XsecError::InvalidPack { .. })
+    ));
+
+    // (c) Fix 23: empty override reason/source, unknown [lint] key, force_deny on XS005 & XS009!
+    let empty_reason = r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+generator = { xsec_pb = 1.0, source = "gen", matching = "none" }
+[[override]]
+sample = "S1"
+set = { xsec_pb = 2.0 }
+reason = "   "
+source = "AN"
+"#;
+    assert!(AnalysisManifest::from_toml_str(empty_reason).is_err());
+
+    let bad_lint_key = r#"
+schema = "xsec-analysis/0"
+[lint]
+XS999 = "allow"
+"#;
+    assert!(AnalysisManifest::from_toml_str(bad_lint_key).is_err());
+
+    let reg = hep_xsec::bundled_registry().unwrap();
+    // Attempt to downgrade force_deny XS009 (matched LHE) and XS005 (EnergyMismatch) via [lint] & allow_lints -> MUST stay Deny!
+    let force_deny_manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[lint]
+XS009 = "allow"
+XS005 = "allow"
+[[sample]]
+name = "MatchedLhe"
+generator = { xsec_pb = 100.0, source = "lhe", matching = "mlm", lhe_level = true }
+allow_lints = [{ rule = "XS009", reason = "trying to bypass" }]
+[[sample]]
+name = "WrongEnergy"
+sqrt_s_tev = 7.0
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 100.0, source = "gen", matching = "none" }
+allow_lints = [{ rule = "XS005", reason = "trying to drop sample" }]
+"#,
+    )
+    .unwrap();
+    let fd_res = build_lock(&force_deny_manifest, &reg, LockOptions::default()).unwrap();
+    assert!(fd_res.lint_report.has_rule(LintRule::RawLheNormalization));
+    assert!(fd_res.lint_report.has_rule(LintRule::EnergyMismatch));
+    assert_eq!(fd_res.lint_report.denied_count(), 2);
+
+    // (d) Fix 10: unknown sample/route params fail with UnexpectedParameter even with [defaults.params]!
+    let typo_param = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+params = { m_h = 125.09 }
+[[sample]]
+name = "HiggsTypo"
+process = "lhc-higgs-wg:ggf"
+params = { mH = 125.09 }
+generator = { xsec_pb = 52.17, source = "gen", matching = "none" }
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        build_lock(&typo_param, &reg, LockOptions::default()),
+        Err(XsecError::UnexpectedParameter { ref param, .. }) if param == "mH"
+    ));
+
+    // (e) Provenance, EntryOrigin, Derived expansion, Subprocess XS014 overlap, XS017 BR-only guard,
+    //     edition scoping (Fix 3), digest pinning (Fix 2), ExplainReport (with/without registry),
+    //     and non-hashed LockFile.meta + semantic validation on read (Fix 12)!
+    let pack_v1_toml = r#"
+schema = "xsec-pack/0"
+id = "demo-higgs"
+edition = "ed1"
+license = "CC-BY-4.0"
+superseded_by = "demo-higgs@ed2"
+
+[[source]]
+key = "Demo:2024"
+doi = "10.1000/demo1"
+kind = "paper"
+revision = "v1"
+accessed = "2026-01-01"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "Method:2024"
+arxiv = "2401.00001"
+kind = "report"
+
+[[process]]
+id = "zh"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+includes = ["subprocess:demo-higgs:ggzh"]
+source = "Demo:2024"
+method_refs = ["Method:2024"]
+symbol = "\\sigma_{ZH}"
+unit = "fb"
+value = 943.9
+origin = { kind = "transcribed", locator = "Table 1", printed = "943.9", printed_unit = "fb" }
+
+[[process]]
+id = "ggzh"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "Demo:2024"
+unit = "pb"
+value = 0.1360
+origin = { kind = "transcribed", locator = "Table 2", printed = "0.1360", printed_unit = "pb" }
+
+[[br]]
+id = "w_1f"
+source = "Demo:2024"
+value = 0.1086
+origin = { kind = "transcribed", locator = "PDG Table", printed = "0.1086" }
+
+[[br]]
+id = "w_3f"
+source = "Demo:2024"
+value = 0.3258
+origin = { kind = "derived", op = "scale", factor = 3.0, inputs = ["demo-higgs:w_1f"], note = "3 lepton flavors" }
+"#;
+    let pack_v2_toml = r#"
+schema = "xsec-pack/0"
+id = "demo-higgs"
+edition = "ed2"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "Demo:2026"
+doi = "10.1000/demo2"
+kind = "paper"
+
+[[process]]
+id = "zh"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "Demo:2026"
+unit = "pb"
+value = 0.9500
+origin = { kind = "transcribed", locator = "Table 1", printed = "0.9500", printed_unit = "pb" }
+"#;
+    let p1 = Pack::from_toml_str(pack_v1_toml, |_| None).unwrap();
+    let p2 = Pack::from_toml_str(pack_v2_toml, |_| None).unwrap();
+    assert_eq!(p1.content_sha256.len(), 64);
+    assert_ne!(p1.content_sha256, p2.content_sha256);
+
+    let mut custom_reg = PackRegistry::new();
+    custom_reg.mount(p1.clone()).unwrap();
+    custom_reg.mount(p2.clone()).unwrap();
+
+    // Ambiguous unpinned lookup formats candidates cleanly as `pack@ed:slug` (NOT `pack@ed:pack:slug`)!
+    let amb = custom_reg
+        .resolve_process("demo-higgs:zh", SqrtSGeV::from_tev(13.6).unwrap())
+        .unwrap_err();
+    match amb {
+        XsecError::AmbiguousMatch { candidates, .. } => {
+            assert_eq!(candidates, vec!["demo-higgs@ed1:zh", "demo-higgs@ed2:zh"]);
+        }
+        other => panic!("expected AmbiguousMatch, got {other:?}"),
+    }
+
+    // Explicit `pack@edition:slug` lookup works cleanly!
+    let out_ed1 = custom_reg
+        .lookup(
+            "demo-higgs@ed1:zh",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    assert!((out_ed1.eval.xsec.pb() - 0.9439).abs() < 1e-12);
+    assert!(out_ed1.eval.provenance.recompute_value().is_ok());
+
+    // Derived BR expansion works and verifies via recompute_value!
+    let br_report = custom_reg
+        .explain_br("demo-higgs@ed1:w_3f", &BTreeMap::new())
+        .unwrap();
+    assert!(br_report.check_exact);
+    let br_txt = br_report.render_text();
+    assert!(br_txt.contains("LaTeX:"));
+    assert!(br_txt.contains("check: recomputed"));
+    let br_json = br_report.render_json().unwrap();
+    assert!(br_json.contains("\"schema\": \"xsec-explain/unstable\""));
+    let br_tex = br_report.render_latex();
+    assert!(br_tex.contains("\\begin{align*}") && br_tex.contains("\\begin{tabular}"));
+
+    // Fix 14 + Fix 3: `manifest.packs = ["demo-higgs@ed2"]` scopes production `zh` to `ed2`,
+    // while explicitly using `demo-higgs@ed1:w_3f` ONLY as BR MUST NOT trigger XS017!
+    let br_only_manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+x-owner = "audit-test"
+packs = ["demo-higgs@ed2"]
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ZH_ed2_with_ed1_br"
+process = "demo-higgs:zh"
+br = ["demo-higgs@ed1:w_3f", "demo-higgs@ed1:w_3f"]
+generator = { xsec_pb = 0.100, source = "gen", matching = "none" }
+"#,
+    )
+    .unwrap();
+    assert!(br_only_manifest.extensions.contains_key("x-owner"));
+    let res_br_only = build_lock(&br_only_manifest, &custom_reg, LockOptions::default()).unwrap();
+    assert!(
+        !res_br_only.lint_report.has_rule(LintRule::StalePackEdition),
+        "BR-only use of superseded ed1 must NOT emit XS017"
+    );
+    assert!(
+        !res_br_only
+            .lint_report
+            .has_rule(LintRule::ProvenanceLocatorMissing),
+        "all bound entries have origin -> XS019 must NOT fire"
+    );
+
+    // Subprocess overlap (`zh` includes `subprocess:demo-higgs:ggzh` + `ggzh` in same campaign) triggers XS014!
+    let overlap_manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+packs = ["demo-higgs@ed1"]
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ZH_incl"
+campaign = "Summer22EE"
+process = "demo-higgs:zh"
+generator = { xsec_pb = 0.94, source = "gen", matching = "none" }
+[[sample]]
+name = "ggZH_sub"
+campaign = "Summer22EE"
+process = "demo-higgs:ggzh"
+generator = { xsec_pb = 0.136, source = "gen", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_ov = build_lock(&overlap_manifest, &custom_reg, LockOptions::default()).unwrap();
+    assert!(res_ov
+        .lint_report
+        .has_rule(LintRule::DatasetOverlapDoubleCount));
+
+    // LockFile.meta outside payload does NOT alter lock_sha256!
+    let mut lock_with_meta = res_br_only.lock.clone();
+    lock_with_meta
+        .meta
+        .insert("note".to_string(), serde_json::json!("non-hashed"));
+    let meta_json = lock_with_meta.to_canonical_json().unwrap();
+    let reparsed = LockFile::from_json_str(&meta_json).unwrap();
+    assert_eq!(reparsed.lock_sha256, res_br_only.lock.lock_sha256);
+    assert_eq!(
+        reparsed.meta.get("note"),
+        Some(&serde_json::json!("non-hashed"))
+    );
+
+    // LockedSample::explain works both WITH and WITHOUT registry, and fails on digest mismatch (Fix 2)!
+    let s_lock = &res_br_only.lock.payload.samples["ZH_ed2_with_ed1_br"];
+    let exp_offline = s_lock.explain(&res_br_only.lock, None).unwrap();
+    assert!(exp_offline.check_exact);
+    let exp_online = s_lock
+        .explain(&res_br_only.lock, Some(&custom_reg))
+        .unwrap();
+    assert!(exp_online.check_exact);
+
+    // Fix 2: tampered pack digest in registry fails export_json_resolved and explain loudly!
+    let mut tampered_reg = PackRegistry::new();
+    tampered_reg.mount(p1).unwrap();
+    let p2_tampered =
+        Pack::from_toml_str(&pack_v2_toml.replace("0.9500", "0.9501"), |_| None).unwrap();
+    tampered_reg.mount(p2_tampered).unwrap();
+    assert!(matches!(
+        export_json_resolved(&res_br_only.lock, &tampered_reg),
+        Err(XsecError::InvalidLock(_))
+    ));
+    assert!(matches!(
+        s_lock.explain(&res_br_only.lock, Some(&tampered_reg)),
+        Err(XsecError::InvalidLock(_))
+    ));
+
+    // Fix 12: forged-but-rehashed lockfile with negative xsec_pb and signed=false is rejected on read!
+    let mut forged_payload = res_br_only.lock.payload.clone();
+    forged_payload
+        .samples
+        .get_mut("ZH_ed2_with_ed1_br")
+        .unwrap()
+        .xsec_pb = Some(-1.0);
+    let forged_lock = LockFile::from_payload(forged_payload).unwrap();
+    let forged_json = forged_lock.to_canonical_json().unwrap();
+    assert!(matches!(
+        LockFile::from_json_str(&forged_json),
+        Err(XsecError::InvalidLock(_))
+    ));
+
+    // Off-node sample explains WITHOUT registry using deferred_brackets AND WITH registry using PCHIP!
+    let off_manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_off"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+br = ["lhc-higgs-wg:br_h_to_gamgam"]
+generator = { xsec_pb = 0.118, source = "gen", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let off_res = build_lock(&off_manifest, &reg, LockOptions::default()).unwrap();
+    assert!(off_res
+        .lint_report
+        .has_rule(LintRule::ProvenanceLocatorMissing));
+    let off_s = &off_res.lock.payload.samples["ggF_off"];
+    assert!(off_s.deferred_brackets.is_some());
+    let off_exp_no_reg = off_s.explain(&off_res.lock, None).unwrap();
+    assert!(off_exp_no_reg
+        .render_text()
+        .contains("locator: not recorded in pack 'lhc-higgs-wg'"));
+    let off_exp_with_reg = off_s.explain(&off_res.lock, Some(&reg)).unwrap();
+    assert!(off_exp_with_reg.value > 0.11 && off_exp_with_reg.value < 0.13);
+
+    // Fix 4 & Fix 22: CSV whole floats + overridden flag + factors=None + LaTeX Auto Generator unit alignment!
+    let ov_manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.0
+[[sample]]
+name = "SmallAuto"
+process = "lhc-higgs-wg:wph"
+params = { m_h = 125.0 }
+generator = { xsec_pb = 1.2, source = "gen", matching = "none" }
+[[sample]]
+name = "OverriddenOne"
+process = "lhc-top:ttbar"
+generator = { xsec_pb = 800.0, source = "gen", matching = "none" }
+[[override]]
+sample = "OverriddenOne"
+set = { xsec_pb = 125.0 }
+reason = "Fixed benchmark"
+source = "ARC"
+"#,
+    )
+    .unwrap();
+    let ov_lock = build_lock(&ov_manifest, &reg, LockOptions::default())
+        .unwrap()
+        .lock;
+    let exp_payload: ExportPayload = serde_json::from_str(&export_json(&ov_lock).unwrap()).unwrap();
+    let ov_row = exp_payload
+        .samples
+        .iter()
+        .find(|r| r.name == "OverriddenOne")
+        .unwrap();
+    assert!(ov_row.overridden);
+    assert_eq!(ov_row.override_reason.as_deref(), Some("Fixed benchmark"));
+    assert!(
+        ov_row.factors.is_none(),
+        "overridden ExportRow must omit factors so factors never disagree with xsec_pb"
+    );
+    let csv = export_csv(&ov_lock).unwrap();
+    let ov_csv_line = csv
+        .lines()
+        .find(|l| l.starts_with("OverriddenOne,"))
+        .unwrap();
+    assert!(ov_csv_line.contains(",13.0,125.0,"));
+    assert!(ov_csv_line.contains(",true,"));
+
+    // LaTeX Auto unit alignment: SmallAuto has xsec=0.840 pb (<1 -> fb), generator=1.2 pb -> MUST be 1200 fb (NOT 1.2 pb!)
+    let tex_auto =
+        export_table(&ov_lock, &LatexOptions::new().with_units(LatexUnits::Auto)).unwrap();
+    let small_line = tex_auto.lines().find(|l| l.contains("SmallAuto")).unwrap();
+    assert!(
+        small_line.contains("$1200$\\,fb"),
+        "Generator sigma must use same unit (fb) as row sigma under LatexUnits::Auto: {small_line}"
+    );
 }

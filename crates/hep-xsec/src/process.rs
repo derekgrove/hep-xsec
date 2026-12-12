@@ -3,20 +3,25 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::error::{Result, XsecError};
-use crate::interp::{DiscreteGrid, Grid1D, RectilinearGrid};
+use crate::interp::{
+    build_leaf_derivation_native, wrap_native_to_pb, DiscreteGrid, Grid1D, GridEvalContext,
+    RectilinearGrid,
+};
+use crate::provenance::{Derivation, EntryOrigin, SourceKind};
 use crate::unc::TheoryUnc;
 use crate::units::{CrossSection, XsecUnit};
 
 /// Center-of-mass energy stored internally as integer GeV.
 ///
-/// Constructed from `sqrt_s_tev` range-checked to `[1.0, 200.0]` TeV so passing GeV
-/// (e.g. `13600.0`) by mistake is rejected loudly.
+/// Constructed from `sqrt_s_tev` range-checked to `[0.05, 200.0]` TeV (covering 91 GeV LEP,
+/// 0.24 TeV FCC-ee, 0.9 TeV LHC injection, 13/13.6 TeV LHC, and 100 TeV FCC-hh) so passing
+/// GeV (e.g. `13600.0`) by mistake is rejected loudly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SqrtSGeV(u32);
 
 impl SqrtSGeV {
     pub fn from_tev(tev: f64) -> Result<Self> {
-        if !tev.is_finite() || !(1.0..=200.0).contains(&tev) {
+        if !tev.is_finite() || !(0.05..=200.0).contains(&tev) {
             return Err(XsecError::InvalidSqrtS { value: tev });
         }
         let gev = libm::round(tev * 1000.0);
@@ -42,7 +47,7 @@ impl fmt::Display for SqrtSGeV {
     }
 }
 
-/// Mass / coordinate value quantized to integer MeV (0.001 GeV) for unambiguous exact-node keys.
+/// Mass / coordinate value quantized to integer MeV (0.001 GeV), retained for `'110p0'` mass parsing compatibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct MassMeV(i64);
 
@@ -130,6 +135,7 @@ pub fn validate_slug(s: &str) -> Result<()> {
     Ok(())
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QcdOrder {
@@ -139,6 +145,7 @@ pub enum QcdOrder {
     N3lo,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ResumOrder {
@@ -148,6 +155,7 @@ pub enum ResumOrder {
     N3ll,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EwOrder {
@@ -171,6 +179,7 @@ pub struct Order {
 }
 
 /// Charge-conjugate disposition for a process or sample.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChargeConjugate {
     #[serde(rename = "self")]
@@ -182,6 +191,7 @@ pub enum ChargeConjugate {
 }
 
 /// Electroweak correction treatment already present in a tabulated prediction.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum EwTreatment {
     #[default]
@@ -193,7 +203,8 @@ pub enum EwTreatment {
     IncludedAdditive,
 }
 
-/// High-level category of a baked-in factor for double-counting checks.
+/// High-level category of a baked-in factor or inclusive subprocess for double-counting checks.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IncludeKind {
@@ -203,9 +214,12 @@ pub enum IncludeKind {
     KFactor,
     Ew,
     Multiplicity,
+    /// Inclusive process already contains a named subprocess (e.g. `"subprocess:lhc-higgs-wg:ggzh"`).
+    Subprocess,
 }
 
-/// Structured declaration of what is already baked into a cross section (e.g. `"br:t->bW"`, `"filter_eff"`).
+/// Structured declaration of what is already baked into a cross section
+/// (e.g. `"br:t->bW"`, `"filter_eff"`, `"subprocess:lhc-higgs-wg:ggzh"`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct IncludeTag {
     pub kind: IncludeKind,
@@ -235,10 +249,19 @@ impl IncludeTag {
             "k_factor" => IncludeKind::KFactor,
             "ew" => IncludeKind::Ew,
             "multiplicity" => IncludeKind::Multiplicity,
+            "subprocess" => {
+                if detail.is_none() {
+                    return Err(XsecError::InvalidIdentifier {
+                        id: raw.to_string(),
+                        reason: "subprocess include tag must specify target process as 'subprocess:<pack:slug>'",
+                    });
+                }
+                IncludeKind::Subprocess
+            }
             _ => {
                 return Err(XsecError::InvalidIdentifier {
                     id: raw.to_string(),
-                    reason: "unknown includes tag (expected br, filter_eff, matching, k_factor, ew, or multiplicity)",
+                    reason: "unknown includes tag (expected br, filter_eff, matching, k_factor, ew, multiplicity, or subprocess)",
                 })
             }
         };
@@ -255,6 +278,7 @@ impl fmt::Display for IncludeTag {
             IncludeKind::KFactor => "k_factor",
             IncludeKind::Ew => "ew",
             IncludeKind::Multiplicity => "multiplicity",
+            IncludeKind::Subprocess => "subprocess",
         };
         match &self.detail {
             Some(d) => write!(f, "{head}:{d}"),
@@ -310,9 +334,18 @@ pub struct SourceEntry {
     pub see_also: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bibtex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SourceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
 }
 
 /// Coordinate scaling along a grid axis.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AxisScale {
@@ -323,6 +356,7 @@ pub enum AxisScale {
 }
 
 /// Interpolation mode declared on a process grid.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum InterpMethod {
@@ -353,17 +387,21 @@ pub struct GridDatum {
 }
 
 /// Result of evaluating a `Process` at a parameter point.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct EvalResult {
     pub xsec: CrossSection,
     pub unc: TheoryUnc,
-    /// Free interpolation-error estimate `|sigma_pchip - sigma_linear|` in `pb` for off-node 1D PCHIP queries.
+    /// Free interpolation-error estimate `|sigma_pchip - sigma_linear|` in `pb` for off-node 1D PCHIP queries (`>= 4` nodes).
     pub interp_err_pb: Option<f64>,
     /// True when the query hit a tabulated node bit-for-bit.
     pub exact_node: bool,
+    /// Unconditional mathematical derivation and provenance record for this evaluation.
+    pub provenance: Derivation,
 }
 
 /// Internal grid representation classified automatically at pack load time.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProcessGrid {
     Scalar(GridDatum),
@@ -373,6 +411,7 @@ pub enum ProcessGrid {
 }
 
 /// Complete theory process definition from an `xsec-pack/0`.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Process {
     pub id: ProcessId,
@@ -386,47 +425,64 @@ pub struct Process {
     pub ew: EwTreatment,
     pub includes: Vec<IncludeTag>,
     pub source: String,
+    pub method_refs: Vec<String>,
+    pub symbol: Option<String>,
+    pub origin: Option<EntryOrigin>,
     pub native_unit: XsecUnit,
     pub grid: ProcessGrid,
 }
 
 impl Process {
     pub fn evaluate(&self, params: &BTreeMap<String, f64>) -> Result<EvalResult> {
+        let entry_id = self.id.to_string();
+        let ctx = GridEvalContext {
+            pack_id: &self.id.pack,
+            edition: &self.edition,
+            entry_id: &entry_id,
+            source_key: &self.source,
+            origin: self.origin.as_ref(),
+            native_unit: Some(self.native_unit),
+            symbol: self.symbol.as_deref(),
+        };
+
         match &self.grid {
             ProcessGrid::Scalar(datum) => {
                 if let Some((unexpected, _)) = params.iter().next() {
                     return Err(XsecError::UnexpectedParameter {
-                        process: self.id.to_string(),
+                        process: entry_id,
                         param: unexpected.clone(),
                     });
                 }
+                let leaf = build_leaf_derivation_native(&ctx, BTreeMap::new(), datum.xsec.pb());
+                let provenance = wrap_native_to_pb(leaf, Some(self.native_unit), datum.xsec.pb());
                 Ok(EvalResult {
                     xsec: datum.xsec,
                     unc: datum.unc.clone(),
                     interp_err_pb: None,
                     exact_node: true,
+                    provenance,
                 })
             }
             ProcessGrid::Grid1D(grid) => {
                 let axis_name = &grid.axis.name;
                 let Some(&x) = params.get(axis_name) else {
                     return Err(XsecError::MissingParameter {
-                        process: self.id.to_string(),
+                        process: entry_id,
                         param: axis_name.clone(),
                     });
                 };
                 for k in params.keys() {
                     if k != axis_name {
                         return Err(XsecError::UnexpectedParameter {
-                            process: self.id.to_string(),
+                            process: entry_id,
                             param: k.clone(),
                         });
                     }
                 }
-                grid.eval(&self.id.to_string(), x)
+                grid.eval_with_context(&ctx, x)
             }
-            ProcessGrid::RectilinearND(grid) => grid.eval(&self.id.to_string(), params),
-            ProcessGrid::DiscreteND(grid) => grid.eval(&self.id.to_string(), params),
+            ProcessGrid::RectilinearND(grid) => grid.eval_with_context(&ctx, params),
+            ProcessGrid::DiscreteND(grid) => grid.eval_with_context(&ctx, params),
         }
     }
 
@@ -447,9 +503,13 @@ pub struct BranchingRatio {
     pub edition: String,
     pub source: String,
     pub br_source_tag: String,
+    pub method_refs: Vec<String>,
+    pub symbol: Option<String>,
+    pub origin: Option<EntryOrigin>,
     pub value: BranchingRatioGrid,
 }
 
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum BranchingRatioGrid {
     Scalar {
@@ -474,10 +534,27 @@ impl BranchingRatio {
         }
     }
 
-    /// Evaluate this branching ratio, returning `(value, unc, exact_node)`.
-    pub fn evaluate_exact(&self, params: &BTreeMap<String, f64>) -> Result<(f64, TheoryUnc, bool)> {
+    /// Evaluate this branching ratio, returning `(value, unc, exact_node, provenance)`.
+    pub fn evaluate_with_provenance(
+        &self,
+        params: &BTreeMap<String, f64>,
+    ) -> Result<(f64, TheoryUnc, bool, Derivation)> {
+        let entry_id = self.id.to_string();
+        let ctx = GridEvalContext {
+            pack_id: &self.id.pack,
+            edition: &self.edition,
+            entry_id: &entry_id,
+            source_key: &self.source,
+            origin: self.origin.as_ref(),
+            native_unit: None,
+            symbol: self.symbol.as_deref(),
+        };
+
         match &self.value {
-            BranchingRatioGrid::Scalar { value, unc } => Ok((*value, unc.clone(), true)),
+            BranchingRatioGrid::Scalar { value, unc } => {
+                let provenance = build_leaf_derivation_native(&ctx, BTreeMap::new(), *value);
+                Ok((*value, unc.clone(), true, provenance))
+            }
             BranchingRatioGrid::Grid1D {
                 axis,
                 interp,
@@ -487,7 +564,7 @@ impl BranchingRatio {
             } => {
                 let Some(&x) = params.get(&axis.name) else {
                     return Err(XsecError::MissingParameter {
-                        process: self.id.to_string(),
+                        process: entry_id,
                         param: axis.name.clone(),
                     });
                 };
@@ -503,10 +580,16 @@ impl BranchingRatio {
                     })
                     .collect::<Result<_>>()?;
                 let g = Grid1D::new(axis.clone(), *interp, nodes_x.clone(), data)?;
-                let res = g.eval(&self.id.to_string(), x)?;
-                Ok((res.xsec.pb(), res.unc, res.exact_node))
+                let res = g.eval_with_context(&ctx, x)?;
+                Ok((res.xsec.pb(), res.unc, res.exact_node, res.provenance))
             }
         }
+    }
+
+    /// Evaluate this branching ratio, returning `(value, unc, exact_node)`.
+    pub fn evaluate_exact(&self, params: &BTreeMap<String, f64>) -> Result<(f64, TheoryUnc, bool)> {
+        self.evaluate_with_provenance(params)
+            .map(|(v, u, ex, _)| (v, u, ex))
     }
 
     pub fn evaluate(&self, params: &BTreeMap<String, f64>) -> Result<(f64, TheoryUnc)> {

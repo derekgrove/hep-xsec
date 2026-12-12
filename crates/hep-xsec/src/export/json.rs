@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
 use crate::lock::{
-    combine_anchor_and_br_uncs, LockFile, LockedFactors, LockedSample, PackRegistry,
+    combine_anchor_and_br_uncs, resolve_pinned_process_strict, LockFile, LockedFactors,
+    LockedSample, PackRegistry,
 };
-use crate::process::{Process, SqrtSGeV};
 use crate::sample::BrTerm;
 use crate::unc::TheoryUnc;
 
@@ -42,6 +42,10 @@ pub struct ExportRow {
     pub order: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implied_k: Option<f64>,
+    #[serde(default)]
+    pub overridden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_reason: Option<String>,
     pub refs: Vec<String>,
 }
 
@@ -56,20 +60,29 @@ pub struct ExportPayload {
 /// Build an `xsec-export/0` payload from a [`LockFile`].
 ///
 /// Exact samples are exported directly from the lockfile. When `registry` is `Some`,
-/// deferred off-node grid samples (`xsec_pb == None`) are also evaluated against the
-/// mounted packs so every sample is materialized cleanly.
+/// EVERY pack edition and content SHA-256 pinned in `lock.payload.packs` is verified
+/// against `registry` before evaluating deferred off-node grid samples (`xsec_pb == None`).
 pub fn build_export(lock: &LockFile, registry: Option<&PackRegistry>) -> Result<ExportPayload> {
+    if let Some(reg) = registry {
+        lock.verify_lock_packs(reg)?;
+    }
+
     let mut samples = Vec::new();
     for s in lock.payload.samples.values() {
         let (xsec_pb, factors, implied_k, eval_unc) = if let Some(xs) = s.xsec_pb {
-            let factors = s.factors.as_ref().map(|f| ExportFactors {
-                sigma_pb: f.anchor_pb,
-                br: f.br,
-                filter_eff: f.filter_eff,
-                multiplicity: f.multiplicity,
-                k_factor: f.k_factor,
-                k_ew: f.k_ew,
-            });
+            // For overridden rows, ALWAYS omit `factors` so factors never disagree with `xsec_pb`.
+            let factors = if s.overridden {
+                None
+            } else {
+                s.factors.as_ref().map(|f| ExportFactors {
+                    sigma_pb: f.anchor_pb,
+                    br: f.br,
+                    filter_eff: f.filter_eff,
+                    multiplicity: f.multiplicity,
+                    k_factor: f.k_factor,
+                    k_ew: f.k_ew,
+                })
+            };
             (xs, factors, s.implied_k, None)
         } else if !s.overridden {
             let Some(reg) = registry else {
@@ -112,6 +125,8 @@ pub fn build_export(lock: &LockFile, registry: Option<&PackRegistry>) -> Result<
             process: s.process.clone(),
             order: s.order.as_ref().map(|o| o.label.clone()),
             implied_k,
+            overridden: s.overridden,
+            override_reason: s.override_reason.clone(),
             refs: s.refs.clone(),
         });
     }
@@ -130,32 +145,6 @@ pub(crate) struct ResolvedOffNode {
     pub implied_k: Option<f64>,
 }
 
-fn resolve_process_for_sample<'a>(
-    proc_ref: &str,
-    sqrt_s_gev: u32,
-    registry: &'a PackRegistry,
-) -> Result<&'a Process> {
-    if let Some((canonical_id, edition)) = proc_ref.rsplit_once('@') {
-        for pack in registry.mounted_packs() {
-            if pack.edition == edition {
-                if let Some(proc) = pack
-                    .processes
-                    .iter()
-                    .find(|p| p.id.to_string() == canonical_id && p.sqrt_s.gev() == sqrt_s_gev)
-                {
-                    return Ok(proc);
-                }
-            }
-        }
-        let (_, proc) =
-            registry.resolve_process(canonical_id, SqrtSGeV::from_gev_unchecked(sqrt_s_gev))?;
-        return Ok(proc);
-    }
-
-    let (_, proc) = registry.resolve_process(proc_ref, SqrtSGeV::from_gev_unchecked(sqrt_s_gev))?;
-    Ok(proc)
-}
-
 /// Evaluate a deferred off-node sample against a [`PackRegistry`], applying its full
 /// [`crate::lock::DeferredRecipe`] (branching ratios with linear self-correlation on repeated
 /// refs, `filter_eff`, `multiplicity`, `k_factor`, `k_ew`) and combining anchor + BR uncertainties.
@@ -164,7 +153,7 @@ pub(crate) fn resolve_off_node_sample(
     registry: &PackRegistry,
 ) -> Result<Option<ResolvedOffNode>> {
     let (anchor_pb, anchor_unc) = if let Some(proc_ref) = &sample.process {
-        let proc = resolve_process_for_sample(proc_ref, sample.sqrt_s_gev, registry)?;
+        let (_, proc) = resolve_pinned_process_strict(proc_ref, sample.sqrt_s_gev, registry)?;
         let mut proc_params = BTreeMap::new();
         for axis_name in proc.axis_names() {
             if let Some(&v) = sample.params.get(axis_name) {
@@ -351,6 +340,7 @@ generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
         assert_eq!(p_exact.samples.len(), 1);
         assert_eq!(p_exact.samples[0].name, "TT_exact");
         assert_eq!(p_exact.samples[0].campaign.as_deref(), Some("Summer22EE"));
+        assert!(!p_exact.samples[0].overridden);
         let f = p_exact.samples[0].factors.as_ref().unwrap();
         assert!((f.sigma_pb - 923.6).abs() < 1e-12);
         assert!((f.br - (0.3258 * 0.3258)).abs() < 1e-12);

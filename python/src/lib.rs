@@ -41,6 +41,7 @@ fn total_rule_str(rule: TotalRule) -> &'static str {
         TotalRule::Linear => "linear",
         TotalRule::Envelope => "envelope",
         TotalRule::Given => "given",
+        _ => "unknown",
     }
 }
 
@@ -50,6 +51,7 @@ fn lint_level_str(level: LintLevel) -> &'static str {
         LintLevel::Info => "info",
         LintLevel::Warn => "warn",
         LintLevel::Deny => "deny",
+        _ => "unknown",
     }
 }
 
@@ -251,12 +253,13 @@ impl PyAsymRel {
         Ok(Self::from(inner))
     }
 
-    fn to_combine_lnn(&self) -> (f64, f64) {
+    fn to_combine_lnn(&self) -> PyResult<(f64, f64)> {
         AsymRel {
             down: self.down,
             up: self.up,
         }
         .to_combine_lnn()
+        .map_err(map_err)
     }
 
     fn to_pyhf_normsys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -264,7 +267,8 @@ impl PyAsymRel {
             down: self.down,
             up: self.up,
         }
-        .to_pyhf_normsys();
+        .to_pyhf_normsys()
+        .map_err(map_err)?;
         let d = PyDict::new(py);
         d.set_item("hi", ns.hi)?;
         d.set_item("lo", ns.lo)?;
@@ -311,12 +315,13 @@ impl PyUncComponent {
         Ok(Self::from(&inner))
     }
 
-    fn to_combine_lnn(&self) -> (f64, f64) {
+    fn to_combine_lnn(&self) -> PyResult<(f64, f64)> {
         AsymRel {
             down: self.down,
             up: self.up,
         }
         .to_combine_lnn()
+        .map_err(map_err)
     }
 
     fn to_pyhf_normsys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -324,7 +329,8 @@ impl PyUncComponent {
             down: self.down,
             up: self.up,
         }
-        .to_pyhf_normsys();
+        .to_pyhf_normsys()
+        .map_err(map_err)?;
         let d = PyDict::new(py);
         d.set_item("hi", ns.hi)?;
         d.set_item("lo", ns.lo)?;
@@ -446,12 +452,13 @@ struct PyLookupResult {
 
 #[pymethods]
 impl PyLookupResult {
-    fn to_combine_lnn(&self) -> (f64, f64) {
+    fn to_combine_lnn(&self) -> PyResult<(f64, f64)> {
         AsymRel {
             down: self.unc_down_rel,
             up: self.unc_up_rel,
         }
         .to_combine_lnn()
+        .map_err(map_err)
     }
 
     fn to_pyhf_normsys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
@@ -459,7 +466,8 @@ impl PyLookupResult {
             down: self.unc_down_rel,
             up: self.unc_up_rel,
         }
-        .to_pyhf_normsys();
+        .to_pyhf_normsys()
+        .map_err(map_err)?;
         let d = PyDict::new(py);
         d.set_item("hi", ns.hi)?;
         d.set_item("lo", ns.lo)?;
@@ -1045,14 +1053,13 @@ impl PyCatalog {
                 )))
             }
         };
-        let opts = LatexOptions {
-            format: table_fmt,
-            group_by: group,
-            units: unit_mode,
-            siunitx,
-            longtable,
-            caption,
-        };
+        let mut opts = LatexOptions::new()
+            .with_format(table_fmt)
+            .with_group_by(group)
+            .with_units(unit_mode)
+            .with_siunitx(siunitx)
+            .with_longtable(longtable);
+        opts.caption = caption;
         let reg = match registry {
             Some(r) => &r.inner,
             None => cached_bundled_registry()?,
@@ -1140,10 +1147,7 @@ fn lock_manifest(
     manifest_dir: Option<PathBuf>,
 ) -> PyResult<(PyCatalog, PyLintReport)> {
     let manifest = AnalysisManifest::from_toml_str(manifest_toml).map_err(map_err)?;
-    let options = LockOptions {
-        strict,
-        ..LockOptions::default()
-    };
+    let options = LockOptions::new().with_strict(strict);
     let built = if let Some(base_dir) = manifest_dir.filter(|_| !manifest.overlays.is_empty()) {
         let base = if base_dir.as_os_str().is_empty() {
             Path::new(".")

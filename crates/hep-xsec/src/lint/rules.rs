@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 
 use crate::sample::LintLevel;
 
-/// Stable lint rule identifiers (`XS001`..`XS018`) matching RFC §5.
+/// Stable lint rule identifiers (`XS001`..`XS019`) matching RFC §5.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LintRule {
     #[serde(rename = "XS001")]
@@ -42,9 +43,37 @@ pub enum LintRule {
     StalePackEdition,
     #[serde(rename = "XS018")]
     UnusedSuppression,
+    #[serde(rename = "XS019")]
+    ProvenanceLocatorMissing,
 }
 
 impl LintRule {
+    pub const ALL: &'static [Self] = &[
+        Self::ZeroOrNonFiniteXsec,
+        Self::FormulaValueMismatch,
+        Self::DoubleCountedFactor,
+        Self::RoutingAmbiguity,
+        Self::EnergyMismatch,
+        Self::OverrideBaseDrift,
+        Self::UnusedOverride,
+        Self::ImpliedKImplausible,
+        Self::RawLheNormalization,
+        Self::ProvenanceIncomplete,
+        Self::UnitSanity,
+        Self::BrClosure,
+        Self::MonotonicityOutlier,
+        Self::DatasetOverlapDoubleCount,
+        Self::MissingChargeConjugate,
+        Self::MixedInputScheme,
+        Self::StalePackEdition,
+        Self::UnusedSuppression,
+        Self::ProvenanceLocatorMissing,
+    ];
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|r| r.matches_token(token))
+    }
+
     pub const fn code(self) -> &'static str {
         match self {
             Self::ZeroOrNonFiniteXsec => "XS001",
@@ -65,6 +94,7 @@ impl LintRule {
             Self::MixedInputScheme => "XS016",
             Self::StalePackEdition => "XS017",
             Self::UnusedSuppression => "XS018",
+            Self::ProvenanceLocatorMissing => "XS019",
         }
     }
 
@@ -88,6 +118,7 @@ impl LintRule {
             Self::MixedInputScheme => "MIXED_INPUT_SCHEME",
             Self::StalePackEdition => "STALE_PACK_EDITION",
             Self::UnusedSuppression => "UNUSED_SUPPRESSION",
+            Self::ProvenanceLocatorMissing => "PROVENANCE_LOCATOR_MISSING",
         }
     }
 
@@ -107,7 +138,8 @@ impl LintRule {
             | Self::BrClosure
             | Self::MonotonicityOutlier
             | Self::DatasetOverlapDoubleCount
-            | Self::UnusedSuppression => LintLevel::Warn,
+            | Self::UnusedSuppression
+            | Self::ProvenanceLocatorMissing => LintLevel::Warn,
             Self::MissingChargeConjugate | Self::MixedInputScheme | Self::StalePackEdition => {
                 LintLevel::Info
             }
@@ -124,11 +156,10 @@ impl LintRule {
         strict: bool,
         force_deny: bool,
     ) -> LintLevel {
-        let mut level = if force_deny {
-            LintLevel::Deny
-        } else {
-            self.default_level()
-        };
+        if force_deny {
+            return LintLevel::Deny;
+        }
+        let mut level = self.default_level();
         for (k, &v) in overrides {
             if self.matches_token(k) {
                 level = v;

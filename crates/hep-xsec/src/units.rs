@@ -4,6 +4,7 @@ use std::fmt;
 use crate::error::{Result, XsecError};
 
 /// Cross-section unit. Importers must tag units explicitly by source rather than inferring them.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum XsecUnit {
@@ -45,6 +46,7 @@ impl fmt::Display for XsecUnit {
 }
 
 /// Integrated luminosity unit.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LumiUnit {
     #[serde(rename = "inv_mb")]
@@ -85,6 +87,7 @@ impl fmt::Display for LumiUnit {
 }
 
 /// Sign policy for a cross section.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SignPolicy {
@@ -96,6 +99,7 @@ pub enum SignPolicy {
 }
 
 /// Explicit normalization choice required for `SignPolicy::SignedInterference` samples.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignedNormPolicy {
@@ -105,11 +109,31 @@ pub enum SignedNormPolicy {
     AbsoluteMagnitude,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCrossSection {
+    pb: f64,
+    #[serde(default)]
+    sign_policy: SignPolicy,
+}
+
+impl TryFrom<RawCrossSection> for CrossSection {
+    type Error = XsecError;
+
+    fn try_from(raw: RawCrossSection) -> Result<Self> {
+        match raw.sign_policy {
+            SignPolicy::StrictlyPositive => Self::from_unit(raw.pb, XsecUnit::Pb),
+            SignPolicy::SignedInterference => Self::from_unit_signed(raw.pb, XsecUnit::Pb),
+        }
+    }
+}
+
 /// Typed cross section with enforced units and sign policy.
 ///
 /// Intentionally has no bare `.value()` accessor and no `From<f64>` / `Into<f64>` conversion:
 /// callers always choose an explicit unit accessor (`.pb()`, `.fb()`, `.nb()`, `.mb()`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawCrossSection")]
 pub struct CrossSection {
     pb: f64,
     #[serde(default)]
@@ -132,8 +156,23 @@ impl CrossSection {
                 unit: unit.as_str(),
             });
         }
+        let pb = value * unit.to_pb_factor();
+        if !pb.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "cross_section",
+                value,
+                reason: "overflows finite pb range after unit conversion",
+            });
+        }
+        if pb <= 0.0 {
+            return Err(XsecError::InvalidValue {
+                field: "cross_section",
+                value,
+                reason: "underflows strictly positive pb range after unit conversion",
+            });
+        }
         Ok(Self {
-            pb: value * unit.to_pb_factor(),
+            pb,
             sign_policy: SignPolicy::StrictlyPositive,
         })
     }
@@ -147,8 +186,16 @@ impl CrossSection {
                 reason: "must be finite",
             });
         }
+        let pb = value * unit.to_pb_factor();
+        if !pb.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "cross_section",
+                value,
+                reason: "overflows finite pb range after unit conversion",
+            });
+        }
         Ok(Self {
-            pb: value * unit.to_pb_factor(),
+            pb,
             sign_policy: SignPolicy::SignedInterference,
         })
     }
@@ -206,6 +253,14 @@ impl CrossSection {
                 reason: "must be finite",
             });
         }
+        let pb = self.pb * factor;
+        if !pb.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "cross_section",
+                value: pb,
+                reason: "scaled cross section overflows finite pb range",
+            });
+        }
         match self.sign_policy {
             SignPolicy::StrictlyPositive => {
                 if factor <= 0.0 {
@@ -215,17 +270,22 @@ impl CrossSection {
                         reason: "must be strictly positive for non-signed cross section",
                     });
                 }
-                Self::from_pb(self.pb * factor)
+                Self::from_pb(pb)
             }
-            SignPolicy::SignedInterference => {
-                Self::from_unit_signed(self.pb * factor, XsecUnit::Pb)
-            }
+            SignPolicy::SignedInterference => Self::from_unit_signed(pb, XsecUnit::Pb),
         }
     }
 
     /// Add two cross sections with matching sign semantics.
     pub fn checked_add(self, other: Self) -> Result<Self> {
         let sum = self.pb + other.pb;
+        if !sum.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "cross_section",
+                value: sum,
+                reason: "summed cross section overflows finite pb range",
+            });
+        }
         if self.is_signed() || other.is_signed() {
             Self::from_unit_signed(sum, XsecUnit::Pb)
         } else {
@@ -234,8 +294,23 @@ impl CrossSection {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLuminosity {
+    inv_pb: f64,
+}
+
+impl TryFrom<RawLuminosity> for Luminosity {
+    type Error = XsecError;
+
+    fn try_from(raw: RawLuminosity) -> Result<Self> {
+        Self::from_unit(raw.inv_pb, LumiUnit::InvPb)
+    }
+}
+
 /// Typed integrated luminosity. Always finite and strictly positive.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawLuminosity")]
 pub struct Luminosity {
     inv_pb: f64,
 }
@@ -249,9 +324,22 @@ impl Luminosity {
                 reason: "must be finite and strictly positive",
             });
         }
-        Ok(Self {
-            inv_pb: value * unit.to_inv_pb_factor(),
-        })
+        let inv_pb = value * unit.to_inv_pb_factor();
+        if !inv_pb.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "luminosity",
+                value,
+                reason: "overflows finite pb^-1 range after unit conversion",
+            });
+        }
+        if inv_pb <= 0.0 {
+            return Err(XsecError::InvalidValue {
+                field: "luminosity",
+                value,
+                reason: "underflows strictly positive pb^-1 range after unit conversion",
+            });
+        }
+        Ok(Self { inv_pb })
     }
 
     pub fn from_inv_mb(value: f64) -> Result<Self> {

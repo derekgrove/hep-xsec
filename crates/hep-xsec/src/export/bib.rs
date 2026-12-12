@@ -222,6 +222,10 @@ mod tests {
                     "@article{Czakon:2013goa,\n  author = {Czakon, Michal},\n  year = {2013}\n}"
                         .into(),
                 ),
+                kind: None,
+                revision: None,
+                accessed: None,
+                license: None,
             },
         );
         sources.insert(
@@ -233,6 +237,10 @@ mod tests {
                 url: Some("https://example.org/xsec".into()),
                 see_also: None,
                 bibtex: None,
+                kind: None,
+                revision: None,
+                accessed: None,
+                license: None,
             },
         );
 
@@ -247,11 +255,14 @@ mod tests {
                 process: None,
                 order: None,
                 exact_node: true,
+                signed: false,
                 params: BTreeMap::new(),
                 xsec_pb: Some(100.0),
                 generator_xsec_pb: None,
                 factors: None,
                 deferred_recipe: None,
+                deferred_brackets: None,
+                terms: Vec::new(),
                 implied_k: None,
                 unc: None,
                 overridden: true,
@@ -300,6 +311,10 @@ mod tests {
                 url: Some("https://twiki.cern.ch/twiki/bin/view/LHCPhysics/CERNYellowReportPageAt13TeV_2026".into()),
                 see_also: None,
                 bibtex: None,
+                kind: None,
+                revision: None,
+                accessed: None,
+                license: None,
             },
         );
         let mut samples = BTreeMap::new();
@@ -313,11 +328,14 @@ mod tests {
                 process: None,
                 order: None,
                 exact_node: true,
+                signed: false,
                 params: BTreeMap::new(),
                 xsec_pb: Some(1.0),
                 generator_xsec_pb: None,
                 factors: None,
                 deferred_recipe: None,
+                deferred_brackets: None,
+                terms: Vec::new(),
                 implied_k: None,
                 unc: None,
                 overridden: false,

@@ -6,6 +6,7 @@
 //! a value-as-printed transcription under `provenance/` checked by golden tests.
 
 /// A compiled reference pack shipped with `hep-xsec-data`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub struct BundledPack {
     pub id: &'static str,

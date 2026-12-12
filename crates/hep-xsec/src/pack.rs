@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
@@ -8,10 +9,28 @@ use crate::process::{
     GridDatum, IncludeTag, Inputs, InterpMethod, Order, Process, ProcessGrid, ProcessId,
     SourceEntry, SqrtSGeV,
 };
+use crate::provenance::EntryOrigin;
 use crate::unc::{TheoryUnc, TotalRule, UncComponent, UncKind};
 use crate::units::{CrossSection, XsecUnit};
 
+/// Recognized uncertainty component stems in grid tables (in addition to any key listed in `unc.correlations`).
+const KNOWN_GRID_UNC_COMPONENTS: &[&str] = &[
+    "scale",
+    "pdf",
+    "alphas",
+    "pdf_alphas",
+    "m_top",
+    "ew",
+    "mc_stat",
+    "thu",
+    "pu_mq",
+    "pu_alphas",
+    "twoloop_approx",
+    "total",
+];
+
 /// Loaded, strictly validated `xsec-pack/0` bundle.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pack {
     pub schema: String,
@@ -19,6 +38,8 @@ pub struct Pack {
     pub edition: String,
     pub license: String,
     pub superseded_by: Option<String>,
+    /// Deterministic SHA-256 hex digest over the pack text + NUL + sorted referenced CSV tables.
+    pub content_sha256: String,
     pub sources: BTreeMap<String, SourceEntry>,
     pub processes: Vec<Process>,
     pub branching_ratios: Vec<BranchingRatio>,
@@ -33,7 +54,7 @@ impl Pack {
     {
         let raw_val: toml::Value = toml::from_str(toml_str)?;
         let json_val = serde_json::to_value(raw_val)?;
-        Self::from_json_value(json_val, table_resolver)
+        Self::from_json_value(toml_str, json_val, table_resolver)
     }
 
     /// Parse a pack from JSON text with optional relative CSV table lookup.
@@ -42,13 +63,33 @@ impl Pack {
         F: Fn(&str) -> Option<&'a str>,
     {
         let json_val: serde_json::Value = serde_json::from_str(json_str)?;
-        Self::from_json_value(json_val, table_resolver)
+        Self::from_json_value(json_str, json_val, table_resolver)
     }
 
-    fn from_json_value<'a, F>(mut value: serde_json::Value, table_resolver: F) -> Result<Self>
+    fn from_json_value<'a, F>(
+        raw_text: &str,
+        mut value: serde_json::Value,
+        table_resolver: F,
+    ) -> Result<Self>
     where
         F: Fn(&str) -> Option<&'a str>,
     {
+        // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future schemas
+        // (e.g. `xsec-pack/1`) always report "unsupported schema" rather than "unknown field".
+        if let Some(schema_str) = value.get("schema").and_then(serde_json::Value::as_str) {
+            if schema_str != "xsec-pack/0" {
+                let pack_label = value
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("<pack>")
+                    .to_string();
+                return Err(XsecError::InvalidPack {
+                    pack: pack_label,
+                    reason: format!("unsupported schema '{schema_str}', expected 'xsec-pack/0'"),
+                });
+            }
+        }
+
         let extensions = strip_x_extensions(&mut value)?;
         let raw: RawPack = serde_json::from_value(value).map_err(|e| XsecError::InvalidPack {
             pack: "<pack>".to_string(),
@@ -88,6 +129,8 @@ impl Pack {
             }
         }
 
+        let mut loaded_tables: BTreeMap<String, &'a str> = BTreeMap::new();
+
         let mut processes = Vec::with_capacity(raw.processes.len());
         for rp in raw.processes {
             if !sources.contains_key(&rp.source) {
@@ -99,7 +142,24 @@ impl Pack {
                     ),
                 });
             }
-            processes.push(build_process(&raw.id, &raw.edition, rp, &table_resolver)?);
+            for mr in &rp.method_refs {
+                if !sources.contains_key(mr) {
+                    return Err(XsecError::InvalidPack {
+                        pack: raw.id.clone(),
+                        reason: format!(
+                            "process '{}' method_refs references unknown source '{mr}'",
+                            rp.id
+                        ),
+                    });
+                }
+            }
+            processes.push(build_process(
+                &raw.id,
+                &raw.edition,
+                rp,
+                &table_resolver,
+                &mut loaded_tables,
+            )?);
         }
 
         let mut branching_ratios = Vec::with_capacity(raw.branching_ratios.len());
@@ -110,8 +170,27 @@ impl Pack {
                     reason: format!("br '{}' references unknown source '{}'", rb.id, rb.source),
                 });
             }
-            branching_ratios.push(build_br(&raw.id, &raw.edition, rb, &table_resolver)?);
+            for mr in &rb.method_refs {
+                if !sources.contains_key(mr) {
+                    return Err(XsecError::InvalidPack {
+                        pack: raw.id.clone(),
+                        reason: format!(
+                            "br '{}' method_refs references unknown source '{mr}'",
+                            rb.id
+                        ),
+                    });
+                }
+            }
+            branching_ratios.push(build_br(
+                &raw.id,
+                &raw.edition,
+                rb,
+                &table_resolver,
+                &mut loaded_tables,
+            )?);
         }
+
+        let content_sha256 = compute_pack_content_sha256(raw_text, &loaded_tables);
 
         Ok(Self {
             schema: raw.schema,
@@ -119,6 +198,7 @@ impl Pack {
             edition: raw.edition,
             license: raw.license,
             superseded_by: raw.superseded_by,
+            content_sha256,
             sources,
             processes,
             branching_ratios,
@@ -127,8 +207,28 @@ impl Pack {
     }
 }
 
+fn compute_pack_content_sha256(raw_text: &str, tables: &BTreeMap<String, &str>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_text.as_bytes());
+    for (rel_name, csv_text) in tables {
+        hasher.update(b"\0");
+        hasher.update(rel_name.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(csv_text.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
 /// Strip `x-*` extension fields recursively from objects so `deny_unknown_fields` rejects all real typos.
-fn strip_x_extensions(val: &mut serde_json::Value) -> Result<BTreeMap<String, serde_json::Value>> {
+pub(crate) fn strip_x_extensions(
+    val: &mut serde_json::Value,
+) -> Result<BTreeMap<String, serde_json::Value>> {
     let mut top_ext = BTreeMap::new();
     if let serde_json::Value::Object(map) = val {
         let ext_keys: Vec<String> = map
@@ -243,6 +343,12 @@ struct RawProcess {
     #[serde(default)]
     includes: Vec<IncludeTag>,
     source: String,
+    #[serde(default)]
+    method_refs: Vec<String>,
+    #[serde(default)]
+    symbol: Option<String>,
+    #[serde(default)]
+    origin: Option<EntryOrigin>,
     unit: XsecUnit,
     #[serde(default)]
     signed: bool,
@@ -275,6 +381,12 @@ struct RawBr {
     source: String,
     #[serde(default = "default_br_source_tag")]
     br_source: String,
+    #[serde(default)]
+    method_refs: Vec<String>,
+    #[serde(default)]
+    symbol: Option<String>,
+    #[serde(default)]
+    origin: Option<EntryOrigin>,
     #[serde(default)]
     value: Option<f64>,
     #[serde(default)]
@@ -331,6 +443,7 @@ fn build_process<'a, F>(
     edition: &str,
     rp: RawProcess,
     table_resolver: &F,
+    loaded_tables: &mut BTreeMap<String, &'a str>,
 ) -> Result<Process>
 where
     F: Fn(&str) -> Option<&'a str>,
@@ -377,6 +490,7 @@ where
             rp.points,
             rp.table.as_deref(),
             table_resolver,
+            loaded_tables,
         )?;
         let parsed = parse_grid_rows(
             pack_id,
@@ -431,6 +545,9 @@ where
         ew: rp.ew,
         includes: rp.includes,
         source: rp.source,
+        method_refs: rp.method_refs,
+        symbol: rp.symbol,
+        origin: rp.origin,
         native_unit: rp.unit,
         grid,
     })
@@ -441,6 +558,7 @@ fn build_br<'a, F>(
     edition: &str,
     rb: RawBr,
     table_resolver: &F,
+    loaded_tables: &mut BTreeMap<String, &'a str>,
 ) -> Result<BranchingRatio>
 where
     F: Fn(&str) -> Option<&'a str>,
@@ -493,6 +611,7 @@ where
             rb.points,
             rb.table.as_deref(),
             table_resolver,
+            loaded_tables,
         )?;
         let parsed = parse_grid_rows(
             pack_id,
@@ -534,6 +653,9 @@ where
         edition: edition.to_string(),
         source: rb.source,
         br_source_tag: rb.br_source,
+        method_refs: rb.method_refs,
+        symbol: rb.symbol,
+        origin: rb.origin,
         value,
     })
 }
@@ -545,6 +667,7 @@ fn load_table_rows<'a, F>(
     inline_points: Option<Vec<Vec<f64>>>,
     table_path: Option<&str>,
     table_resolver: &F,
+    loaded_tables: &mut BTreeMap<String, &'a str>,
 ) -> Result<(Vec<String>, Vec<Vec<f64>>)>
 where
     F: Fn(&str) -> Option<&'a str>,
@@ -556,6 +679,7 @@ where
                 table: rel_path.to_string(),
                 reason: format!("referenced CSV table not found for '{proc_id}'"),
             })?;
+            loaded_tables.insert(rel_path.to_string(), csv_text);
             parse_numeric_csv(rel_path, csv_text)
         }
         (Some(_), Some(_)) => Err(XsecError::InvalidPack {
@@ -620,6 +744,11 @@ fn parse_numeric_csv(table_name: &str, text: &str) -> Result<(Vec<String>, Vec<V
     Ok((columns, rows))
 }
 
+fn is_known_grid_unc_stem(stem: &str, unc_spec: Option<&RawGridUncSpec>) -> bool {
+    KNOWN_GRID_UNC_COMPONENTS.contains(&stem)
+        || unc_spec.is_some_and(|spec| spec.correlations.contains_key(stem))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_grid_rows(
     pack_id: &str,
@@ -658,7 +787,8 @@ fn parse_grid_rows(
             reason: format!("grid '{proc_id}' missing 'xsec' / 'br' / 'value' column"),
         })?;
 
-    // Discover uncertainty columns (`total_down`/`total_up`, `<comp>_down`/`<comp>_up`, or symmetric `<comp>`).
+    // Discover and validate uncertainty columns (`total_down`/`total_up`, `<comp>_down`/`<comp>_up`,
+    // or symmetric `<comp>`), rejecting any unknown/typo column name loudly.
     let mut comp_pairs: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut total_pair: Option<(usize, usize)> = None;
     for (name, &idx) in &col_index {
@@ -669,6 +799,14 @@ fn parse_grid_rows(
             continue;
         }
         if let Some(stem) = name.strip_suffix("_down") {
+            if !is_known_grid_unc_stem(stem, unc_spec) {
+                return Err(XsecError::InvalidPack {
+                    pack: pack_id.to_string(),
+                    reason: format!(
+                        "grid '{proc_id}' has unrecognized uncertainty column '{name}' (unknown component '{stem}')"
+                    ),
+                });
+            }
             let up_name = format!("{stem}_up");
             let up_idx =
                 *col_index
@@ -682,8 +820,15 @@ fn parse_grid_rows(
             } else {
                 comp_pairs.insert(stem.to_string(), (idx, up_idx));
             }
-        } else if name.ends_with("_up") {
-            let stem = name.strip_suffix("_up").unwrap();
+        } else if let Some(stem) = name.strip_suffix("_up") {
+            if !is_known_grid_unc_stem(stem, unc_spec) {
+                return Err(XsecError::InvalidPack {
+                    pack: pack_id.to_string(),
+                    reason: format!(
+                        "grid '{proc_id}' has unrecognized uncertainty column '{name}' (unknown component '{stem}')"
+                    ),
+                });
+            }
             let dn_name = format!("{stem}_down");
             if !col_index.contains_key(dn_name.as_str()) {
                 return Err(XsecError::InvalidPack {
@@ -693,8 +838,15 @@ fn parse_grid_rows(
             }
         } else if *name == "total" {
             total_pair = Some((idx, idx));
-        } else {
+        } else if is_known_grid_unc_stem(name, unc_spec) {
             comp_pairs.insert((*name).to_string(), (idx, idx));
+        } else {
+            return Err(XsecError::InvalidPack {
+                pack: pack_id.to_string(),
+                reason: format!(
+                    "grid '{proc_id}' has unrecognized column '{name}' (not an axis, value, or recognized uncertainty component)"
+                ),
+            });
         }
     }
 

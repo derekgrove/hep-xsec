@@ -1,8 +1,12 @@
 use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
-use crate::interp::lerp_unc;
-use crate::process::{AxisScale, AxisSpec, EvalResult, GridDatum, InterpMethod, MassMeV};
+use crate::interp::{
+    build_grid_knot_derivation_native, build_leaf_derivation_native, find_exact_axis_node,
+    lerp_unc, wrap_native_to_pb, AxisKey, GridEvalContext,
+};
+use crate::process::{AxisScale, AxisSpec, EvalResult, GridDatum, InterpMethod};
+use crate::provenance::Derivation;
 use crate::units::{CrossSection, XsecUnit};
 
 /// Maximum dimensionality for N-D rectilinear multilinear interpolation (RFC Decision 4.8).
@@ -16,7 +20,7 @@ pub struct RectilinearGrid {
     pub axes: Vec<AxisSpec>,
     pub interp: InterpMethod,
     axis_nodes: Vec<Vec<f64>>,
-    axis_nodes_mev: Vec<Vec<MassMeV>>,
+    axis_keys: Vec<Vec<AxisKey>>,
     axis_us: Vec<Vec<f64>>,
     strides: Vec<usize>,
     /// Flat row-major storage (`None` indicates a missing corner inside the bounding tensor).
@@ -41,7 +45,7 @@ impl RectilinearGrid {
             });
         }
 
-        let mut axis_maps: Vec<BTreeMap<MassMeV, f64>> = vec![BTreeMap::new(); ndim];
+        let mut axis_maps: Vec<BTreeMap<AxisKey, f64>> = vec![BTreeMap::new(); ndim];
         let mut signed = false;
         for (coords, datum) in points {
             if coords.len() != ndim {
@@ -58,21 +62,21 @@ impl RectilinearGrid {
                 signed = true;
             }
             for (d, &c) in coords.iter().enumerate() {
-                let mev = MassMeV::from_gev(c)?;
-                axis_maps[d].entry(mev).or_insert(c);
+                let key = AxisKey::try_from_f64(c)?;
+                axis_maps[d].entry(key).or_insert(key.value());
             }
         }
 
         let mut axis_nodes = Vec::with_capacity(ndim);
-        let mut axis_nodes_mev = Vec::with_capacity(ndim);
+        let mut axis_keys = Vec::with_capacity(ndim);
         let mut axis_us = Vec::with_capacity(ndim);
         let mut total_cells = 1usize;
 
         for (d, map) in axis_maps.into_iter().enumerate() {
             let mut xs = Vec::with_capacity(map.len());
-            let mut mevs = Vec::with_capacity(map.len());
+            let mut keys = Vec::with_capacity(map.len());
             let mut us = Vec::with_capacity(map.len());
-            for (mev, x) in map {
+            for (key, x) in map {
                 let u = match axes[d].scale {
                     AxisScale::Log => {
                         if x <= 0.0 {
@@ -85,7 +89,7 @@ impl RectilinearGrid {
                     }
                     AxisScale::Linear => x,
                 };
-                mevs.push(mev);
+                keys.push(key);
                 xs.push(x);
                 us.push(u);
             }
@@ -97,7 +101,7 @@ impl RectilinearGrid {
                         reason: "tensor grid size overflow".to_string(),
                     })?;
             axis_nodes.push(xs);
-            axis_nodes_mev.push(mevs);
+            axis_keys.push(keys);
             axis_us.push(us);
         }
 
@@ -111,14 +115,13 @@ impl RectilinearGrid {
         for (coords, datum) in points {
             let mut flat = 0usize;
             for (d, &c) in coords.iter().enumerate() {
-                let mev = MassMeV::from_gev(c)?;
-                let idx =
-                    axis_nodes_mev[d]
-                        .binary_search(&mev)
-                        .map_err(|_| XsecError::InvalidPack {
-                            pack: process_name.to_string(),
-                            reason: "internal grid indexing failure".to_string(),
-                        })?;
+                let key = AxisKey::try_from_f64(c)?;
+                let idx = axis_keys[d]
+                    .binary_search(&key)
+                    .map_err(|_| XsecError::InvalidPack {
+                        pack: process_name.to_string(),
+                        reason: "internal grid indexing failure".to_string(),
+                    })?;
                 flat += idx * strides[d];
             }
             if cells[flat].is_some() {
@@ -134,7 +137,7 @@ impl RectilinearGrid {
             axes,
             interp,
             axis_nodes,
-            axis_nodes_mev,
+            axis_keys,
             axis_us,
             strides,
             cells,
@@ -148,12 +151,21 @@ impl RectilinearGrid {
     }
 
     pub fn eval(&self, process_name: &str, params: &BTreeMap<String, f64>) -> Result<EvalResult> {
+        let ctx = GridEvalContext::standalone(process_name);
+        self.eval_with_context(&ctx, params)
+    }
+
+    pub(crate) fn eval_with_context(
+        &self,
+        ctx: &GridEvalContext<'_>,
+        params: &BTreeMap<String, f64>,
+    ) -> Result<EvalResult> {
         let ndim = self.axes.len();
         let mut q = Vec::with_capacity(ndim);
         for axis in &self.axes {
             let Some(&val) = params.get(&axis.name) else {
                 return Err(XsecError::MissingParameter {
-                    process: process_name.to_string(),
+                    process: ctx.entry_id.to_string(),
                     param: axis.name.clone(),
                 });
             };
@@ -169,14 +181,14 @@ impl RectilinearGrid {
         for k in params.keys() {
             if !self.axes.iter().any(|a| &a.name == k) {
                 return Err(XsecError::UnexpectedParameter {
-                    process: process_name.to_string(),
+                    process: ctx.entry_id.to_string(),
                     param: k.clone(),
                 });
             }
         }
 
         // Check bounds and exact node hit simultaneously.
-        let mut exact_indices = Vec::with_capacity(ndim);
+        let mut exact_indices: Vec<Option<usize>> = Vec::with_capacity(ndim);
         let mut all_exact = true;
         for (d, &x) in q.iter().enumerate() {
             let nodes = &self.axis_nodes[d];
@@ -190,39 +202,47 @@ impl RectilinearGrid {
                     max,
                 });
             }
-            let mev = MassMeV::from_gev(x)?;
-            if let Ok(idx) = self.axis_nodes_mev[d].binary_search(&mev) {
-                if (nodes[idx] - x).abs() <= 1e-12 * nodes[idx].abs().max(1.0) {
-                    exact_indices.push(idx);
-                    continue;
-                }
+            if let Some(idx) = find_exact_axis_node(nodes, &self.axis_keys[d], x) {
+                exact_indices.push(Some(idx));
+            } else {
+                exact_indices.push(None);
+                all_exact = false;
             }
-            all_exact = false;
         }
 
         if all_exact {
             let flat: usize = exact_indices
                 .iter()
                 .zip(self.strides.iter())
-                .map(|(&i, &s)| i * s)
+                .map(|(i, &s)| i.unwrap() * s)
                 .sum();
             let datum = self.cells[flat]
                 .as_ref()
                 .ok_or_else(|| XsecError::OutOfSupport {
-                    process: process_name.to_string(),
+                    process: ctx.entry_id.to_string(),
                     reason: format!("node {q:?} is not populated in grid"),
                 })?;
+            let mut coords = BTreeMap::new();
+            for (d, opt_i) in exact_indices.iter().enumerate() {
+                coords.insert(
+                    self.axes[d].name.clone(),
+                    self.axis_nodes[d][opt_i.unwrap()],
+                );
+            }
+            let leaf = build_leaf_derivation_native(ctx, coords, datum.xsec.pb());
+            let provenance = wrap_native_to_pb(leaf, ctx.native_unit, datum.xsec.pb());
             return Ok(EvalResult {
                 xsec: datum.xsec,
                 unc: datum.unc.clone(),
                 interp_err_pb: Some(0.0),
                 exact_node: true,
+                provenance,
             });
         }
 
         if self.interp == InterpMethod::None {
             return Err(XsecError::OutOfSupport {
-                process: process_name.to_string(),
+                process: ctx.entry_id.to_string(),
                 reason: format!("interp='none' forbids off-node query {q:?}"),
             });
         }
@@ -233,22 +253,13 @@ impl RectilinearGrid {
         let mut ts = Vec::with_capacity(ndim);
 
         for (d, &x) in q.iter().enumerate() {
-            let nodes = &self.axis_nodes[d];
-            let hi = nodes.partition_point(|&v| v < x);
-            if hi == 0 {
-                lo_idx.push(0);
-                hi_idx.push(0);
-                ts.push(0.0);
-            } else if hi >= nodes.len() {
-                let last = nodes.len() - 1;
-                lo_idx.push(last);
-                hi_idx.push(last);
-                ts.push(0.0);
-            } else if (nodes[hi] - x).abs() <= 1e-12 * nodes[hi].abs().max(1.0) {
-                lo_idx.push(hi);
-                hi_idx.push(hi);
+            if let Some(idx) = exact_indices[d] {
+                lo_idx.push(idx);
+                hi_idx.push(idx);
                 ts.push(0.0);
             } else {
+                let nodes = &self.axis_nodes[d];
+                let hi = nodes.partition_point(|&v| v < x);
                 let lo = hi - 1;
                 let u = match self.axes[d].scale {
                     AxisScale::Log => libm::log(x),
@@ -265,21 +276,24 @@ impl RectilinearGrid {
         let n_corners = 1usize << ndim;
         let mut corner_ys = Vec::with_capacity(n_corners);
         let mut corner_uncs = Vec::with_capacity(n_corners);
+        let mut corner_derivs = Vec::with_capacity(n_corners);
 
         for mask in 0..n_corners {
             let mut flat = 0usize;
+            let mut coords = BTreeMap::new();
             for d in 0..ndim {
                 let idx = if (mask & (1 << d)) != 0 {
                     hi_idx[d]
                 } else {
                     lo_idx[d]
                 };
+                coords.insert(self.axes[d].name.clone(), self.axis_nodes[d][idx]);
                 flat += idx * self.strides[d];
             }
             let datum = self.cells[flat]
                 .as_ref()
                 .ok_or_else(|| XsecError::OutOfSupport {
-                    process: process_name.to_string(),
+                    process: ctx.entry_id.to_string(),
                     reason: format!("missing corner in enclosing cell for query {q:?}"),
                 })?;
             let y = if self.signed {
@@ -289,23 +303,61 @@ impl RectilinearGrid {
             };
             corner_ys.push(y);
             corner_uncs.push(datum.unc.clone());
+            corner_derivs.push(build_grid_knot_derivation_native(
+                ctx,
+                coords,
+                datum.xsec.pb(),
+            ));
         }
+
+        let to_native = |pb: f64| match ctx.native_unit {
+            Some(u) if u != XsecUnit::Pb => pb / u.to_pb_factor(),
+            _ => pb,
+        };
 
         // Collapse dimension by dimension (multilinear interpolation).
         let mut ys = corner_ys;
         let mut uncs = corner_uncs;
+        let mut derivs = corner_derivs;
         for (d, &t) in ts.iter().enumerate() {
             let half = 1usize << (ndim - 1 - d);
             let mut next_ys = Vec::with_capacity(half);
             let mut next_uncs = Vec::with_capacity(half);
+            let mut next_derivs = Vec::with_capacity(half);
+            let mut deriv_iter = derivs.into_iter();
             for i in 0..half {
                 let a_idx = i * 2;
                 let b_idx = a_idx + 1;
-                next_ys.push(ys[a_idx] + t * (ys[b_idx] - ys[a_idx]));
+                let lower_d = deriv_iter.next().unwrap();
+                let upper_d = deriv_iter.next().unwrap();
+                let y_mid = ys[a_idx] + t * (ys[b_idx] - ys[a_idx]);
+                next_ys.push(y_mid);
                 next_uncs.push(lerp_unc(&uncs[a_idx], &uncs[b_idx], t)?);
+                if lo_idx[d] == hi_idx[d] {
+                    next_derivs.push(lower_d);
+                } else {
+                    let mid_pb = if self.signed { y_mid } else { libm::exp(y_mid) };
+                    next_derivs.push(Derivation::Interpolated {
+                        pack_id: ctx.pack_id.to_string(),
+                        edition: ctx.edition.to_string(),
+                        entry_id: ctx.entry_id.to_string(),
+                        method: InterpMethod::Linear,
+                        axis: self.axes[d].name.clone(),
+                        query: q[d],
+                        scale: self.axes[d].scale,
+                        t,
+                        lower: Box::new(lower_d),
+                        upper: Box::new(upper_d),
+                        pchip_slopes: None,
+                        unit: ctx.native_unit,
+                        value: to_native(mid_pb),
+                        symbol: ctx.symbol.map(str::to_string),
+                    });
+                }
             }
             ys = next_ys;
             uncs = next_uncs;
+            derivs = next_derivs;
         }
 
         let xsec = if self.signed {
@@ -313,12 +365,15 @@ impl RectilinearGrid {
         } else {
             CrossSection::from_pb(libm::exp(ys[0]))?
         };
+        let final_deriv = derivs.into_iter().next().unwrap();
+        let provenance = wrap_native_to_pb(final_deriv, ctx.native_unit, xsec.pb());
 
         Ok(EvalResult {
             xsec,
             unc: uncs.into_iter().next().unwrap(),
             interp_err_pb: None,
             exact_node: false,
+            provenance,
         })
     }
 }
@@ -327,7 +382,7 @@ impl RectilinearGrid {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiscreteGrid {
     pub axes: Vec<AxisSpec>,
-    entries: BTreeMap<Vec<MassMeV>, GridDatum>,
+    entries: BTreeMap<Vec<AxisKey>, GridDatum>,
 }
 
 impl DiscreteGrid {
@@ -345,9 +400,9 @@ impl DiscreteGrid {
                     reason: format!("coordinate length {} != axes {}", coords.len(), ndim),
                 });
             }
-            let key: Vec<MassMeV> = coords
+            let key: Vec<AxisKey> = coords
                 .iter()
-                .map(|&c| MassMeV::from_gev(c))
+                .map(|&c| AxisKey::try_from_f64(c))
                 .collect::<Result<_>>()?;
             if entries.insert(key, datum.clone()).is_some() {
                 return Err(XsecError::InvalidPack {
@@ -360,20 +415,32 @@ impl DiscreteGrid {
     }
 
     pub fn eval(&self, process_name: &str, params: &BTreeMap<String, f64>) -> Result<EvalResult> {
+        let ctx = GridEvalContext::standalone(process_name);
+        self.eval_with_context(&ctx, params)
+    }
+
+    pub(crate) fn eval_with_context(
+        &self,
+        ctx: &GridEvalContext<'_>,
+        params: &BTreeMap<String, f64>,
+    ) -> Result<EvalResult> {
         let mut key = Vec::with_capacity(self.axes.len());
+        let mut coords = BTreeMap::new();
         for axis in &self.axes {
             let Some(&v) = params.get(&axis.name) else {
                 return Err(XsecError::MissingParameter {
-                    process: process_name.to_string(),
+                    process: ctx.entry_id.to_string(),
                     param: axis.name.clone(),
                 });
             };
-            key.push(MassMeV::from_gev(v)?);
+            let ak = AxisKey::try_from_f64(v)?;
+            coords.insert(axis.name.clone(), ak.value());
+            key.push(ak);
         }
         for k in params.keys() {
             if !self.axes.iter().any(|a| &a.name == k) {
                 return Err(XsecError::UnexpectedParameter {
-                    process: process_name.to_string(),
+                    process: ctx.entry_id.to_string(),
                     param: k.clone(),
                 });
             }
@@ -382,14 +449,17 @@ impl DiscreteGrid {
             .entries
             .get(&key)
             .ok_or_else(|| XsecError::OutOfSupport {
-                process: process_name.to_string(),
+                process: ctx.entry_id.to_string(),
                 reason: format!("exact discrete grid point not found for params {params:?}"),
             })?;
+        let leaf = build_leaf_derivation_native(ctx, coords, datum.xsec.pb());
+        let provenance = wrap_native_to_pb(leaf, ctx.native_unit, datum.xsec.pb());
         Ok(EvalResult {
             xsec: datum.xsec,
             unc: datum.unc.clone(),
             interp_err_pb: Some(0.0),
             exact_node: true,
+            provenance,
         })
     }
 }

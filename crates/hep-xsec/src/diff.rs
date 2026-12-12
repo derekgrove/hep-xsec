@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::error::Result;
-use crate::lock::{LockFile, LockedSample};
+use crate::lock::{LockFile, LockedPackRef, LockedSample};
 
 /// Output format for [`LockDiff::format`].
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffFormat {
     Text,
@@ -23,7 +24,18 @@ pub struct PackEditionChange {
     pub new_edition: Option<String>,
 }
 
+/// Difference in a pinned pack's content SHA-256 or license for the same `pack@edition` key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackDigestChange {
+    pub pack: String,
+    pub old_sha256: String,
+    pub new_sha256: String,
+    pub old_license: String,
+    pub new_license: String,
+}
+
 /// Kind of per-sample change between two lockfiles.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SampleDiffKind {
@@ -43,6 +55,16 @@ pub struct SampleDiff {
     pub new_xsec_pb: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ratio_new_over_old: Option<f64>,
+    #[serde(default)]
+    pub unc_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_unc_down_rel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_unc_up_rel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_unc_down_rel: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_unc_up_rel: Option<f64>,
     pub old_refs: Vec<String>,
     pub new_refs: Vec<String>,
     pub override_changed: bool,
@@ -59,6 +81,16 @@ pub struct LockDiff {
     pub old_lock_sha256: String,
     pub new_lock_sha256: String,
     pub pack_changes: Vec<PackEditionChange>,
+    #[serde(default)]
+    pub pack_digest_changes: Vec<PackDigestChange>,
+    #[serde(default)]
+    pub pack_digest_changed: bool,
+    #[serde(default)]
+    pub suppressed_lints_changed: bool,
+    #[serde(default)]
+    pub sources_changed: bool,
+    #[serde(default)]
+    pub changed_source_keys: Vec<String>,
     pub samples: Vec<SampleDiff>,
     pub any_must_reskim: bool,
 }
@@ -66,6 +98,24 @@ pub struct LockDiff {
 /// Compute a deterministic, audit-grade diff between two [`LockFile`] snapshots.
 pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
     let pack_changes = diff_pack_editions(&old.payload.packs, &new.payload.packs);
+    let pack_digest_changes = diff_pack_digests(&old.payload.packs, &new.payload.packs);
+    let pack_digest_changed = !pack_digest_changes.is_empty();
+    let suppressed_lints_changed = old.payload.suppressed_lints != new.payload.suppressed_lints;
+
+    let mut changed_source_keys = Vec::new();
+    let mut all_source_keys: BTreeSet<&str> = BTreeSet::new();
+    for k in old.payload.sources.keys() {
+        all_source_keys.insert(k.as_str());
+    }
+    for k in new.payload.sources.keys() {
+        all_source_keys.insert(k.as_str());
+    }
+    for k in all_source_keys {
+        if old.payload.sources.get(k) != new.payload.sources.get(k) {
+            changed_source_keys.push(k.to_string());
+        }
+    }
+    let sources_changed = !changed_source_keys.is_empty();
 
     let mut all_names: BTreeSet<&str> = BTreeSet::new();
     for k in old.payload.samples.keys() {
@@ -80,12 +130,18 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
         match (old.payload.samples.get(name), new.payload.samples.get(name)) {
             (None, Some(ns)) => {
                 let must_reskim = sample_has_invalid_weight(ns);
+                let (new_dn, new_up) = extract_unc_pair(ns);
                 samples.push(SampleDiff {
                     name: name.to_string(),
                     kind: SampleDiffKind::Added,
                     old_xsec_pb: None,
                     new_xsec_pb: ns.xsec_pb,
                     ratio_new_over_old: None,
+                    unc_changed: false,
+                    old_unc_down_rel: None,
+                    old_unc_up_rel: None,
+                    new_unc_down_rel: new_dn,
+                    new_unc_up_rel: new_up,
                     old_refs: Vec::new(),
                     new_refs: ns.refs.clone(),
                     override_changed: ns.overridden,
@@ -96,12 +152,18 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
             }
             (Some(os), None) => {
                 let must_reskim = sample_has_invalid_weight(os);
+                let (old_dn, old_up) = extract_unc_pair(os);
                 samples.push(SampleDiff {
                     name: name.to_string(),
                     kind: SampleDiffKind::Removed,
                     old_xsec_pb: os.xsec_pb,
                     new_xsec_pb: None,
                     ratio_new_over_old: None,
+                    unc_changed: false,
+                    old_unc_down_rel: old_dn,
+                    old_unc_up_rel: old_up,
+                    new_unc_down_rel: None,
+                    new_unc_up_rel: None,
                     old_refs: os.refs.clone(),
                     new_refs: Vec::new(),
                     override_changed: os.overridden,
@@ -118,6 +180,9 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                     (Some(o), Some(n)) if o.is_finite() && n.is_finite() && o != 0.0 => Some(n / o),
                     _ => None,
                 };
+                let unc_changed = os.unc != ns.unc;
+                let (old_dn, old_up) = extract_unc_pair(os);
+                let (new_dn, new_up) = extract_unc_pair(ns);
                 let override_changed =
                     os.overridden != ns.overridden || os.override_reason != ns.override_reason;
                 let must_reskim = pair_must_reskim(os, ns);
@@ -127,6 +192,11 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                     old_xsec_pb: os.xsec_pb,
                     new_xsec_pb: ns.xsec_pb,
                     ratio_new_over_old,
+                    unc_changed,
+                    old_unc_down_rel: old_dn,
+                    old_unc_up_rel: old_up,
+                    new_unc_down_rel: new_dn,
+                    new_unc_up_rel: new_up,
                     old_refs: os.refs.clone(),
                     new_refs: ns.refs.clone(),
                     override_changed,
@@ -145,15 +215,33 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
         old_lock_sha256: old.lock_sha256.clone(),
         new_lock_sha256: new.lock_sha256.clone(),
         pack_changes,
+        pack_digest_changes,
+        pack_digest_changed,
+        suppressed_lints_changed,
+        sources_changed,
+        changed_source_keys,
         samples,
         any_must_reskim,
     }
 }
 
+fn extract_unc_pair(s: &LockedSample) -> (Option<f64>, Option<f64>) {
+    match s.unc.as_ref().and_then(|u| u.total().ok()) {
+        Some(t) => (Some(t.down), Some(t.up)),
+        None => (None, None),
+    }
+}
+
 impl LockDiff {
-    /// Returns `true` when there are no pack edition changes and no sample changes.
+    /// Returns `true` ONLY when lock hashes match AND there are no pack, digest, sample,
+    /// suppressed-lint, or source differences.
     pub fn is_empty(&self) -> bool {
-        self.pack_changes.is_empty() && self.samples.is_empty()
+        self.old_lock_sha256 == self.new_lock_sha256
+            && self.pack_changes.is_empty()
+            && !self.pack_digest_changed
+            && !self.suppressed_lints_changed
+            && !self.sources_changed
+            && self.samples.is_empty()
     }
 
     /// Format this diff as plain text, Markdown, or pretty-printed JSON.
@@ -184,7 +272,10 @@ impl LockDiff {
             return out;
         }
 
+        let mut printed_section = false;
+
         if !self.pack_changes.is_empty() {
+            printed_section = true;
             let _ = writeln!(&mut out, "\nPack editions:");
             for pc in &self.pack_changes {
                 match (&pc.old_edition, &pc.new_edition) {
@@ -202,7 +293,38 @@ impl LockDiff {
             }
         }
 
+        if !self.pack_digest_changes.is_empty() {
+            printed_section = true;
+            let _ = writeln!(&mut out, "\nPack digests:");
+            for pd in &self.pack_digest_changes {
+                let _ = writeln!(
+                    &mut out,
+                    "  ~ {}: sha256 {} -> {} (license: {} -> {})",
+                    pd.pack,
+                    short_hash(&pd.old_sha256),
+                    short_hash(&pd.new_sha256),
+                    pd.old_license,
+                    pd.new_license
+                );
+            }
+        }
+
+        if self.sources_changed {
+            printed_section = true;
+            let _ = writeln!(
+                &mut out,
+                "\nSources changed: [{}]",
+                self.changed_source_keys.join(", ")
+            );
+        }
+
+        if self.suppressed_lints_changed {
+            printed_section = true;
+            let _ = writeln!(&mut out, "\nSuppressed lints changed.");
+        }
+
         if !self.samples.is_empty() {
+            printed_section = true;
             let _ = writeln!(&mut out, "\nSamples ({}):", self.samples.len());
             for s in &self.samples {
                 let tag = match s.kind {
@@ -225,6 +347,14 @@ impl LockDiff {
                     "  {tag} {}: {old_str} -> {new_str}{ratio_str}{reskim_tag}",
                     s.name
                 );
+                if s.unc_changed {
+                    let _ = writeln!(
+                        &mut out,
+                        "      unc: {} -> {}",
+                        format_unc_pct(s.old_unc_down_rel, s.old_unc_up_rel),
+                        format_unc_pct(s.new_unc_down_rel, s.new_unc_up_rel)
+                    );
+                }
                 if s.old_refs != s.new_refs {
                     let _ = writeln!(
                         &mut out,
@@ -239,6 +369,13 @@ impl LockDiff {
                     let _ = writeln!(&mut out, "      override: {old_ov} -> {new_ov}");
                 }
             }
+        }
+
+        if !printed_section {
+            let _ = writeln!(
+                &mut out,
+                "\nLock payload digest differs (metadata/structural change)."
+            );
         }
 
         out
@@ -263,7 +400,10 @@ impl LockDiff {
             return out;
         }
 
+        let mut printed_section = false;
+
         if !self.pack_changes.is_empty() {
+            printed_section = true;
             let _ = writeln!(&mut out, "#### Pack edition changes\n");
             let _ = writeln!(&mut out, "| Pack | Old edition | New edition |");
             let _ = writeln!(&mut out, "| --- | --- | --- |");
@@ -281,7 +421,45 @@ impl LockDiff {
             out.push('\n');
         }
 
+        if !self.pack_digest_changes.is_empty() {
+            printed_section = true;
+            let _ = writeln!(&mut out, "#### Pack digest changes\n");
+            let _ = writeln!(&mut out, "| Pack | Old SHA-256 | New SHA-256 | License |");
+            let _ = writeln!(&mut out, "| --- | --- | --- | --- |");
+            for pd in &self.pack_digest_changes {
+                let lic = if pd.old_license == pd.new_license {
+                    pd.new_license.clone()
+                } else {
+                    format!("{} -> {}", pd.old_license, pd.new_license)
+                };
+                let _ = writeln!(
+                    &mut out,
+                    "| `{}` | `{}` | `{}` | {} |",
+                    escape_md_cell(&pd.pack),
+                    short_hash(&pd.old_sha256),
+                    short_hash(&pd.new_sha256),
+                    escape_md_cell(&lic)
+                );
+            }
+            out.push('\n');
+        }
+
+        if self.sources_changed {
+            printed_section = true;
+            let _ = writeln!(
+                &mut out,
+                "- **Sources changed:** `{}`\n",
+                self.changed_source_keys.join("`, `")
+            );
+        }
+
+        if self.suppressed_lints_changed {
+            printed_section = true;
+            let _ = writeln!(&mut out, "- **Suppressed lints changed.**\n");
+        }
+
         if !self.samples.is_empty() {
+            printed_section = true;
             let _ = writeln!(&mut out, "#### Sample changes\n");
             let _ = writeln!(
                 &mut out,
@@ -306,6 +484,13 @@ impl LockDiff {
                 let mut notes = Vec::new();
                 if s.must_reskim {
                     notes.push("**MUST RESKIM**".to_string());
+                }
+                if s.unc_changed {
+                    notes.push(format!(
+                        "unc: {} -> {}",
+                        format_unc_pct(s.old_unc_down_rel, s.old_unc_up_rel),
+                        format_unc_pct(s.new_unc_down_rel, s.new_unc_up_rel)
+                    ));
                 }
                 if s.old_refs != s.new_refs {
                     notes.push(format!(
@@ -332,17 +517,28 @@ impl LockDiff {
             }
         }
 
+        if !printed_section {
+            let _ = writeln!(
+                &mut out,
+                "Lock payload digest differs (metadata/structural change)."
+            );
+        }
+
         out
     }
 }
 
+fn format_unc_pct(down: Option<f64>, up: Option<f64>) -> String {
+    match (down, up) {
+        (Some(dn), Some(up)) => format!("+{:.2}%/-{:.2}%", up * 100.0, dn * 100.0),
+        _ => "none".to_string(),
+    }
+}
+
 /// Group pack entries by pack ID and emit deterministic added/removed/changed edition entries.
-///
-/// Supports both canonical `id@edition -> license` lock entries (including multiple simultaneous
-/// editions of the same pack) and fallback `id -> edition` entries.
 fn diff_pack_editions(
-    old_packs: &BTreeMap<String, String>,
-    new_packs: &BTreeMap<String, String>,
+    old_packs: &BTreeMap<String, LockedPackRef>,
+    new_packs: &BTreeMap<String, LockedPackRef>,
 ) -> Vec<PackEditionChange> {
     let old_map = parse_pack_editions(old_packs);
     let new_map = parse_pack_editions(new_packs);
@@ -401,12 +597,35 @@ fn diff_pack_editions(
     changes
 }
 
-fn parse_pack_editions(packs: &BTreeMap<String, String>) -> BTreeMap<String, BTreeSet<String>> {
+fn diff_pack_digests(
+    old_packs: &BTreeMap<String, LockedPackRef>,
+    new_packs: &BTreeMap<String, LockedPackRef>,
+) -> Vec<PackDigestChange> {
+    let mut out = Vec::new();
+    for (pack_ed, old_ref) in old_packs {
+        if let Some(new_ref) = new_packs.get(pack_ed) {
+            if old_ref != new_ref {
+                out.push(PackDigestChange {
+                    pack: pack_ed.clone(),
+                    old_sha256: old_ref.sha256.clone(),
+                    new_sha256: new_ref.sha256.clone(),
+                    old_license: old_ref.license.clone(),
+                    new_license: new_ref.license.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn parse_pack_editions(
+    packs: &BTreeMap<String, LockedPackRef>,
+) -> BTreeMap<String, BTreeSet<String>> {
     let mut by_id: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (k, v) in packs {
         let (id, edition) = match k.split_once('@') {
             Some((id, ed)) if !id.is_empty() && !ed.is_empty() => (id, ed),
-            _ => (k.as_str(), v.as_str()),
+            _ => (k.as_str(), v.license.as_str()),
         };
         by_id
             .entry(id.to_string())
@@ -508,8 +727,14 @@ fn escape_md_cell(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lint::SuppressedLint;
     use crate::lock::{LockPayload, LockedFactors};
+    use crate::process::SourceEntry;
     use crate::unc::{AsymRel, TheoryUnc, TotalRule};
+
+    fn pref(lic: &str) -> LockedPackRef {
+        LockedPackRef::new(lic, "a".repeat(64))
+    }
 
     fn make_sample(name: &str, xsec_pb: Option<f64>) -> LockedSample {
         LockedSample {
@@ -520,6 +745,7 @@ mod tests {
             process: Some("lhc-top:ttbar@2022.07".to_string()),
             order: None,
             exact_node: xsec_pb.is_some(),
+            signed: false,
             params: BTreeMap::new(),
             xsec_pb,
             generator_xsec_pb: xsec_pb,
@@ -532,6 +758,8 @@ mod tests {
                 k_ew: 1.0,
             }),
             deferred_recipe: None,
+            deferred_brackets: None,
+            terms: Vec::new(),
             implied_k: Some(1.0),
             unc: None,
             overridden: false,
@@ -540,7 +768,7 @@ mod tests {
         }
     }
 
-    fn make_lock(packs: BTreeMap<String, String>, samples: Vec<LockedSample>) -> LockFile {
+    fn make_lock(packs: BTreeMap<String, LockedPackRef>, samples: Vec<LockedSample>) -> LockFile {
         let mut smap = BTreeMap::new();
         for s in samples {
             smap.insert(s.name.clone(), s);
@@ -558,7 +786,7 @@ mod tests {
     #[test]
     fn diff_detects_added_removed_changed_and_exact_ratio() {
         let old = make_lock(
-            BTreeMap::from([("lhc-top@2022.07".into(), "CC-BY-4.0".into())]),
+            BTreeMap::from([("lhc-top@2022.07".into(), pref("CC-BY-4.0"))]),
             vec![
                 make_sample("TT_keep", Some(833.9)),
                 make_sample("TT_change", Some(800.0)),
@@ -566,7 +794,7 @@ mod tests {
             ],
         );
         let new = make_lock(
-            BTreeMap::from([("lhc-top@2022.07".into(), "CC-BY-4.0".into())]),
+            BTreeMap::from([("lhc-top@2022.07".into(), pref("CC-BY-4.0"))]),
             vec![
                 make_sample("TT_keep", Some(833.9)),
                 make_sample("TT_change", Some(920.0)),
@@ -597,27 +825,34 @@ mod tests {
     }
 
     #[test]
-    fn diff_handles_multi_edition_and_fallback_pack_changes() {
+    fn diff_handles_multi_edition_and_digest_changes() {
         let old = make_lock(
             BTreeMap::from([
-                ("lhc-higgs-wg@yr4".into(), "CC-BY-4.0".into()),
-                ("lhc-higgs-wg@interim-2024".into(), "CC-BY-4.0".into()),
-                ("lhc-top".into(), "2022.07".into()),
-                ("old-pack@1.0".into(), "CC0-1.0".into()),
+                (
+                    "lhc-higgs-wg@yr4".into(),
+                    LockedPackRef::new("CC-BY-4.0", "1".repeat(64)),
+                ),
+                ("lhc-higgs-wg@interim-2024".into(), pref("CC-BY-4.0")),
+                ("old-pack@1.0".into(), pref("CC0-1.0")),
             ]),
             vec![],
         );
         let new = make_lock(
             BTreeMap::from([
-                ("lhc-higgs-wg@yr4".into(), "CC-BY-4.0".into()),
-                ("lhc-higgs-wg@r5-2026".into(), "CC-BY-4.0".into()),
-                ("lhc-top".into(), "2026.01".into()),
-                ("new-pack@2.0".into(), "CC-BY-4.0".into()),
+                (
+                    "lhc-higgs-wg@yr4".into(),
+                    LockedPackRef::new("CC-BY-4.0", "2".repeat(64)),
+                ),
+                ("lhc-higgs-wg@r5-2026".into(), pref("CC-BY-4.0")),
+                ("new-pack@2.0".into(), pref("CC-BY-4.0")),
             ]),
             vec![],
         );
 
         let diff = diff_locks(&old, &new);
+        assert!(diff.pack_digest_changed);
+        assert_eq!(diff.pack_digest_changes.len(), 1);
+        assert_eq!(diff.pack_digest_changes[0].pack, "lhc-higgs-wg@yr4");
         assert_eq!(
             diff.pack_changes,
             vec![
@@ -625,11 +860,6 @@ mod tests {
                     pack: "lhc-higgs-wg".into(),
                     old_edition: Some("interim-2024".into()),
                     new_edition: Some("r5-2026".into()),
-                },
-                PackEditionChange {
-                    pack: "lhc-top".into(),
-                    old_edition: Some("2022.07".into()),
-                    new_edition: Some("2026.01".into()),
                 },
                 PackEditionChange {
                     pack: "new-pack".into(),
@@ -643,6 +873,74 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn diff_never_emits_no_differences_on_suppressed_lints_sources_or_digest_changes() {
+        let base = make_lock(
+            BTreeMap::from([(
+                "lhc-top@2022.07".into(),
+                LockedPackRef::new("CC-BY-4.0", "a".repeat(64)),
+            )]),
+            vec![make_sample("TT", Some(923.6))],
+        );
+
+        // 1. Only suppressed_lints changed.
+        let mut p_sup = base.payload.clone();
+        p_sup.suppressed_lints.push(SuppressedLint {
+            code: "XS010".into(),
+            rule: "PROVENANCE_INCOMPLETE".into(),
+            sample: "TT".into(),
+            reason: "Benchmark".into(),
+        });
+        let lock_sup = LockFile::from_payload(p_sup).unwrap();
+        let d_sup = diff_locks(&base, &lock_sup);
+        assert!(!d_sup.is_empty());
+        assert!(d_sup.suppressed_lints_changed);
+        let txt = d_sup.format(DiffFormat::Text).unwrap();
+        assert!(!txt.contains("No differences."));
+        assert!(txt.contains("Suppressed lints changed"));
+
+        // 2. Only sources changed.
+        let mut p_src = base.payload.clone();
+        p_src.sources.insert(
+            "Czakon:2013goa".into(),
+            SourceEntry {
+                key: "Czakon:2013goa".into(),
+                doi: Some("10.1103/PhysRevLett.110.252004".into()),
+                arxiv: None,
+                url: None,
+                see_also: None,
+                bibtex: None,
+                kind: None,
+                revision: None,
+                accessed: None,
+                license: None,
+            },
+        );
+        let lock_src = LockFile::from_payload(p_src).unwrap();
+        let d_src = diff_locks(&base, &lock_src);
+        assert!(!d_src.is_empty());
+        assert!(d_src.sources_changed);
+        assert!(!d_src
+            .format(DiffFormat::Text)
+            .unwrap()
+            .contains("No differences."));
+
+        // 3. Only pack digest changed.
+        let mut p_dig = base.payload.clone();
+        p_dig.packs.insert(
+            "lhc-top@2022.07".into(),
+            LockedPackRef::new("CC-BY-4.0", "b".repeat(64)),
+        );
+        let lock_dig = LockFile::from_payload(p_dig).unwrap();
+        let d_dig = diff_locks(&base, &lock_dig);
+        assert!(!d_dig.is_empty());
+        assert!(d_dig.pack_digest_changed);
+        assert!(!d_dig
+            .format(DiffFormat::Markdown)
+            .unwrap()
+            .contains("No differences."));
     }
 
     #[test]
@@ -694,33 +992,35 @@ mod tests {
         );
         assert_eq!(by_name["S_params"].kind, SampleDiffKind::Changed);
         assert_eq!(by_name["S_unc"].kind, SampleDiffKind::Changed);
+        assert!(by_name["S_unc"].unc_changed);
+        assert_eq!(by_name["S_unc"].new_unc_down_rel, Some(0.05));
+        assert_eq!(by_name["S_unc"].new_unc_up_rel, Some(0.04));
+        assert!(diff
+            .format(DiffFormat::Text)
+            .unwrap()
+            .contains("+4.00%/-5.00%"));
         assert_eq!(by_name["S_proc"].kind, SampleDiffKind::Changed);
     }
 
     #[test]
     fn diff_flags_must_reskim_on_non_positive_sign_flip_or_exactness_change() {
-        // Case 1: non-positive / negative interference sample.
         let mut neg_old = make_sample("ggH_int", Some(1.5));
         let mut neg_new = make_sample("ggH_int", Some(-0.4));
         neg_old.factors = None;
         neg_new.factors = None;
 
-        // Case 2: zero cross section (cannot divide by zero).
         let mut zero_old = make_sample("ZeroOld", Some(0.0));
         zero_old.factors = None;
         let zero_new = make_sample("ZeroOld", Some(2.0));
 
-        // Case 3: exactness switch (off-node -> exact node).
         let mut exact_old = make_sample("Higgs_mh", None);
         exact_old.exact_node = false;
         let exact_new = make_sample("Higgs_mh", Some(52.17));
 
-        // Case 4: non-finite cross section (NaN / Inf).
         let mut nan_old = make_sample("NanSample", Some(f64::NAN));
         nan_old.factors = None;
         let nan_new = make_sample("NanSample", Some(10.0));
 
-        // Case 5: exact_node == true with missing xsec_pb (zero-weight validity failure).
         let mut missing_old = make_sample("BrokenWeight", None);
         missing_old.exact_node = true;
         let missing_new = make_sample("BrokenWeight", Some(5.0));
@@ -753,14 +1053,14 @@ mod tests {
     #[test]
     fn diff_formats_text_markdown_and_json_cleanly() {
         let old = make_lock(
-            BTreeMap::from([("lhc-top@2022.07".into(), "CC-BY-4.0".into())]),
+            BTreeMap::from([("lhc-top@2022.07".into(), pref("CC-BY-4.0"))]),
             vec![make_sample("TT", Some(833.9))],
         );
         let mut new_tt = make_sample("TT", Some(-1.0));
         new_tt.overridden = true;
         new_tt.override_reason = Some("Signed interference check".into());
         let new = make_lock(
-            BTreeMap::from([("lhc-top@2026.01".into(), "CC-BY-4.0".into())]),
+            BTreeMap::from([("lhc-top@2026.01".into(), pref("CC-BY-4.0"))]),
             vec![new_tt],
         );
 
@@ -785,31 +1085,26 @@ mod tests {
     fn diff_flags_must_reskim_on_energy_dataset_campaign_and_off_node_changes() {
         use crate::lock::DeferredRecipe;
 
-        // 1. Center-of-mass energy change (13.0 TeV -> 13.6 TeV).
         let mut s_energy_old = make_sample("TT_energy", Some(833.9));
         s_energy_old.sqrt_s_gev = 13000;
         let s_energy_new = make_sample("TT_energy", Some(923.6));
 
-        // 2. Underlying dataset change.
         let mut s_ds_old = make_sample("TT_ds", Some(923.6));
         s_ds_old.dataset = Some("/TT_v1/NANOAODSIM".into());
         let mut s_ds_new = s_ds_old.clone();
         s_ds_new.dataset = Some("/TT_v2/NANOAODSIM".into());
 
-        // 3. Campaign change (Summer22 -> Summer22EE).
         let mut s_camp_old = make_sample("TT_camp", Some(923.6));
         s_camp_old.campaign = Some("Summer22".into());
         let mut s_camp_new = s_camp_old.clone();
         s_camp_new.campaign = Some("Summer22EE".into());
 
-        // 4. Both unresolved off-node with changed params.
         let mut s_off_params_old = make_sample("ggF_off_params", None);
         s_off_params_old.exact_node = false;
         s_off_params_old.params.insert("m_h".into(), 125.04);
         let mut s_off_params_new = s_off_params_old.clone();
         s_off_params_new.params.insert("m_h".into(), 125.05);
 
-        // 5. Both unresolved off-node with changed deferred_recipe.
         let mut s_off_recipe_old = make_sample("ggF_off_recipe", None);
         s_off_recipe_old.exact_node = false;
         s_off_recipe_old.deferred_recipe = Some(DeferredRecipe {

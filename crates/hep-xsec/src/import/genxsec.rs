@@ -495,6 +495,7 @@ mod tests {
             }],
             families: vec![],
             overrides: vec![],
+            extensions: BTreeMap::new(),
         };
         build_lock(&manifest, &PackRegistry::new(), LockOptions::default()).unwrap()
     }

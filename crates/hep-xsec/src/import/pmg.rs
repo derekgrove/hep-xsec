@@ -485,6 +485,7 @@ mod tests {
             }],
             families: vec![],
             overrides: vec![],
+            extensions: BTreeMap::new(),
         };
         let reg = PackRegistry::new();
         let res = build_lock(&manifest, &reg, LockOptions::default()).unwrap();
@@ -582,6 +583,7 @@ mod tests {
             }],
             families: vec![],
             overrides: vec![],
+            extensions: BTreeMap::new(),
         };
         let res = build_lock(&manifest, &PackRegistry::new(), LockOptions::default()).unwrap();
         assert!(res.lint_report.has_rule(LintRule::ZeroOrNonFiniteXsec));

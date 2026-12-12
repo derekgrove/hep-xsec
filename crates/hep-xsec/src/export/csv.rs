@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::export::json::{build_export, ExportPayload};
 use crate::lock::{LockFile, PackRegistry};
 
-const CSV_HEADER: &str = "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,refs\n";
+const CSV_HEADER: &str = "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs\n";
 
 /// Export fully resolved exact samples as strictly comment-free RFC-4180 CSV
 /// (directly readable by `RDataFrame::FromCSV` and `pandas`).
@@ -20,6 +20,17 @@ pub fn export_csv_resolved(lock: &LockFile, registry: &PackRegistry) -> Result<S
     Ok(format_csv(&payload))
 }
 
+/// Format an `f64` for CSV so it ALWAYS contains `.` or `e`/`E` (e.g. `1.0`, `125.0`, NEVER `1`
+/// or `125`), preventing ROOT `RDataFrame::FromCSV` from inferring `Long64_t` and truncating rows.
+fn format_csv_f64(v: f64) -> String {
+    let v = if v == 0.0 { 0.0 } else { v };
+    let mut s = format!("{v}");
+    if v.is_finite() && !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        s.push_str(".0");
+    }
+    s
+}
+
 fn format_csv(payload: &ExportPayload) -> String {
     let mut out = String::from(CSV_HEADER);
     for r in &payload.samples {
@@ -27,12 +38,12 @@ fn format_csv(payload: &ExportPayload) -> String {
         let camp = r.campaign.as_deref().unwrap_or("");
         let (sigma_pb, br, filter_eff, mult, k_fac, k_ew) = match &r.factors {
             Some(f) => (
-                format!("{}", f.sigma_pb),
-                format!("{}", f.br),
-                format!("{}", f.filter_eff),
-                format!("{}", f.multiplicity),
-                format!("{}", f.k_factor),
-                format!("{}", f.k_ew),
+                format_csv_f64(f.sigma_pb),
+                format_csv_f64(f.br),
+                format_csv_f64(f.filter_eff),
+                format_csv_f64(f.multiplicity),
+                format_csv_f64(f.k_factor),
+                format_csv_f64(f.k_ew),
             ),
             None => (
                 String::new(),
@@ -43,20 +54,21 @@ fn format_csv(payload: &ExportPayload) -> String {
                 String::new(),
             ),
         };
-        let dn = r.unc_down_rel.map(|v| format!("{v}")).unwrap_or_default();
-        let up = r.unc_up_rel.map(|v| format!("{v}")).unwrap_or_default();
+        let dn = r.unc_down_rel.map(format_csv_f64).unwrap_or_default();
+        let up = r.unc_up_rel.map(format_csv_f64).unwrap_or_default();
         let proc = r.process.as_deref().unwrap_or("");
         let ord = r.order.as_deref().unwrap_or("");
-        let ik = r.implied_k.map(|v| format!("{v}")).unwrap_or_default();
+        let ik = r.implied_k.map(format_csv_f64).unwrap_or_default();
+        let ov = if r.overridden { "true" } else { "false" };
         let refs = r.refs.join(";");
 
         let _ = writeln!(
             &mut out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             escape_csv_field(&r.name),
             escape_csv_field(ds),
-            r.sqrt_s_tev,
-            r.xsec_pb,
+            format_csv_f64(r.sqrt_s_tev),
+            format_csv_f64(r.xsec_pb),
             escape_csv_field(camp),
             sigma_pb,
             br,
@@ -69,6 +81,7 @@ fn format_csv(payload: &ExportPayload) -> String {
             escape_csv_field(proc),
             escape_csv_field(ord),
             ik,
+            ov,
             escape_csv_field(&refs),
         );
     }
@@ -100,7 +113,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn csv_is_comment_free_and_rfc4180_escaped() {
+    fn csv_is_comment_free_rfc4180_escaped_and_formats_whole_floats() {
         let mut samples = BTreeMap::new();
         samples.insert(
             "Sample,With\"Quote".to_string(),
@@ -108,15 +121,18 @@ mod tests {
                 name: "Sample,With\"Quote".to_string(),
                 dataset: Some("/DS/A,B/NANOAODSIM".to_string()),
                 campaign: Some("Run3,2022".to_string()),
-                sqrt_s_gev: 13600,
+                sqrt_s_gev: 13000,
                 process: None,
                 order: None,
                 exact_node: true,
+                signed: false,
                 params: BTreeMap::new(),
-                xsec_pb: Some(12.5),
-                generator_xsec_pb: Some(12.5),
+                xsec_pb: Some(125.0),
+                generator_xsec_pb: Some(125.0),
                 factors: None,
                 deferred_recipe: None,
+                deferred_brackets: None,
+                terms: Vec::new(),
                 implied_k: Some(1.0),
                 unc: None,
                 overridden: false,
@@ -134,12 +150,14 @@ mod tests {
         .unwrap();
 
         let csv = export_csv(&lock).unwrap();
-        assert!(csv.starts_with("name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,refs\n"));
+        assert!(csv.starts_with("name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs\n"));
         assert!(!csv.lines().any(|l| l.trim_start().starts_with('#')));
         let data_line = csv.lines().nth(1).unwrap();
+        // Whole numbers 13.0, 125.0, 1.0 MUST include `.0` for ROOT RDataFrame::FromCSV safety!
         assert!(data_line.starts_with(
-            "\"Sample,With\"\"Quote\",\"/DS/A,B/NANOAODSIM\",13.6,12.5,\"Run3,2022\""
+            "\"Sample,With\"\"Quote\",\"/DS/A,B/NANOAODSIM\",13.0,125.0,\"Run3,2022\""
         ));
+        assert!(data_line.contains(",1.0,false,"));
         assert!(data_line.ends_with("\"RefA;Ref,B\""));
     }
 

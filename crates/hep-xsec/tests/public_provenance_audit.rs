@@ -622,29 +622,15 @@ source = "AN-2026-001 Appendix B"
     // Test all four Analysis Note LaTeX configurations requested for referees:
     let configs = [
         ("default", LatexOptions::default()),
-        (
-            "siunitx",
-            LatexOptions {
-                siunitx: true,
-                ..LatexOptions::default()
-            },
-        ),
-        (
-            "longtable",
-            LatexOptions {
-                longtable: true,
-                ..LatexOptions::default()
-            },
-        ),
+        ("siunitx", LatexOptions::new().with_siunitx(true)),
+        ("longtable", LatexOptions::new().with_longtable(true)),
         (
             "group_by_era",
-            LatexOptions {
-                group_by: LatexGroupBy::Era,
-                siunitx: true,
-                longtable: true,
-                caption: Some("Run-2 and Run-3 MC cross sections".to_string()),
-                ..LatexOptions::default()
-            },
+            LatexOptions::new()
+                .with_group_by(LatexGroupBy::Era)
+                .with_siunitx(true)
+                .with_longtable(true)
+                .with_caption("Run-2 and Run-3 MC cross sections"),
         ),
     ];
 
@@ -709,11 +695,9 @@ source = "AN-2026-001 Appendix B"
     // Also verify Markdown table mode carries lock_sha256 and footnotes cleanly.
     let md = export_table(
         &res.lock,
-        &LatexOptions {
-            format: LatexTableFormat::Markdown,
-            group_by: LatexGroupBy::Era,
-            ..LatexOptions::default()
-        },
+        &LatexOptions::new()
+            .with_format(LatexTableFormat::Markdown)
+            .with_group_by(LatexGroupBy::Era),
     )
     .unwrap();
     assert!(md.contains(&res.lock.lock_sha256));
@@ -751,7 +735,7 @@ source = "AN-2026-001 Appendix B"
     let header = csv_text.lines().next().unwrap();
     assert_eq!(
         header,
-        "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,refs"
+        "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs"
     );
     assert_eq!(csv_text.lines().count(), 1 + 5);
 }
