@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn committed_json_schemas_match_generator() {
         let count = schemas::generate_schemas(true).expect("schemas must match generator");
-        assert_eq!(count, 5);
+        assert_eq!(count, 6);
     }
 
     #[test]
@@ -104,7 +104,7 @@ mod tests {
         let root = verify::repo_root().expect("repo root");
         let schemas_dir = root.join("schemas");
 
-        // 1. Verify every `$ref` in all 5 schemas resolves to an existing `$defs` entry.
+        // 1. Verify every `$ref` in all 6 schemas resolves to an existing `$defs` entry.
         fn check_refs(val: &Value, defs: &serde_json::Map<String, Value>, file: &str) {
             match val {
                 Value::Object(map) => {
@@ -136,6 +136,7 @@ mod tests {
             "xsec-lock-0.schema.json",
             "xsec-export-0.schema.json",
             "xsec-ledger-0.schema.json",
+            "xsec-reweight-0.schema.json",
         ] {
             let text = std::fs::read_to_string(schemas_dir.join(filename))
                 .unwrap_or_else(|e| panic!("failed reading {filename}: {e}"));
@@ -220,10 +221,10 @@ mod tests {
             "lumi": 138.0,
             "lumi_unit": "inv_fb",
             "eras": {
-                "Summer22EE": { "lumi": 26.67, "unit": "inv_fb" }
+                "Summer22EE": { "lumi": 26.67, "unit": "inv_fb", "sqrt_s_tev": 13.6 }
             },
-            "lints": { "XS020": "deny", "XS021": "warn" },
-            "suppress": [{ "rule": "XS021", "reason": "verified unit weights" }],
+            "lints": { "XS020": "deny", "XS021": "warn", "XS022": "deny", "XS023": "warn", "XS024": "info" },
+            "suppress": [{ "rule": "XS021", "reason": "verified unit weights", "sample": "TTto2L2Nu" }],
             "sample": [{
                 "name": "TTto2L2Nu",
                 "era": "Summer22EE",
@@ -332,6 +333,37 @@ mod tests {
             serde_json::from_value(ledger_val).expect("NormLedger deserializes");
         let ledger_rt = serde_json::to_value(&ledger).unwrap();
         assert_object_matches_def(&ledger_rt, "NormLedger", defs);
+
+        // 3. Round-trip ReweightPlan against xsec-reweight-0.schema.json.
+        let rw_schema_text =
+            std::fs::read_to_string(schemas_dir.join("xsec-reweight-0.schema.json")).unwrap();
+        let rw_schema: Value = serde_json::from_str(&rw_schema_text).unwrap();
+        let rw_defs = rw_schema["$defs"].as_object().unwrap();
+        let rw_payload_val = json!({
+            "schema": "xsec-reweight/0",
+            "kind": "lock_xsec",
+            "old_sha256": sha,
+            "new_sha256": sha,
+            "entries": {
+                "TTto2L2Nu": {
+                    "name": "TTto2L2Nu",
+                    "status": "safe",
+                    "old_value": 100.0,
+                    "new_value": 105.0,
+                    "scale_factor": 1.05,
+                    "must_reskim": false,
+                    "notes": ["anchor edition updated"],
+                    "acknowledged": ["trust_sample_names"]
+                }
+            },
+            "any_must_reskim": false,
+            "acknowledged": ["trust_sample_names"]
+        });
+        let rw_payload: hep_xsec::ReweightPayload =
+            serde_json::from_value(rw_payload_val).expect("ReweightPayload deserializes");
+        let rw_plan = hep_xsec::ReweightPlan::from_payload(rw_payload).unwrap();
+        let rw_rt = serde_json::to_value(&rw_plan).unwrap();
+        assert_object_matches_def(&rw_rt["payload"], "ReweightPayload", rw_defs);
     }
 
     #[test]

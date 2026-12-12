@@ -14,7 +14,10 @@ use crate::error::{Result, XsecError};
 use crate::export::json::resolve_off_node_sample;
 use crate::ledger::NormLedger;
 use crate::lock::{LockFile, PackRegistry};
-use crate::unc::{AsymRel, PyhfNormSys, TheoryUnc, TotalRule};
+use crate::unc::{
+    effective_nuisance_components, nuisance_name_from_correlation_key, sanitize_nuisance_token,
+    AsymRel, PyhfNormSys, TheoryUnc, TotalRule,
+};
 
 /// Configuration for [`build_combine_from_lock`], [`build_combine_from_ledger`], and
 /// [`export_combine_datacard`].
@@ -27,7 +30,7 @@ pub struct CombineOptions {
     pub include_total_fallback: bool,
     /// Group nuisances by explicit `correlation` tags across samples (default: `true`).
     pub use_correlation_tags: bool,
-    /// Optional list of process names classified as signal (`process_id <= 0`) in datacard export.
+    /// Process names classified as signal (`process_id <= 0`) in datacard export (required).
     pub signal_processes: Vec<String>,
 }
 
@@ -113,20 +116,11 @@ fn sanitize_combine_ident(raw: &str) -> String {
     }
 }
 
-fn correlated_nuisance_name(tag: &str) -> String {
-    let clean = sanitize_combine_ident(tag);
-    if clean.starts_with("xsec_") {
-        clean
-    } else {
-        format!("xsec_{clean}")
-    }
-}
-
 fn sample_nuisance_name(sample: &str, comp: &str) -> String {
     format!(
         "xsec_{}_{}",
-        sanitize_combine_ident(sample),
-        sanitize_combine_ident(comp)
+        sanitize_nuisance_token(sample),
+        sanitize_nuisance_token(comp)
     )
 }
 
@@ -137,6 +131,7 @@ fn group_name_for_component(component_kind: &str) -> String {
         "alphas" => "theory_alphas".to_string(),
         "pdf_alphas" => "theory_pdf_alphas".to_string(),
         "m_top" | "mtop" => "theory_mtop".to_string(),
+        other if other.starts_with("br_") => "theory_br".to_string(),
         other => format!("theory_{}", sanitize_combine_ident(other)),
     }
 }
@@ -145,39 +140,16 @@ struct NuisanceAccum {
     correlation_tag: Option<String>,
     component_kinds: BTreeSet<String>,
     /// Accumulated `(down, up)` relative magnitudes per sample (linearly combined if the same
-    /// correlation tag appears on two components within the same sample).
+    /// correlation key appears on two components within the same sample).
     rel_effects: BTreeMap<String, (f64, f64)>,
 }
 
 struct SampleCombineInput<'a> {
     name: &'a str,
+    process: Option<&'a str>,
     rate: f64,
     unc: Option<&'a TheoryUnc>,
     refs: &'a [String],
-}
-
-fn can_decompose_components(unc: &TheoryUnc) -> bool {
-    if unc.components.is_empty() {
-        return false;
-    }
-    match unc.total_rule {
-        TotalRule::Quadrature => true,
-        TotalRule::Given => {
-            let Some(gt) = unc.given_total else {
-                return false;
-            };
-            let mut sum_dn2 = 0.0;
-            let mut sum_up2 = 0.0;
-            for c in unc.components.values() {
-                sum_dn2 += c.down * c.down;
-                sum_up2 += c.up * c.up;
-            }
-            let q_dn = libm::sqrt(sum_dn2);
-            let q_up = libm::sqrt(sum_up2);
-            (q_dn - gt.down).abs() <= 1e-9 && (q_up - gt.up).abs() <= 1e-9
-        }
-        TotalRule::Linear | TotalRule::Envelope => false,
-    }
 }
 
 fn allocate_unique_name(base_name: String, used_names: &mut BTreeSet<String>) -> String {
@@ -251,121 +223,54 @@ fn build_combine_core(
         };
         unc.validate()?;
 
-        if can_decompose_components(unc) {
-            for (comp_name, comp) in &unc.components {
-                if comp.down == 0.0 && comp.up == 0.0 {
-                    continue;
-                }
-                // Validate individually first so down >= 1.0 immediately reports a crisp error.
-                let _ = comp.asym_rel().to_combine_lnn()?;
-
-                let (base_name, corr_tag) = if opts.use_correlation_tags {
-                    if let Some(tag) = &comp.correlation {
-                        (correlated_nuisance_name(tag), Some(tag.clone()))
-                    } else {
-                        (sample_nuisance_name(s.name, comp_name), None)
-                    }
-                } else {
-                    (sample_nuisance_name(s.name, comp_name), None)
-                };
-
-                let nuis_name = allocate_nuisance_name(
-                    base_name,
-                    corr_tag.as_deref(),
-                    &mut tag_to_name,
-                    &mut used_names,
-                );
-
-                let entry = accums.entry(nuis_name).or_insert_with(|| NuisanceAccum {
-                    correlation_tag: corr_tag,
-                    component_kinds: BTreeSet::new(),
-                    rel_effects: BTreeMap::new(),
-                });
-                entry.component_kinds.insert(comp_name.clone());
-                entry
-                    .rel_effects
-                    .entry(s.name.to_string())
-                    .and_modify(|(d, u)| {
-                        // Two components sharing the exact same correlation tag on the same
-                        // sample are 100% correlated and add linearly.
-                        *d += comp.down;
-                        *u += comp.up;
-                    })
-                    .or_insert((comp.down, comp.up));
-            }
-        } else if !unc.components.is_empty()
-            || (unc.total_rule == TotalRule::Given && opts.include_total_fallback)
+        if !opts.include_total_fallback
+            && unc.total_rule == TotalRule::Given
+            && unc.components.is_empty()
         {
-            let tot = unc.total()?;
-            if tot.down > 0.0 || tot.up > 0.0 {
-                let _ = tot.to_combine_lnn()?;
+            continue;
+        }
 
-                let nonzero_comps: Vec<(&String, &crate::unc::UncComponent)> = unc
-                    .components
-                    .iter()
-                    .filter(|(_, c)| c.down > 0.0 || c.up > 0.0)
-                    .collect();
-
-                // Preserve a shared correlation tag ONLY if all non-zero components carry the exact
-                // same correlation tag AND (for TotalRule::Given) the components account for the
-                // total without missing an untagged hidden factor.
-                let linear_sum_dn: f64 = nonzero_comps.iter().map(|(_, c)| c.down).sum();
-                let linear_sum_up: f64 = nonzero_comps.iter().map(|(_, c)| c.up).sum();
-                let components_cover_total = unc.total_rule != TotalRule::Given
-                    || (tot.down <= linear_sum_dn + 1e-9 && tot.up <= linear_sum_up + 1e-9);
-
-                let shared_tag: Option<String> = if opts.use_correlation_tags
-                    && !nonzero_comps.is_empty()
-                    && components_cover_total
-                {
-                    let first_tag = nonzero_comps[0].1.correlation.as_deref();
-                    first_tag.and_then(|tag| {
-                        nonzero_comps
-                            .iter()
-                            .all(|(_, c)| c.correlation.as_deref() == Some(tag))
-                            .then(|| tag.to_string())
-                    })
-                } else {
-                    None
-                };
-
-                let comp_kind = if nonzero_comps.len() == 1
-                    && (nonzero_comps[0].1.down - tot.down).abs() <= 1e-9
-                    && (nonzero_comps[0].1.up - tot.up).abs() <= 1e-9
-                {
-                    nonzero_comps[0].0.clone()
-                } else {
-                    "total".to_string()
-                };
-
-                let base_name = if let Some(ref tag) = shared_tag {
-                    correlated_nuisance_name(tag)
-                } else {
-                    sample_nuisance_name(s.name, &comp_kind)
-                };
-
-                let nuis_name = allocate_nuisance_name(
-                    base_name,
-                    shared_tag.as_deref(),
-                    &mut tag_to_name,
-                    &mut used_names,
-                );
-
-                let entry = accums.entry(nuis_name).or_insert_with(|| NuisanceAccum {
-                    correlation_tag: shared_tag,
-                    component_kinds: BTreeSet::new(),
-                    rel_effects: BTreeMap::new(),
-                });
-                entry.component_kinds.insert(comp_kind);
-                entry
-                    .rel_effects
-                    .entry(s.name.to_string())
-                    .and_modify(|(d, u)| {
-                        *d += tot.down;
-                        *u += tot.up;
-                    })
-                    .or_insert((tot.down, tot.up));
+        let effs = effective_nuisance_components(s.process, unc)?;
+        for eff in effs {
+            if eff.down_rel == 0.0 && eff.up_rel == 0.0 {
+                continue;
             }
+            // Validate individually first so down >= 1.0 immediately reports a crisp error.
+            let _ = AsymRel::new(eff.down_rel, eff.up_rel)?.to_combine_lnn()?;
+
+            let (base_name, corr_tag) = if opts.use_correlation_tags {
+                if let Some(key) = eff.correlation_key {
+                    (nuisance_name_from_correlation_key(&key), Some(key))
+                } else {
+                    (sample_nuisance_name(s.name, &eff.component_name), None)
+                }
+            } else {
+                (sample_nuisance_name(s.name, &eff.component_name), None)
+            };
+
+            let nuis_name = allocate_nuisance_name(
+                base_name,
+                corr_tag.as_deref(),
+                &mut tag_to_name,
+                &mut used_names,
+            );
+
+            let entry = accums.entry(nuis_name).or_insert_with(|| NuisanceAccum {
+                correlation_tag: corr_tag,
+                component_kinds: BTreeSet::new(),
+                rel_effects: BTreeMap::new(),
+            });
+            entry.component_kinds.insert(eff.component_name);
+            entry
+                .rel_effects
+                .entry(s.name.to_string())
+                .and_modify(|(d, u)| {
+                    // Two components sharing the exact same correlation key on the same
+                    // sample are 100% correlated and add linearly.
+                    *d += eff.down_rel;
+                    *u += eff.up_rel;
+                })
+                .or_insert((eff.down_rel, eff.up_rel));
         }
     }
 
@@ -447,8 +352,15 @@ pub fn build_combine_from_lock(
         lock.verify_lock_packs(reg)?;
     }
 
-    let mut owned: Vec<(String, f64, Option<TheoryUnc>, Vec<String>)> =
-        Vec::with_capacity(lock.payload.samples.len());
+    struct OwnedCombineSample {
+        name: String,
+        process: Option<String>,
+        rate: f64,
+        unc: Option<TheoryUnc>,
+        refs: Vec<String>,
+    }
+
+    let mut owned: Vec<OwnedCombineSample> = Vec::with_capacity(lock.payload.samples.len());
 
     for (name, sample) in &lock.payload.samples {
         let (xsec_pb, unc) = if let Some(xs) = sample.xsec_pb {
@@ -470,16 +382,23 @@ pub fn build_combine_from_lock(
                 "overridden sample '{name}' is missing xsec_pb"
             )));
         };
-        owned.push((name.clone(), xsec_pb, unc, sample.refs.clone()));
+        owned.push(OwnedCombineSample {
+            name: name.clone(),
+            process: sample.process.clone(),
+            rate: xsec_pb,
+            unc,
+            refs: sample.refs.clone(),
+        });
     }
 
     let inputs: Vec<SampleCombineInput<'_>> = owned
         .iter()
-        .map(|(name, rate, unc, refs)| SampleCombineInput {
-            name: name.as_str(),
-            rate: *rate,
-            unc: unc.as_ref(),
-            refs: refs.as_slice(),
+        .map(|s| SampleCombineInput {
+            name: s.name.as_str(),
+            process: s.process.as_deref(),
+            rate: s.rate,
+            unc: s.unc.as_ref(),
+            refs: s.refs.as_slice(),
         })
         .collect();
 
@@ -497,6 +416,7 @@ pub fn build_combine_from_ledger(
         .iter()
         .map(|(name, sample)| SampleCombineInput {
             name: name.as_str(),
+            process: sample.process.as_deref(),
             rate: sample.expected_yield,
             unc: sample.unc.as_ref(),
             refs: sample.refs.as_slice(),
@@ -532,10 +452,12 @@ fn validate_combine_token(field: &str, token: &str) -> Result<()> {
 }
 
 fn format_datacard_rate(rate: f64) -> String {
-    if (1.0e-2..1.0e8).contains(&rate) {
-        format!("{rate:.6}")
+    let r = if rate == 0.0 { 0.0 } else { rate };
+    let abs = r.abs();
+    if abs > 0.0 && !(1.0e-6..1.0e12).contains(&abs) {
+        format!("{r:e}")
     } else {
-        format!("{rate:.6e}")
+        format!("{r}")
     }
 }
 
@@ -566,6 +488,12 @@ pub fn export_combine_datacard(export: &CombineExport, opts: &CombineOptions) ->
     if export.rates.is_empty() {
         return Err(XsecError::ExportError(
             "cannot emit Combine datacard with zero processes".to_string(),
+        ));
+    }
+    if opts.signal_processes.is_empty() {
+        return Err(XsecError::ExportError(
+            "Combine datacard export requires at least one signal process (pass --signal / signal_processes)"
+                .to_string(),
         ));
     }
     validate_combine_token("bin_name", &opts.bin_name)?;
@@ -616,41 +544,35 @@ pub fn export_combine_datacard(export: &CombineExport, opts: &CombineOptions) ->
     // Assign process IDs (`<= 0` for signal, `>= 1` for background).
     let sig_set: BTreeSet<&str> = opts.signal_processes.iter().map(String::as_str).collect();
     let mut proc_ids: Vec<i64> = Vec::with_capacity(proc_keys.len());
-    if sig_set.is_empty() {
-        for idx in 0..proc_keys.len() {
-            proc_ids.push(idx as i64);
+    let mut next_sig = 0i64;
+    let mut next_bkg = 1i64;
+    let mut matched_signals: BTreeSet<&str> = BTreeSet::new();
+    for (raw, label) in proc_keys.iter().zip(proc_labels.iter()) {
+        let match_raw = sig_set.contains(raw.as_str());
+        let match_label = sig_set.contains(label.as_str());
+        if match_raw {
+            matched_signals.insert(raw.as_str());
         }
-    } else {
-        let mut next_sig = 0i64;
-        let mut next_bkg = 1i64;
-        let mut matched_signals: BTreeSet<&str> = BTreeSet::new();
-        for (raw, label) in proc_keys.iter().zip(proc_labels.iter()) {
-            let match_raw = sig_set.contains(raw.as_str());
-            let match_label = sig_set.contains(label.as_str());
-            if match_raw {
-                matched_signals.insert(raw.as_str());
-            }
-            if match_label {
-                matched_signals.insert(label.as_str());
-            }
-            if match_raw || match_label {
-                proc_ids.push(next_sig);
-                next_sig -= 1;
-            } else {
-                proc_ids.push(next_bkg);
-                next_bkg += 1;
-            }
+        if match_label {
+            matched_signals.insert(label.as_str());
         }
-        let unmatched: Vec<&str> = sig_set
-            .iter()
-            .copied()
-            .filter(|s| !matched_signals.contains(s))
-            .collect();
-        if !unmatched.is_empty() {
-            return Err(XsecError::ExportError(format!(
-                "configured signal_processes contains unknown process name(s) {unmatched:?} not present in the Combine export"
-            )));
+        if match_raw || match_label {
+            proc_ids.push(next_sig);
+            next_sig -= 1;
+        } else {
+            proc_ids.push(next_bkg);
+            next_bkg += 1;
         }
+    }
+    let unmatched: Vec<&str> = sig_set
+        .iter()
+        .copied()
+        .filter(|s| !matched_signals.contains(s))
+        .collect();
+    if !unmatched.is_empty() {
+        return Err(XsecError::ExportError(format!(
+            "configured signal_processes contains unknown process name(s) {unmatched:?} not present in the Combine export"
+        )));
     }
 
     let proc_id_strs: Vec<String> = proc_ids.iter().map(ToString::to_string).collect();
@@ -715,6 +637,28 @@ pub fn export_combine_datacard(export: &CombineExport, opts: &CombineOptions) ->
     let _ = writeln!(&mut out, "# rates_kind: {}", export.rates_kind);
     if !export.refs.is_empty() {
         let _ = writeln!(&mut out, "# refs: {}", export.refs.join(", "));
+    }
+    let samples_without_unc: Vec<&str> = proc_keys
+        .iter()
+        .filter(|k| !export.nuisances.iter().any(|n| n.effects.contains_key(*k)))
+        .map(String::as_str)
+        .collect();
+    if !samples_without_unc.is_empty() {
+        let _ = writeln!(
+            &mut out,
+            "# Samples without theory uncertainties: {}",
+            samples_without_unc.join(", ")
+        );
+    }
+    let shares_pdf4lhc15 = export.nuisances.iter().any(|n| {
+        (n.correlation_tag.as_deref() == Some("pdf4lhc15") || n.name == "xsec_pdf4lhc15")
+            && n.effects.len() > 1
+    });
+    if shares_pdf4lhc15 {
+        let _ = writeln!(
+            &mut out,
+            "# Note: xsec_pdf4lhc15 is shared across gg and qqbar Higgs production modes in yr4/interim-2024 (to be split in r5)."
+        );
     }
     let _ = writeln!(&mut out, "imax 1 number of channels");
     let _ = writeln!(
@@ -911,16 +855,23 @@ mod tests {
         assert_eq!(exp.groups["theory_mtop"], vec!["xsec_m_top"]);
         assert_eq!(exp.groups["theory_xsec"].len(), 4);
 
-        // Datacard prints explicit asymmetric k_down/k_up even for symmetric percentage errors!
+        // Datacard prints shortest round-trip rates and explicit asymmetric k_down/k_up even for symmetric percentage errors!
         let card = export_combine_datacard(&exp, &opts).unwrap();
         assert!(card.contains("imax 1"));
         assert!(card.contains("jmax 1"));
         assert!(card.contains("kmax *"));
+        assert!(card.contains("0.03413"));
+        assert!(card.contains("923.6"));
+        assert!(!card.contains("923.600000"));
         assert!(card.contains("0.790000/1.073000"));
         // 3% symmetric error MUST print 0.970000/1.030000, NOT single 1.030000 (which Combine reads as 1/1.03)!
         assert!(card.contains("0.970000/1.030000"));
         assert!(card.contains("theory_xsec group ="));
         assert!(card.contains(&lock.lock_sha256));
+
+        // M7: Empty signal_processes MUST fail with ExportError!
+        let err_no_sig = export_combine_datacard(&exp, &CombineOptions::default()).unwrap_err();
+        assert!(matches!(err_no_sig, XsecError::ExportError(_)));
 
         // JSON round-trip works cleanly.
         let j = export_combine_json(&exp).unwrap();

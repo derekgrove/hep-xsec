@@ -179,6 +179,11 @@
         "rule": {
           "minLength": 1,
           "type": "string"
+        },
+        "sample": {
+          "description": "Optional sample scope (when omitted, applies to the enclosing sample or globally in a ledger).",
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [
@@ -420,7 +425,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/LintLevel"
       },
-      "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name.",
+      "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS024`) or rule name.",
       "type": "object"
     },
     "overlays": {

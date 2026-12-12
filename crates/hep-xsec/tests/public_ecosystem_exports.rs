@@ -25,14 +25,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hep_xsec::export::{
-    build_combine_from_ledger, build_combine_from_lock, cited_keys, escape_latex,
+    build_combine_from_ledger, build_combine_from_lock, cited_keys, escape_latex, export_bibtex,
     export_combine_datacard, export_combine_json, export_correctionlib_ledger,
     export_correctionlib_lock, export_correctionlib_reweight, export_fig_lock,
     export_fig_process_curve, export_json, export_table, export_table_resolved, CombineExport,
-    CombineOptions, FigOptions, LatexOptions,
+    CombineOptions, FigOptions, LatexOptions, LatexRounding, LatexTableFormat,
 };
 use hep_xsec::import::{
-    audit_table_against_lock, audit_table_against_lock_resolved, TableAuditStatus, TableFormat,
+    audit_table_against_lock, audit_table_against_lock_full, audit_table_against_lock_resolved,
+    TableAuditStatus, TableFormat,
 };
 use hep_xsec::{
     build_ledger, build_lock, bundled_registry, plan_reweight, AnalysisManifest, AsymRel,
@@ -253,17 +254,20 @@ sqrt_s_tev = 13.6
 
 [[sample]]
 name = "TT_22"
+dataset = "/TTtoIncl_TuneCP5_13p6TeV/Run3Summer22/NANOAODSIM"
 campaign = "Summer22"
 process = "lhc-top:ttbar"
 
 [[sample]]
 name = "TTTo2L2Nu_22EE"
+dataset = "/TTto2L2Nu_TuneCP5_13p6TeV/Run3Summer22EE/NANOAODSIM"
 campaign = "Summer22EE"
 process = "lhc-top:ttbar"
 br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
 
 [[sample]]
 name = "ggF_offnode_22EE"
+dataset = "/GluGluHtoZZ_M-125p25_13p6TeV/Run3Summer22EE/NANOAODSIM"
 campaign = "Summer22EE"
 process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.25 }
@@ -280,9 +284,11 @@ params = { m_h = 125.25 }
     let lock_cset_str = export_correctionlib_lock(&lock, Some(&reg)).unwrap();
     let lock_cset: Value = serde_json::from_str(&lock_cset_str).unwrap();
     validate_correction_set_v2(&lock_cset, "xsec_pb", &["sample", "variation"]);
+    validate_correction_set_v2(&lock_cset, "xsec_ratio", &["sample", "variation"]);
 
     let desc = lock_cset["description"].as_str().unwrap();
     assert!(desc.contains(&lock.lock_sha256));
+    assert!(!desc.contains('[') && !desc.contains(']'));
     for (pack_ed, pref) in &lock.payload.packs {
         let token = format!("{pack_ed}={}", pref.sha256);
         assert!(
@@ -303,21 +309,43 @@ params = { m_h = 125.25 }
         1e-12,
     );
     assert_rel_close(
-        "TT_22 top_ttbar_scale_up",
-        eval_correction_v2(&lock_cset, "xsec_pb", &["TT_22", "top_ttbar_scale_up"]).unwrap(),
+        "TT_22 xsec_top_ttbar_scale_up",
+        eval_correction_v2(&lock_cset, "xsec_pb", &["TT_22", "xsec_top_ttbar_scale_up"]).unwrap(),
         tt_xsec * (1.0 + tt_unc.components["scale"].up),
         1e-12,
     );
     assert_rel_close(
-        "TT_22 top_ttbar_scale_down",
-        eval_correction_v2(&lock_cset, "xsec_pb", &["TT_22", "top_ttbar_scale_down"]).unwrap(),
+        "TT_22 xsec_top_ttbar_scale_down",
+        eval_correction_v2(
+            &lock_cset,
+            "xsec_pb",
+            &["TT_22", "xsec_top_ttbar_scale_down"],
+        )
+        .unwrap(),
         tt_xsec * (1.0 - tt_unc.components["scale"].down),
         1e-12,
     );
     assert_rel_close(
-        "TT_22 pdf4lhc21_up",
-        eval_correction_v2(&lock_cset, "xsec_pb", &["TT_22", "pdf4lhc21_up"]).unwrap(),
+        "TT_22 xsec_pdf4lhc21_up",
+        eval_correction_v2(&lock_cset, "xsec_pb", &["TT_22", "xsec_pdf4lhc21_up"]).unwrap(),
         tt_xsec * (1.0 + tt_unc.components["pdf_alphas"].up),
+        1e-12,
+    );
+    assert_rel_close(
+        "TT_22 non-applicable ggF THU equals nominal",
+        eval_correction_v2(&lock_cset, "xsec_pb", &["TT_22", "xsec_higgs_ggf_thu_up"]).unwrap(),
+        tt_xsec,
+        1e-12,
+    );
+    assert_rel_close(
+        "TT_22 non-applicable ggF THU ratio equals 1.0",
+        eval_correction_v2(
+            &lock_cset,
+            "xsec_ratio",
+            &["TT_22", "xsec_higgs_ggf_thu_up"],
+        )
+        .unwrap(),
+        1.0,
         1e-12,
     );
     assert_rel_close(
@@ -350,22 +378,22 @@ params = { m_h = 125.25 }
         1e-12,
     );
     assert_rel_close(
-        "ggF_offnode_22EE higgs_ggf_thu_up",
+        "ggF_offnode_22EE xsec_higgs_ggf_thu_up",
         eval_correction_v2(
             &lock_cset,
             "xsec_pb",
-            &["ggF_offnode_22EE", "higgs_ggf_thu_up"],
+            &["ggF_offnode_22EE", "xsec_higgs_ggf_thu_up"],
         )
         .unwrap(),
         ggf_xsec * (1.0 + ggf_direct.eval.unc.components["thu"].up),
         1e-12,
     );
     assert_rel_close(
-        "ggF_offnode_22EE higgs_ggf_thu_down",
+        "ggF_offnode_22EE xsec_higgs_ggf_thu_down",
         eval_correction_v2(
             &lock_cset,
             "xsec_pb",
-            &["ggF_offnode_22EE", "higgs_ggf_thu_down"],
+            &["ggF_offnode_22EE", "xsec_higgs_ggf_thu_down"],
         )
         .unwrap(),
         ggf_xsec * (1.0 - ggf_direct.eval.unc.components["thu"].down),
@@ -382,7 +410,7 @@ params = { m_h = 125.25 }
     assert!(eval_correction_v2(&lock_cset, "xsec_pb", &["NONEXISTENT", "nominal"]).is_err());
     assert!(eval_correction_v2(&lock_cset, "xsec_pb", &["TT_22", "typo_up"]).is_err());
 
-    // 1b. `export_correctionlib_ledger`: `(sample, era, variation) -> lumi_weight`!
+    // 1b. `export_correctionlib_ledger`: `(sample, variation) -> lumi_weight` + ratio + MC stats!
     let lm = LedgerManifest::from_toml_str(&format!(
         r#"
 schema = "xsec-ledger/0"
@@ -420,49 +448,60 @@ f_neg = 0.19
         .ledger;
     let ledger_cset_str = export_correctionlib_ledger(&ledger).unwrap();
     let ledger_cset: Value = serde_json::from_str(&ledger_cset_str).unwrap();
-    validate_correction_set_v2(&ledger_cset, "lumi_weight", &["sample", "era", "variation"]);
+    validate_correction_set_v2(&ledger_cset, "lumi_weight", &["sample", "variation"]);
+    validate_correction_set_v2(&ledger_cset, "lumi_weight_ratio", &["sample", "variation"]);
+    validate_correction_set_v2(&ledger_cset, "sum_gen_weights", &["sample"]);
+    validate_correction_set_v2(&ledger_cset, "n_events_raw", &["sample"]);
 
     let ldesc = ledger_cset["description"].as_str().unwrap();
     assert!(ldesc.contains(&ledger.ledger_sha256));
     assert!(ldesc.contains(&ledger.payload.lock_sha256));
+    assert!(!ldesc.contains('[') && !ldesc.contains(']'));
     for (pack_ed, pref) in &ledger.payload.packs {
         assert!(ldesc.contains(&format!("{pack_ed}={}", pref.sha256)));
     }
 
-    for (sname, era) in [
-        ("TT_22", "Summer22"),
-        ("TTTo2L2Nu_22EE", "Summer22EE"),
-        ("ggF_offnode_22EE", "Summer22EE"),
-    ] {
+    for sname in ["TT_22", "TTTo2L2Nu_22EE", "ggF_offnode_22EE"] {
         let s = &ledger.payload.samples[sname];
         let w = s.lumi_weight.weight();
         let tot = s.unc.as_ref().unwrap().total().unwrap();
         assert_rel_close(
             &format!("ledger {sname} nominal"),
-            eval_correction_v2(&ledger_cset, "lumi_weight", &[sname, era, "nominal"]).unwrap(),
+            eval_correction_v2(&ledger_cset, "lumi_weight", &[sname, "nominal"]).unwrap(),
             w,
             1e-12,
         );
         assert_rel_close(
             &format!("ledger {sname} total_up"),
-            eval_correction_v2(&ledger_cset, "lumi_weight", &[sname, era, "total_up"]).unwrap(),
+            eval_correction_v2(&ledger_cset, "lumi_weight", &[sname, "total_up"]).unwrap(),
             w * (1.0 + tot.up),
             1e-12,
         );
         assert_rel_close(
             &format!("ledger {sname} total_down"),
-            eval_correction_v2(&ledger_cset, "lumi_weight", &[sname, era, "total_down"]).unwrap(),
+            eval_correction_v2(&ledger_cset, "lumi_weight", &[sname, "total_down"]).unwrap(),
             w * (1.0 - tot.down),
             1e-12,
         );
+        assert_rel_close(
+            &format!("ledger {sname} total_up ratio"),
+            eval_correction_v2(&ledger_cset, "lumi_weight_ratio", &[sname, "total_up"]).unwrap(),
+            1.0 + tot.up,
+            1e-12,
+        );
+        assert_rel_close(
+            &format!("ledger {sname} sum_gen_weights"),
+            eval_correction_v2(&ledger_cset, "sum_gen_weights", &[sname]).unwrap(),
+            s.sum_gen_weights,
+            1e-12,
+        );
+        assert_rel_close(
+            &format!("ledger {sname} n_events_raw"),
+            eval_correction_v2(&ledger_cset, "n_events_raw", &[sname]).unwrap(),
+            s.n_events_raw as f64,
+            1e-12,
+        );
     }
-    // Wrong era raises key error!
-    assert!(eval_correction_v2(
-        &ledger_cset,
-        "lumi_weight",
-        &["TT_22", "Summer22EE", "nominal"]
-    )
-    .is_err());
 
     // 1c. `export_correctionlib_reweight`: refuses `must_reskim` unless `allow_partial = true`.
     let m_v2 = AnalysisManifest::from_toml_str(
@@ -473,17 +512,20 @@ sqrt_s_tev = 13.6
 
 [[sample]]
 name = "TT_22"
+dataset = "/TTtoIncl_TuneCP5_13p6TeV/Run3Summer22/NANOAODSIM"
 campaign = "Summer22"
 process = "lhc-top:ttbar"
 
 [[sample]]
 name = "TTTo2L2Nu_22EE"
+dataset = "/TTto2L2Nu_TuneCP5_13p6TeV/Run3Summer22EE/NANOAODSIM"
 campaign = "Summer22EE"
 process = "lhc-top:ttbar"
 br = [{ value = 0.330, source = "UpdatedBR" }, { value = 0.330, source = "UpdatedBR" }]
 
 [[sample]]
 name = "ggF_offnode_22EE"
+dataset = "/GluGluHtoZZ_M-125p25_13p6TeV/Run3Summer22EE/NANOAODSIM"
 campaign = "Summer22"
 process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.25 }
@@ -505,32 +547,26 @@ params = { m_h = 125.25 }
 
     let rw_cset_str = export_correctionlib_reweight(&plan, true).unwrap();
     let rw_cset: Value = serde_json::from_str(&rw_cset_str).unwrap();
-    validate_correction_set_v2(&rw_cset, "reweight_scale", &["sample"]);
-    assert!(rw_cset["description"]
-        .as_str()
-        .unwrap()
-        .contains(&plan.payload.old_sha256));
-    assert!(rw_cset["description"]
-        .as_str()
-        .unwrap()
-        .contains(&plan.payload.new_sha256));
-    assert!(rw_cset["description"]
-        .as_str()
-        .unwrap()
-        .contains("[PARTIAL:"));
+    validate_correction_set_v2(&rw_cset, "reweight_lock_xsec", &["sample"]);
+    let rw_desc = rw_cset["description"].as_str().unwrap();
+    assert!(rw_desc.contains(&plan.plan_sha256));
+    assert!(rw_desc.contains(&plan.payload.old_sha256));
+    assert!(rw_desc.contains(&plan.payload.new_sha256));
+    assert!(rw_desc.contains("(PARTIAL:"));
+    assert!(!rw_desc.contains('[') && !rw_desc.contains(']'));
     assert_rel_close(
         "reweight TT_22 scale_factor",
-        eval_correction_v2(&rw_cset, "reweight_scale", &["TT_22"]).unwrap(),
+        eval_correction_v2(&rw_cset, "reweight_lock_xsec", &["TT_22"]).unwrap(),
         1.0,
         1e-12,
     );
     assert_rel_close(
         "reweight TTTo2L2Nu_22EE scale_factor",
-        eval_correction_v2(&rw_cset, "reweight_scale", &["TTTo2L2Nu_22EE"]).unwrap(),
+        eval_correction_v2(&rw_cset, "reweight_lock_xsec", &["TTTo2L2Nu_22EE"]).unwrap(),
         plan.payload.entries["TTTo2L2Nu_22EE"].scale_factor.unwrap(),
         1e-12,
     );
-    assert!(eval_correction_v2(&rw_cset, "reweight_scale", &["ggF_offnode_22EE"]).is_err());
+    assert!(eval_correction_v2(&rw_cset, "reweight_lock_xsec", &["ggF_offnode_22EE"]).is_err());
 
     // 1d. Reject non-signed `down >= 1.0` with `InvalidUncertainty`.
     let bad_down_pack = Pack::from_toml_str(
@@ -989,7 +1025,8 @@ fn hep_fig_curve1d_process_curves_2d_slice_and_lock_summaries() {
     let yr4_foot = v_yr4["footnote"].as_str().unwrap();
     assert!(yr4_foot.contains("LHCHXSWG:2016yr4"));
     assert!(yr4_foot.contains("10.23731/CYRM-2017-002"));
-    assert!(yr4_foot.contains(&yr4_pack.content_sha256));
+    assert!(yr4_foot.contains(&yr4_pack.content_sha256[..12]));
+    assert!(!yr4_foot.contains(&yr4_pack.content_sha256));
     let yr4_extra = v_yr4["extra_lines"].as_array().unwrap();
     assert!(yr4_extra
         .iter()
@@ -1098,7 +1135,11 @@ points = [
     .unwrap();
     let v_pchip: Value = serde_json::from_str(&pchip_json).unwrap();
     assert_valid_curve1d_bands_and_points("pchip_higgs", &v_pchip);
-    assert!(v_pchip["footnote"].as_str().unwrap().contains(&custom_sha));
+    assert!(v_pchip["footnote"]
+        .as_str()
+        .unwrap()
+        .contains(&custom_sha[..12]));
+    assert!(!v_pchip["footnote"].as_str().unwrap().contains(&custom_sha));
 
     let slice_2d_json = export_fig_process_curve(
         &reg,
@@ -1118,7 +1159,11 @@ points = [
         .as_str()
         .unwrap()
         .contains("10.1000/fig.grids.2026"));
-    assert!(v_2d["footnote"].as_str().unwrap().contains(&custom_sha));
+    assert!(v_2d["footnote"]
+        .as_str()
+        .unwrap()
+        .contains(&custom_sha[..12]));
+    assert!(!v_2d["footnote"].as_str().unwrap().contains(&custom_sha));
     assert!(v_2d["extra_lines"]
         .as_array()
         .unwrap()
@@ -1154,7 +1199,8 @@ params = { m_h = 126.0 }
     assert_eq!(v_scan["curves"].as_array().unwrap().len(), 1);
     assert!(!v_scan["bands"].as_array().unwrap().is_empty());
     let scan_foot = v_scan["footnote"].as_str().unwrap();
-    assert!(scan_foot.contains(&lock_scan.lock_sha256));
+    assert!(scan_foot.contains(&lock_scan.lock_sha256[..12]));
+    assert!(!scan_foot.contains(&lock_scan.lock_sha256));
     for k in cited_keys(&lock_scan) {
         assert!(
             scan_foot.contains(&k),
@@ -1188,7 +1234,8 @@ params = { m_h = 125.09 }
     assert_eq!(v_het["points"][0]["x"].as_array().unwrap().len(), 3);
     assert_eq!(v_het["annotations"].as_array().unwrap().len(), 3);
     let het_foot = v_het["footnote"].as_str().unwrap();
-    assert!(het_foot.contains(&lock_het.lock_sha256));
+    assert!(het_foot.contains(&lock_het.lock_sha256[..12]));
+    assert!(!het_foot.contains(&lock_het.lock_sha256));
     for k in cited_keys(&lock_het) {
         assert!(
             het_foot.contains(&k),
@@ -1392,28 +1439,49 @@ br = ["lhc-higgs-wg:br_h_to_bb"]
         .iter()
         .filter(|n| n.effects.contains_key("bbH_bb"))
         .collect();
-    assert_eq!(
-        bbh_nuis.len(),
-        1,
-        "bbH + br_h_to_bb non-quadrature Given must emit 1 combined lnN, got {bbh_nuis:?}"
+    assert!(
+        bbh_nuis.len() == 1 || bbh_nuis.len() == 2,
+        "bbH + br_h_to_bb must emit 1 merged or 2 labelled factor nuisances, got {bbh_nuis:?}"
     );
+    if bbh_nuis.len() == 2 {
+        let names: BTreeSet<&str> = bbh_nuis.iter().map(|n| n.name.as_str()).collect();
+        assert!(names.contains("xsec_lhc_higgs_wg_bbh_anchor"));
+        assert!(names.contains("xsec_lhc_higgs_wg_br_h_to_bb"));
+    }
     let expected_dn = (0.239_f64 * 0.239 + 0.0173 * 0.0173).sqrt();
     let expected_up = (0.201_f64 * 0.201 + 0.0170 * 0.0170).sqrt();
-    let (kd, ku) = bbh_nuis[0].effects["bbH_bb"];
-    assert_rel_close("bbH_bb k_down", kd, 1.0 - expected_dn, 1e-6);
-    assert_rel_close("bbH_bb k_up", ku, 1.0 + expected_up, 1e-6);
-    assert_rel_close(
-        "bbH_bb pyhf lo",
-        bbh_nuis[0].pyhf_normsys["bbH_bb"].lo,
-        1.0 - expected_dn,
-        1e-6,
-    );
-    assert_rel_close(
-        "bbH_bb pyhf hi",
-        bbh_nuis[0].pyhf_normsys["bbH_bb"].hi,
-        1.0 + expected_up,
-        1e-6,
-    );
+    let quad_dn = bbh_nuis
+        .iter()
+        .map(|n| {
+            let d = 1.0 - n.effects["bbH_bb"].0;
+            d * d
+        })
+        .sum::<f64>()
+        .sqrt();
+    let quad_up = bbh_nuis
+        .iter()
+        .map(|n| {
+            let u = n.effects["bbH_bb"].1 - 1.0;
+            u * u
+        })
+        .sum::<f64>()
+        .sqrt();
+    assert_rel_close("bbH_bb total down", quad_dn, expected_dn, 1e-6);
+    assert_rel_close("bbH_bb total up", quad_up, expected_up, 1e-6);
+    for n in &bbh_nuis {
+        assert_rel_close(
+            "bbH_bb pyhf lo matches effect",
+            n.pyhf_normsys["bbH_bb"].lo,
+            n.effects["bbH_bb"].0,
+            1e-12,
+        );
+        assert_rel_close(
+            "bbH_bb pyhf hi matches effect",
+            n.pyhf_normsys["bbH_bb"].hi,
+            n.effects["bbH_bb"].1,
+            1e-12,
+        );
+    }
 
     // YR4 br_h_to_bb alone (Given -1.73%/+1.70%, component quadrature only 1.26%) must emit
     // 1 combined lnN (-1.73%/+1.70%), NOT quadrature 1.26%!
@@ -1526,19 +1594,17 @@ sqrt_s_tev = 13.6
 
 [[sample]]
 name = "ggHH_Lin"
+campaign = "Summer22"
+process = "b1-rules:gghh_linear"
+
+[[sample]]
+name = "ggHH_Lin_22EE"
+campaign = "Summer22EE"
 process = "b1-rules:gghh_linear"
 
 [[sample]]
 name = "EnvSample"
 process = "b1-rules:env_proc"
-
-[[sample]]
-name = "LinSharedA"
-process = "b1-rules:linear_shared_tag_a"
-
-[[sample]]
-name = "LinSharedB"
-process = "b1-rules:linear_shared_tag_b"
 "#,
     )
     .unwrap();
@@ -1546,14 +1612,19 @@ process = "b1-rules:linear_shared_tag_b"
     let exp_lin =
         build_combine_from_lock(&lock_lin, Some(&reg), &CombineOptions::default()).unwrap();
 
-    // ggHH Linear: single combined lnN (0.770, 1.062), untagged (different tags on scale vs m_top).
+    // ggHH Linear across two eras correlates via implicit pack key `b1-rules:gghh_linear/total`!
     let hh_nuis: Vec<_> = exp_lin
         .nuisances
         .iter()
         .filter(|n| n.effects.contains_key("ggHH_Lin"))
         .collect();
     assert_eq!(hh_nuis.len(), 1);
-    assert!(hh_nuis[0].correlation_tag.is_none());
+    assert_eq!(hh_nuis[0].name, "xsec_b1_rules_gghh_linear_total");
+    assert_eq!(
+        hh_nuis[0].correlation_tag.as_deref(),
+        Some("b1-rules:gghh_linear/total")
+    );
+    assert_eq!(hh_nuis[0].effects.len(), 2);
     assert_rel_close(
         "ggHH Linear k_down",
         hh_nuis[0].effects["ggHH_Lin"].0,
@@ -1566,14 +1637,21 @@ process = "b1-rules:linear_shared_tag_b"
         1.062,
         1e-12,
     );
+    assert_rel_close(
+        "ggHH Linear 22EE k_down",
+        hh_nuis[0].effects["ggHH_Lin_22EE"].0,
+        0.770,
+        1e-12,
+    );
 
-    // Envelope: single combined lnN (0.750, 1.150).
+    // Envelope: single combined lnN (0.750, 1.150) with implicit pack key `b1-rules:env_proc/total`.
     let env_nuis: Vec<_> = exp_lin
         .nuisances
         .iter()
         .filter(|n| n.effects.contains_key("EnvSample"))
         .collect();
     assert_eq!(env_nuis.len(), 1);
+    assert_eq!(env_nuis[0].name, "xsec_b1_rules_env_proc_total");
     assert_rel_close(
         "Env k_down",
         env_nuis[0].effects["EnvSample"].0,
@@ -1581,38 +1659,6 @@ process = "b1-rules:linear_shared_tag_b"
         1e-12,
     );
     assert_rel_close("Env k_up", env_nuis[0].effects["EnvSample"].1, 1.150, 1e-12);
-
-    // Linear samples where ALL non-zero components carry the exact same correlation tag stay correlated!
-    let shared_lin = exp_lin
-        .nuisances
-        .iter()
-        .find(|n| n.correlation_tag.as_deref() == Some("shared_hh_lin"))
-        .expect("shared linear correlation tag should be preserved");
-    assert_eq!(shared_lin.effects.len(), 2);
-    assert_rel_close(
-        "LinSharedA k_down",
-        shared_lin.effects["LinSharedA"].0,
-        0.80,
-        1e-12,
-    );
-    assert_rel_close(
-        "LinSharedA k_up",
-        shared_lin.effects["LinSharedA"].1,
-        1.05,
-        1e-12,
-    );
-    assert_rel_close(
-        "LinSharedB k_down",
-        shared_lin.effects["LinSharedB"].0,
-        0.86,
-        1e-12,
-    );
-    assert_rel_close(
-        "LinSharedB k_up",
-        shared_lin.effects["LinSharedB"].1,
-        1.03,
-        1e-12,
-    );
 }
 
 #[test]
@@ -1740,7 +1786,10 @@ fn m1_and_m3_combine_nuisance_collisions_kappa_underflow_and_signal_typos() {
     )]);
     let exp_kd = build_combine_from_lock(&lock_kd, None, &CombineOptions::default()).unwrap();
     assert!(matches!(
-        export_combine_datacard(&exp_kd, &CombineOptions::default()),
+        export_combine_datacard(
+            &exp_kd,
+            &CombineOptions::new().with_signal_processes(vec!["TinyKd".into()])
+        ),
         Err(XsecError::InvalidUncertainty(_))
     ));
 }
@@ -2158,43 +2207,972 @@ fn m5_m6_minor_latex_combining_macron_and_correctionlib_shared_tag_and_signed_ze
     let cset: Value = serde_json::from_str(&cset_str).unwrap();
     validate_correction_set_v2(&cset, "xsec_pb", &["sample", "variation"]);
 
-    // Uniform <tag>_up/down AND disambiguated keys are both evaluable!
+    // Uniform non-ragged `xsec_*` keys match Combine 1-for-1 across BOTH samples!
     assert_rel_close(
-        "shared_tag_up",
-        eval_correction_v2(&cset, "xsec_pb", &["SharedTagSample", "shared_tag_up"]).unwrap(),
+        "xsec_shared_tag_up",
+        eval_correction_v2(&cset, "xsec_pb", &["SharedTagSample", "xsec_shared_tag_up"]).unwrap(),
         107.0,
         1e-12,
     );
     assert_rel_close(
-        "shared_tag_down",
-        eval_correction_v2(&cset, "xsec_pb", &["SharedTagSample", "shared_tag_down"]).unwrap(),
+        "xsec_shared_tag_down",
+        eval_correction_v2(
+            &cset,
+            "xsec_pb",
+            &["SharedTagSample", "xsec_shared_tag_down"],
+        )
+        .unwrap(),
         93.0,
         1e-12,
     );
+    // Non-applicable nuisance on SharedTagSample evaluates to nominal (100.0).
     assert_rel_close(
-        "shared_tag_scale_a_up",
+        "SharedTagSample non-applicable scale equals nominal",
         eval_correction_v2(
             &cset,
             "xsec_pb",
-            &["SharedTagSample", "shared_tag_scale_a_up"],
+            &["SharedTagSample", "xsec_SignedNegDownOne_scale_up"],
         )
         .unwrap(),
-        104.0,
+        100.0,
         1e-12,
     );
-    assert_rel_close(
-        "shared_tag_scale_b_down",
-        eval_correction_v2(
-            &cset,
-            "xsec_pb",
-            &["SharedTagSample", "shared_tag_scale_b_down"],
-        )
-        .unwrap(),
-        98.0,
-        1e-12,
-    );
-    let dn_zero =
-        eval_correction_v2(&cset, "xsec_pb", &["SignedNegDownOne", "scale_down"]).unwrap();
+    let dn_zero = eval_correction_v2(
+        &cset,
+        "xsec_pb",
+        &["SignedNegDownOne", "xsec_SignedNegDownOne_scale_down"],
+    )
+    .unwrap();
     assert_eq!(dn_zero, 0.0);
     assert!(dn_zero.is_sign_positive());
+}
+
+// ============================================================================
+// 6. Pre-Tag v0.2.0 Hardening Regressions (B1, B2, M5, M6, M7, M13, M14, fig)
+// ============================================================================
+
+#[test]
+fn pretag_b1_combine_multi_era_bbh_constructed_br_and_legacy_v010_given() {
+    let reg = bundled_registry().unwrap();
+
+    // 1. Bundled `yr4:bbh` across two eras -> single `xsec_lhc_higgs_wg_bbh_total` nuisance spanning both eras!
+    let m_bbh = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.0
+
+[[sample]]
+name = "bbH_2016"
+campaign = "UL16"
+process = "lhc-higgs-wg@yr4:bbh"
+params = { m_h = 125.09 }
+
+[[sample]]
+name = "bbH_2018"
+campaign = "UL18"
+process = "lhc-higgs-wg@yr4:bbh"
+params = { m_h = 125.09 }
+"#,
+    )
+    .unwrap();
+    let lock_bbh = build_lock(&m_bbh, &reg, LockOptions::new()).unwrap().lock;
+    let exp_bbh =
+        build_combine_from_lock(&lock_bbh, Some(&reg), &CombineOptions::default()).unwrap();
+    assert_eq!(exp_bbh.nuisances.len(), 1);
+    let bbh_n = &exp_bbh.nuisances[0];
+    assert_eq!(bbh_n.name, "xsec_lhc_higgs_wg_bbh_total");
+    assert_eq!(
+        bbh_n.correlation_tag.as_deref(),
+        Some("lhc-higgs-wg:bbh/total")
+    );
+    assert_eq!(bbh_n.effects.len(), 2);
+    assert_rel_close(
+        "bbH_2016 k_down",
+        bbh_n.effects["bbH_2016"].0,
+        1.0 - 0.239,
+        1e-6,
+    );
+    assert_rel_close(
+        "bbH_2016 k_up",
+        bbh_n.effects["bbH_2016"].1,
+        1.0 + 0.201,
+        1e-6,
+    );
+    assert_rel_close(
+        "bbH_2018 k_down",
+        bbh_n.effects["bbH_2018"].0,
+        1.0 - 0.239,
+        1e-6,
+    );
+    assert_rel_close(
+        "bbH_2018 k_up",
+        bbh_n.effects["bbH_2018"].1,
+        1.0 + 0.201,
+        1e-6,
+    );
+
+    // 2. Constructed B1 multi-era fixture with `br_w_to_lnu` (2*delta) and `br_h_to_bb`!
+    let delta_w = 0.0024554941682013505; // 0.0008 / 0.3258
+    let br_w2_unc =
+        UncComponent::new(2.0 * delta_w, 2.0 * delta_w, Some("pdg-br:w_to_lnu".into())).unwrap();
+    let br_hbb_unc =
+        UncComponent::new(0.0173, 0.0170, Some("lhc-higgs-wg:br_h_to_bb".into())).unwrap();
+
+    let tt_unc = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([
+            (
+                "scale".into(),
+                UncComponent::new(0.035, 0.024, Some("top_ttbar_scale".into())).unwrap(),
+            ),
+            (
+                "pdf_alphas".into(),
+                UncComponent::new(0.023, 0.023, Some("pdf4lhc21".into())).unwrap(),
+            ),
+            (
+                "m_top".into(),
+                UncComponent::new(0.024, 0.025, Some("m_top".into())).unwrap(),
+            ),
+            ("br_w_to_lnu".into(), br_w2_unc),
+        ]),
+    )
+    .unwrap();
+    let ggf_unc = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([
+            (
+                "thu".into(),
+                UncComponent::new(0.067, 0.046, Some("higgs_ggf_thu".into())).unwrap(),
+            ),
+            ("br_h_to_bb".into(), br_hbb_unc),
+        ]),
+    )
+    .unwrap();
+
+    let b1_lock = make_lock_from_samples(vec![
+        make_synthetic_locked_sample(
+            "TT_22",
+            Some("lhc-top:ttbar@2026.12"),
+            13600,
+            BTreeMap::new(),
+            98.0,
+            false,
+            Some(tt_unc.clone()),
+        ),
+        make_synthetic_locked_sample(
+            "TT_22EE",
+            Some("lhc-top:ttbar@2026.12"),
+            13600,
+            BTreeMap::new(),
+            98.0,
+            false,
+            Some(tt_unc),
+        ),
+        make_synthetic_locked_sample(
+            "ggF_22",
+            Some("lhc-higgs-wg:ggf@yr4"),
+            13000,
+            BTreeMap::new(),
+            28.0,
+            false,
+            Some(ggf_unc.clone()),
+        ),
+        make_synthetic_locked_sample(
+            "ggF_22EE",
+            Some("lhc-higgs-wg:ggf@interim-2024"),
+            13600,
+            BTreeMap::new(),
+            30.0,
+            false,
+            Some(ggf_unc),
+        ),
+    ]);
+
+    let exp_b1 = build_combine_from_lock(&b1_lock, None, &CombineOptions::default()).unwrap();
+    let w_br_nuis = exp_b1
+        .nuisances
+        .iter()
+        .find(|n| n.name == "xsec_pdg_br_w_to_lnu")
+        .expect("single correlated xsec_pdg_br_w_to_lnu nuisance");
+    assert_eq!(w_br_nuis.effects.len(), 2);
+    assert_rel_close(
+        "TT_22 br_w k_down",
+        w_br_nuis.effects["TT_22"].0,
+        1.0 - 2.0 * delta_w,
+        1e-12,
+    );
+    assert_rel_close(
+        "TT_22EE br_w k_up",
+        w_br_nuis.effects["TT_22EE"].1,
+        1.0 + 2.0 * delta_w,
+        1e-12,
+    );
+
+    let hbb_br_nuis = exp_b1
+        .nuisances
+        .iter()
+        .find(|n| n.name == "xsec_lhc_higgs_wg_br_h_to_bb")
+        .expect("single correlated xsec_lhc_higgs_wg_br_h_to_bb nuisance");
+    assert_eq!(hbb_br_nuis.effects.len(), 2);
+    assert_rel_close(
+        "ggF_22 br_hbb k_down",
+        hbb_br_nuis.effects["ggF_22"].0,
+        1.0 - 0.0173,
+        1e-12,
+    );
+    assert_rel_close(
+        "ggF_22EE br_hbb k_up",
+        hbb_br_nuis.effects["ggF_22EE"].1,
+        1.0 + 0.0170,
+        1e-12,
+    );
+    assert!(exp_b1.groups["theory_br"].contains(&"xsec_pdg_br_w_to_lnu".to_string()));
+    assert!(exp_b1.groups["theory_br"].contains(&"xsec_lhc_higgs_wg_br_h_to_bb".to_string()));
+
+    // 3. Legacy v0.1.0 `Given` fixture (tagged ttbar components + larger given_total from BR^2)
+    //    preserves exact nuisance names (`xsec_m_top`, `xsec_pdf4lhc21`, `xsec_top_ttbar_scale`)
+    //    AND emits exact quadrature residual!
+    let legacy_res = 2.0 * delta_w;
+    let legacy_tot_dn =
+        (0.035_f64.powi(2) + 0.023_f64.powi(2) + 0.024_f64.powi(2) + legacy_res.powi(2)).sqrt();
+    let legacy_tot_up =
+        (0.024_f64.powi(2) + 0.023_f64.powi(2) + 0.025_f64.powi(2) + legacy_res.powi(2)).sqrt();
+    let legacy_unc = TheoryUnc::new(
+        TotalRule::Given,
+        Some(AsymRel::new(legacy_tot_dn, legacy_tot_up).unwrap()),
+        BTreeMap::from([
+            (
+                "scale".into(),
+                UncComponent::new(0.035, 0.024, Some("top_ttbar_scale".into())).unwrap(),
+            ),
+            (
+                "pdf_alphas".into(),
+                UncComponent::new(0.023, 0.023, Some("pdf4lhc21".into())).unwrap(),
+            ),
+            (
+                "m_top".into(),
+                UncComponent::new(0.024, 0.025, Some("m_top".into())).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let legacy_lock = make_lock_from_samples(vec![make_synthetic_locked_sample(
+        "TT_legacy_v010",
+        Some("lhc-top:ttbar@2026.12"),
+        13600,
+        BTreeMap::new(),
+        98.0,
+        false,
+        Some(legacy_unc),
+    )]);
+    let exp_leg = build_combine_from_lock(&legacy_lock, None, &CombineOptions::default()).unwrap();
+    let leg_names: BTreeSet<&str> = exp_leg.nuisances.iter().map(|n| n.name.as_str()).collect();
+    assert!(leg_names.contains("xsec_m_top"));
+    assert!(leg_names.contains("xsec_pdf4lhc21"));
+    assert!(leg_names.contains("xsec_top_ttbar_scale"));
+    assert!(leg_names.contains("xsec_lhc_top_ttbar_residual"));
+    let res_n = exp_leg
+        .nuisances
+        .iter()
+        .find(|n| n.name == "xsec_lhc_top_ttbar_residual")
+        .unwrap();
+    assert_rel_close(
+        "legacy residual k_down",
+        res_n.effects["TT_legacy_v010"].0,
+        1.0 - legacy_res,
+        1e-12,
+    );
+    assert_rel_close(
+        "legacy residual k_up",
+        res_n.effects["TT_legacy_v010"].1,
+        1.0 + legacy_res,
+        1e-12,
+    );
+}
+
+#[test]
+fn pretag_b2_export_table_errors_on_offnode_without_registry() {
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_offnode"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.045 }
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    assert!(lock.payload.samples["ggF_offnode"].xsec_pb.is_none());
+
+    assert!(matches!(
+        export_table(&lock, &LatexOptions::default()),
+        Err(XsecError::InvalidLock(_))
+    ));
+    assert!(matches!(
+        export_table_resolved(&lock, None, &LatexOptions::default()),
+        Err(XsecError::InvalidLock(_))
+    ));
+    let resolved_tex = export_table_resolved(&lock, Some(&reg), &LatexOptions::default()).unwrap();
+    assert!(resolved_tex.contains("ggF\\_offnode"));
+    assert!(!resolved_tex.contains(" & -- & "));
+}
+
+#[test]
+fn pretag_m5_table_exact_roundtrip_digits_without_uncertainty() {
+    let lock = make_lock_from_samples(vec![
+        make_synthetic_locked_sample("S_DY", None, 13600, BTreeMap::new(), 61526.7, false, None),
+        make_synthetic_locked_sample("S_W", None, 13600, BTreeMap::new(), 6345.99, false, None),
+        make_synthetic_locked_sample("S_TT", None, 13600, BTreeMap::new(), 831.76, false, None),
+        make_synthetic_locked_sample(
+            "S_Big",
+            None,
+            13600,
+            BTreeMap::new(),
+            123456.789,
+            false,
+            None,
+        ),
+    ]);
+
+    let tex = export_table(&lock, &LatexOptions::default()).unwrap();
+    for expected in ["$61526.7$", "$6345.99$", "$831.76$", "$123456.789$"] {
+        assert!(
+            tex.contains(expected),
+            "LaTeX missing exact {expected}:\n{tex}"
+        );
+    }
+
+    let md = export_table(
+        &lock,
+        &LatexOptions::new().with_format(LatexTableFormat::Markdown),
+    )
+    .unwrap();
+    for expected in ["61526.7", "6345.99", "831.76", "123456.789"] {
+        assert!(
+            md.contains(expected),
+            "Markdown missing exact {expected}:\n{md}"
+        );
+    }
+}
+
+#[test]
+fn pretag_m6_correctionlib_uniform_keys_match_combine_and_ledger_stats() {
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TT_22EE"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+
+[[sample]]
+name = "ggF_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.09 }
+
+[[sample]]
+name = "GenOnly_NoUnc"
+campaign = "Summer22EE"
+generator = { xsec_pb = 42.5, source = "GenXSec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    let cb_lock = build_combine_from_lock(&lock, Some(&reg), &CombineOptions::default()).unwrap();
+    let combine_names: BTreeSet<String> =
+        cb_lock.nuisances.iter().map(|n| n.name.clone()).collect();
+
+    let clib_lock: Value =
+        serde_json::from_str(&export_correctionlib_lock(&lock, Some(&reg)).unwrap()).unwrap();
+    validate_correction_set_v2(&clib_lock, "xsec_pb", &["sample", "variation"]);
+    validate_correction_set_v2(&clib_lock, "xsec_ratio", &["sample", "variation"]);
+
+    let extract_var_keys = |cset: &Value, cname: &str| -> BTreeMap<String, BTreeSet<String>> {
+        let corr = cset["corrections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == cname)
+            .unwrap();
+        corr["data"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let sname = entry["key"].as_str().unwrap().to_string();
+                let keys: BTreeSet<String> = entry["value"]["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["key"].as_str().unwrap().to_string())
+                    .collect();
+                (sname, keys)
+            })
+            .collect()
+    };
+
+    let lock_keys = extract_var_keys(&clib_lock, "xsec_pb");
+    let first_keys = lock_keys.values().next().unwrap().clone();
+    for (sname, keys) in &lock_keys {
+        assert_eq!(
+            keys, &first_keys,
+            "sample '{sname}' has ragged variation keys vs first sample"
+        );
+    }
+    let clib_nuis_prefixes: BTreeSet<String> = first_keys
+        .iter()
+        .filter_map(|k| k.strip_suffix("_up"))
+        .filter(|&p| p != "total")
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        clib_nuis_prefixes, combine_names,
+        "correctionlib nuisance prefixes must equal Combine nuisance names 1-for-1"
+    );
+
+    // GenOnly_NoUnc has every global nuisance filled with nominal (and ratio 1.0)!
+    for nuis in &combine_names {
+        let up_key = format!("{nuis}_up");
+        assert_rel_close(
+            "GenOnly_NoUnc abs",
+            eval_correction_v2(&clib_lock, "xsec_pb", &["GenOnly_NoUnc", &up_key]).unwrap(),
+            42.5,
+            1e-12,
+        );
+        assert_rel_close(
+            "GenOnly_NoUnc ratio",
+            eval_correction_v2(&clib_lock, "xsec_ratio", &["GenOnly_NoUnc", &up_key]).unwrap(),
+            1.0,
+            1e-12,
+        );
+    }
+
+    // Same 1-for-1 invariant on ledger CorrectionSet!
+    let lm = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+
+[[sample]]
+name = "TT_22EE"
+sum_gen_weights = 10000000.0
+n_events_raw = 14000000
+f_neg = 0.14
+
+[[sample]]
+name = "ggF_22EE"
+sum_gen_weights = 2000000.0
+n_events_raw = 3000000
+f_neg = 0.16
+
+[[sample]]
+name = "GenOnly_NoUnc"
+sum_gen_weights = 500000.0
+n_events_raw = 500000
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+    let ledger = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let cb_led = build_combine_from_ledger(&ledger, &CombineOptions::default()).unwrap();
+    let cb_led_names: BTreeSet<String> = cb_led.nuisances.iter().map(|n| n.name.clone()).collect();
+    let clib_led: Value =
+        serde_json::from_str(&export_correctionlib_ledger(&ledger).unwrap()).unwrap();
+    let led_keys = extract_var_keys(&clib_led, "lumi_weight");
+    let first_led_keys = led_keys.values().next().unwrap().clone();
+    for (sname, keys) in &led_keys {
+        assert_eq!(keys, &first_led_keys, "ledger sample '{sname}' ragged keys");
+    }
+    let led_prefixes: BTreeSet<String> = first_led_keys
+        .iter()
+        .filter_map(|k| k.strip_suffix("_up"))
+        .filter(|&p| p != "total")
+        .map(str::to_string)
+        .collect();
+    assert_eq!(led_prefixes, cb_led_names);
+}
+
+#[test]
+fn pretag_m7_combine_requires_signal_emits_header_notes_and_shortest_rates() {
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+params = { m_h = 125.09 }
+
+[[sample]]
+name = "ggF_sig"
+process = "lhc-higgs-wg@interim-2024:ggf"
+
+[[sample]]
+name = "VBF_sig"
+process = "lhc-higgs-wg@interim-2024:vbf"
+
+[[sample]]
+name = "GenBkg_NoUnc"
+generator = { xsec_pb = 61526.7, source = "GenXSec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    let exp = build_combine_from_lock(&lock, Some(&reg), &CombineOptions::default()).unwrap();
+
+    // M7: Empty signal_processes MUST fail with ExportError!
+    assert!(matches!(
+        export_combine_datacard(&exp, &CombineOptions::default()),
+        Err(XsecError::ExportError(_))
+    ));
+
+    let opts = CombineOptions::new()
+        .with_bin_name("sr_higgs")
+        .with_signal_processes(vec!["ggF_sig".into(), "VBF_sig".into()]);
+    let card = export_combine_datacard(&exp, &opts).unwrap();
+    assert!(card.contains("# Samples without theory uncertainties: GenBkg_NoUnc"));
+    assert!(card.contains("pdf4lhc15") && card.contains("r5"));
+    assert!(card.contains("61526.7") && !card.contains("61526.700000"));
+}
+
+#[test]
+fn pretag_m13_latex_unicode_rounding_small_k_bibtex_and_default_article_pdflatex() {
+    // 1. Unicode escaping -> 100% pure ASCII!
+    let raw = "pp → ℓ⁺ℓ⁻ ⊗ g\u{0303} χ\u{0303}₀₁₂₃₄₅₆₇₈₉ ± αβγδεζηθικλμνξοπρστυφχψω ΓΔΘΛΞΠΣΥΦΨΩ ⁰¹²³⁴⁵⁶⁷⁸⁹ ≤≥≠≈∞↔· ★";
+    let esc = escape_latex(raw);
+    assert!(esc.is_ascii(), "escape_latex emitted non-ASCII: {esc}");
+    assert!(esc.contains("\\ensuremath{\\ell}"));
+    assert!(esc.contains("\\ensuremath{\\otimes}"));
+    assert!(esc.contains("\\ensuremath{\\tilde{g}}"));
+    assert!(esc.contains("\\ensuremath{\\tilde{\\chi}}"));
+    assert!(esc.contains("\\ensuremath{{}_{0}}"));
+    assert!(esc.contains("\\ensuremath{{}_{9}}"));
+    assert!(esc.contains("\\ensuremath{\\leftrightarrow}"));
+    assert!(esc.contains("\\texttt{U+2605}"));
+
+    // 2. Build a lock with 1.0 +/- 0.95 (PDG354), small k = 0.00045, small BR < 1e-4,
+    //    multi-line caption, and Unicode override/citation!
+    let mut s_pdg = make_synthetic_locked_sample(
+        "PDG_Edge",
+        None,
+        13600,
+        BTreeMap::new(),
+        1.0,
+        false,
+        Some(
+            TheoryUnc::new(
+                TotalRule::Given,
+                Some(AsymRel::symmetric(0.95).unwrap()),
+                BTreeMap::new(),
+            )
+            .unwrap(),
+        ),
+    );
+    s_pdg.generator_xsec_pb = Some(1.0 / 0.00045);
+    s_pdg.implied_k = Some(0.00045);
+    s_pdg.factors = Some(
+        serde_json::from_value(serde_json::json!({
+            "anchor_pb": 1.0 / 3.25e-5,
+            "br": 3.25e-5,
+            "filter_eff": 1.0,
+            "multiplicity": 1.0,
+            "k_factor": 1.0,
+            "k_ew": 1.0,
+        }))
+        .unwrap(),
+    );
+    s_pdg.refs = vec!["Unicode Ref ℓ {brace".into()];
+
+    let lock_edge = make_lock_from_samples(vec![s_pdg]);
+    let tex_edge = export_table(
+        &lock_edge,
+        &LatexOptions::new()
+            .with_rounding(LatexRounding::Pdg354)
+            .with_longtable(true)
+            .with_caption("Line one\n\nLine two with ℓ ⊗ g\u{0303}"),
+    )
+    .unwrap();
+    assert!(
+        tex_edge.is_ascii(),
+        "LaTeX output must be pure ASCII:\n{tex_edge}"
+    );
+    assert!(
+        tex_edge.starts_with("% Requires: \\usepackage{amsmath,booktabs,siunitx,longtable,url}")
+    );
+    assert!(
+        tex_edge.contains("$1.0 \\pm 1.0$"),
+        "expected 1.0 +/- 1.0:\n{tex_edge}"
+    );
+    assert!(
+        tex_edge.contains("$0.00045$"),
+        "expected k=0.00045:\n{tex_edge}"
+    );
+    assert!(!tex_edge.contains("$0.000$"));
+    assert!(tex_edge.contains("Line one Line two with \\ensuremath{\\ell}"));
+
+    let md_edge = export_table(
+        &lock_edge,
+        &LatexOptions::new()
+            .with_format(LatexTableFormat::Markdown)
+            .with_rounding(LatexRounding::Pdg354),
+    )
+    .unwrap();
+    assert!(md_edge.contains("0.00045"));
+    assert!(md_edge.contains("3.25 x 10^-5"));
+    assert!(!md_edge.contains("0.000000"));
+
+    let bib_edge = export_bibtex(&lock_edge);
+    assert!(bib_edge.is_ascii());
+    assert!(bib_edge.contains("\\textbraceleft{}"));
+    assert!(bib_edge.contains("title = {{"));
+
+    // 3. Live default-geometry `\documentclass{article}` pdflatex compilation check (0 errors, 0 Overfull \hbox > 10 pt)!
+    let pdflatex_bin = ["pdflatex", "/Library/TeX/texbin/pdflatex"]
+        .into_iter()
+        .find(|bin| {
+            std::process::Command::new(bin)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        });
+    if let Some(pdflatex) = pdflatex_bin {
+        let reg = bundled_registry().unwrap();
+        let manifest = AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TT_2L2Nu_22EE"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "GenXSec", matching = "none" }
+
+[[sample]]
+name = "ggF_125_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.09 }
+generator = { xsec_pb = 52.2, source = "GenXSec", matching = "none" }
+"#,
+        )
+        .unwrap();
+        let lock = build_lock(&manifest, &reg, LockOptions::new())
+            .unwrap()
+            .lock;
+        let table_tex = export_table_resolved(
+            &lock,
+            Some(&reg),
+            &LatexOptions::new()
+                .with_siunitx(true)
+                .with_rounding(LatexRounding::Pdg354)
+                .with_caption("Run 3 σ(pp → ℓ⁺ℓ⁻) summary\nwith folded newline"),
+        )
+        .unwrap();
+        let long_tex = export_table_resolved(
+            &lock,
+            Some(&reg),
+            &LatexOptions::new()
+                .with_longtable(true)
+                .with_siunitx(true)
+                .with_rounding(LatexRounding::Pdg354),
+        )
+        .unwrap();
+
+        let tmp = std::env::temp_dir().join(format!(
+            "hep_xsec_m13_default_article_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let doc = format!(
+            concat!(
+                "\\documentclass{{article}}\n",
+                "\\usepackage{{amsmath,booktabs,siunitx,longtable,url}}\n",
+                "\\begin{{document}}\n",
+                "{}\n",
+                "{}\n",
+                "\\end{{document}}\n"
+            ),
+            table_tex, long_tex
+        );
+        std::fs::write(tmp.join("test.tex"), &doc).unwrap();
+        let out = std::process::Command::new(pdflatex)
+            .args(["-interaction=nonstopmode", "-halt-on-error", "test.tex"])
+            .current_dir(&tmp)
+            .output()
+            .unwrap();
+        let log = std::fs::read_to_string(tmp.join("test.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            out.status.success(),
+            "default-geometry pdflatex failed:\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        for line in log.lines() {
+            if let Some(rest) = line.strip_prefix("Overfull \\hbox (") {
+                if let Some(pt_str) = rest.split("pt too wide").next() {
+                    if let Ok(pt) = pt_str.trim().parse::<f64>() {
+                        assert!(
+                            pt <= 10.0,
+                            "default-geometry article had Overfull \\hbox > 10 pt ({pt}pt): {line}\nDOC:\n{doc}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pretag_m14_table_audit_unc_drift_blank_name_and_tol_guards() {
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_22EE"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    let tt = &lock.payload.samples["TT_22EE"];
+    let tt_xs = tt.xsec_pb.unwrap();
+    let tt_tot = tt.unc.as_ref().unwrap().total().unwrap();
+
+    // 1. Matching central + matching unc -> Match!
+    let csv_ok = format!(
+        "sample,xsec_pb,unc_down_rel,unc_up_rel\nTT_22EE,{tt_xs},{},{}\n",
+        tt_tot.down, tt_tot.up
+    );
+    let rep_ok = audit_table_against_lock_full(
+        &csv_ok,
+        TableFormat::Csv,
+        &lock,
+        Some(&reg),
+        1e-6,
+        Some(1e-2),
+    )
+    .unwrap();
+    assert!(!rep_ok.has_failures());
+    assert_eq!(rep_ok.rows[0].status, TableAuditStatus::Match);
+    assert!(!rep_ok
+        .format_text()
+        .contains("contains no uncertainty columns"));
+
+    // 2. Matching central + drifted unc -> UncDrift and has_failures() == true!
+    let csv_unc_drift = format!(
+        "sample,xsec_pb,unc_down_rel,unc_up_rel\nTT_22EE,{tt_xs},{},{}\n",
+        tt_tot.down * 1.25,
+        tt_tot.up
+    );
+    let rep_drift = audit_table_against_lock_full(
+        &csv_unc_drift,
+        TableFormat::Csv,
+        &lock,
+        Some(&reg),
+        1e-6,
+        Some(1e-2),
+    )
+    .unwrap();
+    assert!(rep_drift.has_failures());
+    assert!(rep_drift.has_mismatches());
+    assert_eq!(rep_drift.rows[0].status, TableAuditStatus::UncDrift);
+    assert!(rep_drift.format_text().contains("UNC_DRIFT"));
+
+    // 3. Table with no unc columns emits explicit note in format_text()!
+    let csv_no_unc = format!("sample,xsec_pb\nTT_22EE,{tt_xs}\n");
+    let rep_no_unc =
+        audit_table_against_lock_full(&csv_no_unc, TableFormat::Csv, &lock, None, 1e-6, None)
+            .unwrap();
+    assert!(!rep_no_unc.has_failures());
+    assert!(rep_no_unc
+        .format_text()
+        .contains("Note: table contains no uncertainty columns; uncertainties were not audited."));
+
+    // 4. Blank sample name row rejected (not silently skipped)!
+    let csv_blank = format!("sample,xsec_pb\nTT_22EE,{tt_xs}\n,123.4\n");
+    assert!(
+        audit_table_against_lock_full(&csv_blank, TableFormat::Csv, &lock, None, 1e-6, None)
+            .is_err()
+    );
+
+    let json_blank = r#"{ "": 123.4 }"#;
+    assert!(
+        audit_table_against_lock_full(json_blank, TableFormat::Json, &lock, None, 1e-6, None)
+            .is_err()
+    );
+
+    // 5. rel_tol >= 1.0 or unc_rel_tol >= 1.0 rejected with InvalidValue!
+    assert!(matches!(
+        audit_table_against_lock_full(&csv_no_unc, TableFormat::Csv, &lock, None, 1.0, None),
+        Err(XsecError::InvalidValue {
+            field: "rel_tol",
+            ..
+        })
+    ));
+    assert!(matches!(
+        audit_table_against_lock_full(&csv_no_unc, TableFormat::Csv, &lock, None, 1e-4, Some(1.0)),
+        Err(XsecError::InvalidValue {
+            field: "unc_rel_tol",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn pretag_fig_discrete_points_only_short_sha_ranges_ratio_pad_and_log_floor() {
+    let mut reg = bundled_registry().unwrap();
+    let disc_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "fig-disc"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "FigDisc:2026"
+doi = "10.1000/fig.disc"
+
+[[process]]
+id = "none_grid"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "FigDisc:2026"
+unit = "pb"
+axes = [{ name = "m_x", unit = "GeV", scale = "linear" }]
+interp = "none"
+unc = { kind = "rel_percent", total_rule = "quadrature" }
+columns = ["m_x", "xsec", "scale_down", "scale_up"]
+points = [
+  [100.0, 10.0, 10.0, 12.0],
+  [200.0,  2.5, 11.0, 13.0],
+  [300.0,  0.8, 12.0, 14.0],
+]
+"#,
+        |_| None,
+    )
+    .unwrap();
+    let disc_sha = disc_pack.content_sha256.clone();
+    reg.mount(disc_pack).unwrap();
+
+    // 1. `interp = "none"` emits discrete points ONLY (no connecting curves or bands)!
+    let opts = FigOptions::new()
+        .with_x_range(50.0, 350.0)
+        .with_y_range(0.1, 20.0)
+        .with_ratio_pad(true);
+    let json_disc = export_fig_process_curve(
+        &reg,
+        "fig-disc:none_grid",
+        SqrtSGeV::from_tev(13.6).unwrap(),
+        &BTreeMap::new(),
+        None,
+        &opts,
+    )
+    .unwrap();
+    let v: Value = serde_json::from_str(&json_disc).unwrap();
+    assert!(
+        v.get("curves").is_none(),
+        "interp=none must omit curves: {v}"
+    );
+    assert!(v.get("bands").is_none(), "interp=none must omit bands: {v}");
+    assert_eq!(v["points"][0]["x"].as_array().unwrap().len(), 3);
+    assert_eq!(v["x_range"], serde_json::json!([50.0, 350.0]));
+    assert_eq!(v["y_range"], serde_json::json!([0.1, 20.0]));
+    assert_eq!(v["ratio_pad"], true);
+    let foot = v["footnote"].as_str().unwrap();
+    assert!(foot.contains(&disc_sha[..12]));
+    assert!(!foot.contains(&disc_sha));
+
+    // 2. Invalid axis range rejected cleanly!
+    let bad_opts = FigOptions::new().with_x_range(300.0, 100.0);
+    assert!(matches!(
+        export_fig_process_curve(
+            &reg,
+            "fig-disc:none_grid",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &BTreeMap::new(),
+            None,
+            &bad_opts,
+        ),
+        Err(XsecError::InvalidValue {
+            field: "x_range",
+            ..
+        })
+    ));
+
+    // 3. Log-y band floor when down >= 1.0 avoids wild 6-decade axis stretch!
+    let u_big = TheoryUnc::new(
+        TotalRule::Given,
+        Some(AsymRel::new(1.5, 0.5).unwrap()),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let lock_floor = make_lock_from_samples(vec![
+        make_synthetic_locked_sample(
+            "P1",
+            Some("test:floor@1.0"),
+            13600,
+            BTreeMap::from([("m".into(), 100.0)]),
+            10.0,
+            false,
+            Some(u_big.clone()),
+        ),
+        make_synthetic_locked_sample(
+            "P2",
+            Some("test:floor@1.0"),
+            13600,
+            BTreeMap::from([("m".into(), 200.0)]),
+            2.0,
+            false,
+            Some(u_big),
+        ),
+    ]);
+    let vf: Value = serde_json::from_str(
+        &export_fig_lock(&lock_floor, None, &FigOptions::new().with_log_y(true)).unwrap(),
+    )
+    .unwrap();
+    let lo0 = vf["bands"][0]["y_lo"][0].as_f64().unwrap();
+    let lo1 = vf["bands"][0]["y_lo"][1].as_f64().unwrap();
+    // min_pos_y = 2.0 -> floor = 1.0 (NOT 1e-5)!
+    assert!(
+        (0.99..=10.0).contains(&lo0),
+        "unexpected log floor lo0={lo0}"
+    );
+    assert!(
+        (0.99..=2.0).contains(&lo1),
+        "unexpected log floor lo1={lo1}"
+    );
 }

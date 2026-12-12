@@ -8,11 +8,11 @@ Every bundled physics number carries explicit per-source provenance and licensin
 
 ## What's New in v0.2.0
 
-- **Typed Normalization Ledger (`xsec-ledger/0`):** Compile a verified `xsec-lock/0`, global or per-era integrated luminosities, and per-sample MC bookkeeping (`sum_gen_weights` strictly separated from `n_events_raw`) into SHA-256-pinned `NormLedger` event weights (`w_lumi = sigma_eff * L / sum_gen_weights`), expected yields, and cross-sample correlated systematic yield shifts. Built-in guardrails catch negative-weight normalization traps (`XS020` default-deny when `f_neg > 0` and `sum_gen_weights == n_events_raw`; `XS021` default-warn when `n_eff < n_events_raw` and `sum_gen_weights == n_events_raw`).
-- **Safe Reweighting Planner (`hep-xsec reweight`):** Compute exact, provenance-verified per-sample ratios `r_s = sigma_new / sigma_old` (lock-to-lock) or `w_new / w_old` (ledger-to-ledger) while hard-blocking `must_reskim` transitions (energy, dataset, campaign, era, sign-policy, sign-flip/non-positive, support, or MC raw-event count changes).
-- **Zero-Dependency Ecosystem Exporters:** Pure-Rust `correctionlib` schema v2 (`CorrectionSet`) JSON export for locks, ledgers, and reweight plans; sibling `hep-combine` / CMS Combine / `pyhf` export (asymmetric `lnN` nuisances, `pyhf` `normsys`, correlation groups, and Combine text datacards); and sibling `hep-fig` `curve1d` JSON specs with split theory bands and exact node markers.
+- **Typed Normalization Ledger (`xsec-ledger/0`):** Compile a verified `xsec-lock/0`, global or per-era integrated luminosities (with optional per-era `sqrt_s_tev` energy checks), and per-sample MC bookkeeping (`sum_gen_weights` strictly separated from `n_events_raw`) into SHA-256-pinned `NormLedger` event weights (`w_lumi = sigma_eff * L / sum_gen_weights`), expected yields, and cross-sample correlated systematic yield shifts. Built-in guardrails catch negative-weight normalization traps (`XS020` default-deny when `f_neg > 0` and `sum_gen_weights == n_events_raw`; `XS021` default-warn when `n_eff < n_events_raw` and `sum_gen_weights == n_events_raw`; `XS022` default-deny on era fallback to global lumi; `XS023` default-warn on unused eras; `XS024` default-info when `f_neg` is omitted with `sum_gen_weights == n_events_raw`).
+- **Safe Reweighting Planner (`hep-xsec reweight`):** Compute exact, provenance-verified, SHA-256-authenticated (`plan_sha256`, `schemas/xsec-reweight-0.schema.json`) per-sample ratios `r_s = sigma_new / sigma_old` (lock-to-lock) or `w_new / w_old` (ledger-to-ledger) while hard-blocking `must_reskim` transitions (energy, dataset, campaign, era, sign-policy, sign-flip/non-positive, support, unverified identity, `sum_gen_weights`, or MC raw-event count changes) with explicit audited opt-in flags (`--trust-sample-names`, `--allow-anchor-change`, `--allow-sumw-change`).
+- **Zero-Dependency Ecosystem Exporters:** Pure-Rust `correctionlib` schema v2 (`CorrectionSet`) JSON export for locks (`xsec_pb`, `xsec_ratio`), ledgers (`lumi_weight`, `lumi_weight_ratio`, `sum_gen_weights`, `n_events_raw`), and reweight plans (`reweight_lock_xsec`, `reweight_ledger_weight`) with uniform non-ragged variation keys matching Combine nuisance names 1-for-1; sibling `hep-combine` / CMS Combine / `pyhf` export (asymmetric `lnN` nuisances, `pyhf` `normsys`, correlation groups, and Combine text datacards requiring explicit `--signal`); and sibling `hep-fig` `curve1d` JSON specs with split theory bands and exact node markers.
 - **Publication-Grade LaTeX & Provenance Phase 2:** Analysis Note tables now support `--provenance-appendix` (per-sample `pdflatex`-safe `align*` derivations and cited variable tables) and `--rounding pdg` (PDG Rule-354 asymmetric rounding), alongside `sum_processes` `Derivation::Sum` provenance and explicit Fritsch–Carlson cubic Hermite PCHIP formulas in `explain`.
-- **Hardened Python Bindings:** Typed `XsecError` exception hierarchy (preserving `ValueError`/`KeyError` `v0.1.0` compatibility), `pickle`/`hash`/`==` support across value objects, and free-threaded CPython readiness (`#[pymodule(gil_used = false)]`, `3.13t`/`3.14t` builds, and PEP 803 `abi3t` feature path).
+- **Hardened Python Bindings:** Typed `XsecError` exception hierarchy (preserving `ValueError`/`KeyError` `v0.1.0` compatibility), `pickle`/`hash`/`==` support across value objects, and free-threaded CPython readiness (`#[pymodule(gil_used = false)]`, `3.14t` builds, thread-safe `PackRegistry`, and PEP 803 `abi3t` feature path).
 
 ---
 
@@ -79,12 +79,93 @@ norm_ledger, ledger_lint = hep_xsec.ledger("ledger.toml", cat, strict=True)
 print("Lock SHA-256:", cat.lock_sha256, "Ledger SHA-256:", norm_ledger.ledger_sha256)
 
 clib_json = hep_xsec.export_correctionlib(norm_ledger)
-datacard = hep_xsec.export_combine(norm_ledger, datacard=True, bin_name="sr1")
+datacard = hep_xsec.export_combine(
+    norm_ledger, datacard=True, bin_name="sr1", signal_processes=["ggF_H4l"]
+)
 fig_spec = hep_xsec.export_fig("lhc-higgs-wg:ggf", sqrt_s=13.6)
 tex = cat.table(group_by="era", siunitx=True, rounding="pdg", provenance_appendix=True)
 bib = cat.to_bibtex()
 info = hep_xsec.about()
 ```
+
+### Minimal `xsec.toml` & `ledger.toml` Examples
+
+```toml
+# xsec.toml (xsec-analysis/0)
+schema = "xsec-analysis/0"
+
+[defaults]
+sqrt_s_tev = 13.6
+params = { m_h = 125.09 }
+
+[[sample]]
+name = "ggF_H4l_22EE"
+dataset = "/GluGluHtoZZto4L_M-125_TuneCP5_13p6TeV/Run3Summer22EE/NANOAODSIM"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@interim-2024:ggf"
+br = ["lhc-higgs-wg:br_h_to_4l"]
+generator = { xsec_pb = 0.00653, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "TTto2L2Nu_22EE"
+dataset = "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/Run3Summer22EE/NANOAODSIM"
+campaign = "Summer22EE"
+process = "lhc-top@2026.12:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "GenXSecAnalyzer", matching = "none" }
+```
+
+```toml
+# ledger.toml (xsec-ledger/0)
+schema = "xsec-ledger/0"
+lock_sha256 = "<64-hex-sha256-from-xsec.lock.json>"
+
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ggF_H4l_22EE"
+era = "Summer22EE"
+sum_gen_weights = 2480000.0
+n_events_raw = 3000000
+f_neg = 0.08
+
+[[sample]]
+name = "TTto2L2Nu_22EE"
+era = "Summer22EE"
+sum_gen_weights = 15400000.0
+n_events_raw = 22000000
+f_neg = 0.15
+```
+
+### Consuming Exported `correctionlib` Weights in Coffea / `RDataFrame`
+
+`correctionlib` string-keyed category lookups are not vectorized over event arrays — evaluate once per dataset/sample (and assert your processor's observed `sum_gen_weights` / `n_events_raw` matches the pinned ledger), then multiply the scalar weight by per-event `genWeight`:
+
+```python
+import correctionlib
+
+cset = correctionlib.CorrectionSet.from_file("lumi_weights_clib.json")
+
+# 1. Evaluate once per dataset (not per event!) and verify pinned MC bookkeeping
+sample = "TTto2L2Nu_22EE"
+pinned_sumw = cset["sum_gen_weights"].evaluate(sample)
+pinned_nraw = cset["n_events_raw"].evaluate(sample)
+assert abs(observed_sumw - pinned_sumw) / abs(pinned_sumw) < 1e-6
+
+# 2. Multiply scalar per-event lumi weight by per-event genWeight (Coffea / Awkward)
+w_nom = cset["lumi_weight"].evaluate(sample, "nominal")
+event_weights_nom = w_nom * events.genWeight
+
+# 3. Uniform non-ragged nuisance variations (same variation keys across all samples;
+#    non-applicable nuisances evaluate to nominal / ratio 1.0 — never stack with total_up/down!)
+r_pdf_up = cset["lumi_weight_ratio"].evaluate(sample, "xsec_pdf4lhc21_up")
+event_weights_pdf_up = event_weights_nom * r_pdf_up
+```
+
+In ROOT `RDataFrame` (C++), look up `w_nom` once when configuring the `RDataFrame` for a dataset and pass it into `Define("w_lumi", [w_nom](double genWeight) { return w_nom * genWeight; }, {"genWeight"})`.
 
 ### Rust
 
@@ -160,6 +241,8 @@ All bundled packs live in [`crates/hep-xsec-data/packs/`](crates/hep-xsec-data/p
 | `lhc-higgs-wg` | `interim-2024` | `LicenseRef-LHCHWG-Mixed` | 12 | 0 | 1 | LHCHWG-2024-001 (`arXiv:2402.09955`, `CC-BY-4.0`, 13.6 TeV Tables 1–9) + Run-3 TWiki (`ggzh`) |
 
 > **Upcoming Pack Roadmap (`lhc-higgs-wg@r5-2026`, queued for `v0.3.0`):** LHCHWG Report 5 (`arXiv:2611.26281` / `LHCHWG-2026-005`, `CC-BY-4.0`, official tables at https://gitlab.cern.ch/LHCHIGGSXS/LHCHXSWG1/crosssections) is verified and tracked via `XS017` supersession hints, and is intentionally queued for `v0.3.0` pending edition-resolution policy sign-off so `v0.2.0` preserves 100% `v0.1.0`-compatible unpinned `lookup("lhc-higgs-wg:ggf", 13.6)` calls without triggering `AmbiguousMatch` against `yr4` and `interim-2024`.
+>
+> **Note on `pdf4lhc15` correlation tag in `yr4` / `interim-2024`:** In the bundled `lhc-higgs-wg@yr4` and `lhc-higgs-wg@interim-2024` packs, `pdf4lhc15` is currently shared across `gg`-initiated (`ggf`, `tth`, `ggzh`) and `qqbar`-initiated (`vbf`, `wh`, `zh`) Higgs production modes (`xsec_pdf4lhc15` in Combine / `correctionlib`). Splitting this into distinct `pdf_Higgs_gg`, `pdf_Higgs_qqbar`, and `pdf_Higgs_ttH` correlation tags is planned alongside `lhc-higgs-wg@r5-2026` in `v0.3.0`.
 
 ---
 
@@ -180,7 +263,7 @@ All bundled packs live in [`crates/hep-xsec-data/packs/`](crates/hep-xsec-data/p
 
 ## Architecture & Design Guarantees
 
-`hep-xsec` enforces a clean schema-backed pipeline backed by five Draft 2020-12 JSON Schemas in [`schemas/`](schemas/) (`xsec-pack-0`, `xsec-analysis-0`, `xsec-lock-0`, `xsec-export-0`, and `xsec-ledger-0`):
+`hep-xsec` enforces a clean schema-backed pipeline backed by six Draft 2020-12 JSON Schemas in [`schemas/`](schemas/) (`xsec-pack-0`, `xsec-analysis-0`, `xsec-lock-0`, `xsec-export-0`, `xsec-ledger-0`, and `xsec-reweight-0`):
 
 1. **Pack (`xsec-pack/0`):** Versioned, immutable, process-keyed physics cross sections and branching ratios (TOML/JSON + optional CSV tables) with structured `[origin]` provenance (`EntryOrigin`), per-source licensing, and content SHA-256 pinning. Strict `deny_unknown_fields` with explicit `x-*` extension preservation and version-first schema peeking.
 2. **Analysis (`xsec-analysis/0`):** Explicit `Process` / `SampleSpec` / `RouteRule` declarations, pack edition pinning (`packs = ["pack@edition"]` or `pack@edition:slug`), opt-in `[[family]]` checks, compare-and-swap `[[override]]` rules, and inline `allow_lints` suppressions with mandatory reasons.
@@ -192,7 +275,7 @@ Key engineering invariants:
 - Typed units (`Mb`, `Nb`, `Pb`, `Fb`), luminosities (`InvMb`, `InvNb`, `InvPb`, `InvFb`), and event weights (`LumiWeight`) — no bare unitless floats cross public API boundaries.
 - Explicit `includes` (`IncludeTag`) + `matching` (`none | mlm | fxfx | ckkw | unknown`) instead of ambiguous stage enums.
 - Structured per-record uncertainty rules (`quadrature | linear | envelope | given`) with component correlation tags and exact asymmetric `lnN` / `pyhf` export (rejecting unphysical `down >= 1.0`).
-- Independent-witness & normalization linting (`XS001`..`XS021`) catching missing branching ratios, unit mistakes, `1000×` typos, and NLO negative-weight `sum_gen_weights == n_events_raw` traps without fragile sample-name heuristics.
+- Independent-witness & normalization linting (`XS001`..`XS024`) catching missing branching ratios, unit mistakes, `1000×` typos, NLO negative-weight `sum_gen_weights == n_events_raw` traps, and era/energy mismatches without fragile sample-name heuristics.
 
 ## License
 
