@@ -1,0 +1,17 @@
+[package]
+name = "xtask"
+description = "Development tasks for hep-xsec (schema generation, PDG BR subset extraction, provenance checks)"
+publish = false
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hep-xsec.workspace = true
+hep-xsec-data.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,306 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use crate::error::{Result, XsecError};
+
+/// Cross-section unit. Importers must tag units explicitly by source rather than inferring them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum XsecUnit {
+    /// Millibarns (Pythia8 native unit: 1 mb = 1e9 pb).
+    Mb,
+    /// Nanobarns (ATLAS AMI / Herwig native unit: 1 nb = 1e3 pb).
+    Nb,
+    /// Picobarns (canonical internal unit: 1 pb = 1.0 pb).
+    Pb,
+    /// Femtobarns (1 fb = 1e-3 pb).
+    Fb,
+}
+
+impl XsecUnit {
+    /// Multiplicative factor converting one unit into picobarns (`pb`).
+    pub const fn to_pb_factor(self) -> f64 {
+        match self {
+            Self::Mb => 1.0e9,
+            Self::Nb => 1.0e3,
+            Self::Pb => 1.0,
+            Self::Fb => 1.0e-3,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mb => "mb",
+            Self::Nb => "nb",
+            Self::Pb => "pb",
+            Self::Fb => "fb",
+        }
+    }
+}
+
+impl fmt::Display for XsecUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Integrated luminosity unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum LumiUnit {
+    #[serde(rename = "inv_mb")]
+    InvMb,
+    #[serde(rename = "inv_nb")]
+    InvNb,
+    #[serde(rename = "inv_pb")]
+    InvPb,
+    #[serde(rename = "inv_fb")]
+    InvFb,
+}
+
+impl LumiUnit {
+    /// Multiplicative factor converting one unit into inverse picobarns (`pb^-1`).
+    pub const fn to_inv_pb_factor(self) -> f64 {
+        match self {
+            Self::InvMb => 1.0e-9,
+            Self::InvNb => 1.0e-3,
+            Self::InvPb => 1.0,
+            Self::InvFb => 1.0e3,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvMb => "mb^-1",
+            Self::InvNb => "nb^-1",
+            Self::InvPb => "pb^-1",
+            Self::InvFb => "fb^-1",
+        }
+    }
+}
+
+impl fmt::Display for LumiUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Sign policy for a cross section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SignPolicy {
+    /// Default for all normalizable samples: strictly finite and `> 0.0`.
+    #[default]
+    StrictlyPositive,
+    /// Explicit opt-in only for negative-net-xsec off-shell interference samples (e.g. `gg -> H* + box`).
+    SignedInterference,
+}
+
+/// Explicit normalization choice required for `SignPolicy::SignedInterference` samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignedNormPolicy {
+    /// Use the algebraic signed cross section directly (`lumi * sigma_signed`).
+    AlgebraicSigned,
+    /// Use the absolute magnitude (`lumi * |sigma_signed|`) while preserving per-event weight signs.
+    AbsoluteMagnitude,
+}
+
+/// Typed cross section with enforced units and sign policy.
+///
+/// Intentionally has no bare `.value()` accessor and no `From<f64>` / `Into<f64>` conversion:
+/// callers always choose an explicit unit accessor (`.pb()`, `.fb()`, `.nb()`, `.mb()`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CrossSection {
+    pb: f64,
+    #[serde(default)]
+    sign_policy: SignPolicy,
+}
+
+impl CrossSection {
+    /// Construct a strictly positive cross section from a value and unit.
+    pub fn from_unit(value: f64, unit: XsecUnit) -> Result<Self> {
+        if !value.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "cross_section",
+                value,
+                reason: "must be finite",
+            });
+        }
+        if value <= 0.0 {
+            return Err(XsecError::NonPositiveCrossSection {
+                value,
+                unit: unit.as_str(),
+            });
+        }
+        Ok(Self {
+            pb: value * unit.to_pb_factor(),
+            sign_policy: SignPolicy::StrictlyPositive,
+        })
+    }
+
+    /// Construct an explicitly signed interference cross section (allows negative or zero finite values).
+    pub fn from_unit_signed(value: f64, unit: XsecUnit) -> Result<Self> {
+        if !value.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "cross_section",
+                value,
+                reason: "must be finite",
+            });
+        }
+        Ok(Self {
+            pb: value * unit.to_pb_factor(),
+            sign_policy: SignPolicy::SignedInterference,
+        })
+    }
+
+    pub fn from_mb(value: f64) -> Result<Self> {
+        Self::from_unit(value, XsecUnit::Mb)
+    }
+
+    pub fn from_nb(value: f64) -> Result<Self> {
+        Self::from_unit(value, XsecUnit::Nb)
+    }
+
+    pub fn from_pb(value: f64) -> Result<Self> {
+        Self::from_unit(value, XsecUnit::Pb)
+    }
+
+    pub fn from_fb(value: f64) -> Result<Self> {
+        Self::from_unit(value, XsecUnit::Fb)
+    }
+
+    pub fn mb(self) -> f64 {
+        self.pb / XsecUnit::Mb.to_pb_factor()
+    }
+
+    pub fn nb(self) -> f64 {
+        self.pb / XsecUnit::Nb.to_pb_factor()
+    }
+
+    pub fn pb(self) -> f64 {
+        self.pb
+    }
+
+    pub fn fb(self) -> f64 {
+        self.pb / XsecUnit::Fb.to_pb_factor()
+    }
+
+    pub fn in_unit(self, unit: XsecUnit) -> f64 {
+        self.pb / unit.to_pb_factor()
+    }
+
+    pub const fn sign_policy(self) -> SignPolicy {
+        self.sign_policy
+    }
+
+    pub const fn is_signed(self) -> bool {
+        matches!(self.sign_policy, SignPolicy::SignedInterference)
+    }
+
+    /// Multiply by a dimensionless scale factor (e.g. BR, filter efficiency, k-factor, multiplicity).
+    pub fn checked_scale(self, factor: f64) -> Result<Self> {
+        if !factor.is_finite() {
+            return Err(XsecError::InvalidValue {
+                field: "scale_factor",
+                value: factor,
+                reason: "must be finite",
+            });
+        }
+        match self.sign_policy {
+            SignPolicy::StrictlyPositive => {
+                if factor <= 0.0 {
+                    return Err(XsecError::InvalidValue {
+                        field: "scale_factor",
+                        value: factor,
+                        reason: "must be strictly positive for non-signed cross section",
+                    });
+                }
+                Self::from_pb(self.pb * factor)
+            }
+            SignPolicy::SignedInterference => {
+                Self::from_unit_signed(self.pb * factor, XsecUnit::Pb)
+            }
+        }
+    }
+
+    /// Add two cross sections with matching sign semantics.
+    pub fn checked_add(self, other: Self) -> Result<Self> {
+        let sum = self.pb + other.pb;
+        if self.is_signed() || other.is_signed() {
+            Self::from_unit_signed(sum, XsecUnit::Pb)
+        } else {
+            Self::from_pb(sum)
+        }
+    }
+}
+
+/// Typed integrated luminosity. Always finite and strictly positive.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Luminosity {
+    inv_pb: f64,
+}
+
+impl Luminosity {
+    pub fn from_unit(value: f64, unit: LumiUnit) -> Result<Self> {
+        if !value.is_finite() || value <= 0.0 {
+            return Err(XsecError::InvalidValue {
+                field: "luminosity",
+                value,
+                reason: "must be finite and strictly positive",
+            });
+        }
+        Ok(Self {
+            inv_pb: value * unit.to_inv_pb_factor(),
+        })
+    }
+
+    pub fn from_inv_mb(value: f64) -> Result<Self> {
+        Self::from_unit(value, LumiUnit::InvMb)
+    }
+
+    pub fn from_inv_nb(value: f64) -> Result<Self> {
+        Self::from_unit(value, LumiUnit::InvNb)
+    }
+
+    pub fn from_inv_pb(value: f64) -> Result<Self> {
+        Self::from_unit(value, LumiUnit::InvPb)
+    }
+
+    pub fn from_inv_fb(value: f64) -> Result<Self> {
+        Self::from_unit(value, LumiUnit::InvFb)
+    }
+
+    pub fn inv_mb(self) -> f64 {
+        self.inv_pb / LumiUnit::InvMb.to_inv_pb_factor()
+    }
+
+    pub fn inv_nb(self) -> f64 {
+        self.inv_pb / LumiUnit::InvNb.to_inv_pb_factor()
+    }
+
+    pub fn inv_pb(self) -> f64 {
+        self.inv_pb
+    }
+
+    pub fn inv_fb(self) -> f64 {
+        self.inv_pb / LumiUnit::InvFb.to_inv_pb_factor()
+    }
+
+    /// Dimensionally consistent expected event count `L * sigma` for strictly positive cross sections.
+    ///
+    /// Refuses `SignPolicy::SignedInterference` unless the caller uses `expected_yield_signed`.
+    pub fn expected_yield(self, xsec: CrossSection) -> Result<f64> {
+        if xsec.is_signed() {
+            return Err(XsecError::SignedNormalizationRequired);
+        }
+        Ok(self.inv_pb * xsec.pb())
+    }
+
+    /// Expected event count with explicit handling for `SignPolicy::SignedInterference`.
+    pub fn expected_yield_signed(self, xsec: CrossSection, policy: SignedNormPolicy) -> f64 {
+        match policy {
+            SignedNormPolicy::AlgebraicSigned => self.inv_pb * xsec.pb(),
+            SignedNormPolicy::AbsoluteMagnitude => self.inv_pb * xsec.pb().abs(),
+        }
+    }
+}

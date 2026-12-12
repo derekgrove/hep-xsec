@@ -1,0 +1,25 @@
+# Cargo build artifacts
+/target/
+/python/target/
+Cargo.lock
+
+# Python & Maturin build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.so
+*.dylib
+*.pyd
+.pytest_cache/
+.ruff_cache/
+.venv/
+dist/
+wheels/
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/
+
+# Local internal planning / outreach docs (never committed to remote)
+docs/internal/

@@ -1,0 +1,28 @@
+hep-xsec
+Copyright (c) 2026 Derek Grove
+
+This project is dual-licensed under MIT OR Apache-2.0 for source code.
+Bundled physics reference data packs in `crates/hep-xsec-data` are licensed
+under Creative Commons Attribution 4.0 International (CC BY 4.0) or CC0 1.0
+as recorded in each pack's `license` field and `provenance/` transcription.
+
+Third-Party Data Attributions:
+
+1. Particle Data Group (PDG)
+   S. Navas et al. (Particle Data Group), Phys. Rev. D 110, 030001 (2024)
+   and 2025/2026 updates (https://pdg.lbl.gov/).
+   Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+   Contains extracted Standard Model W, Z, top, and tau branching ratios only.
+
+2. LHC Higgs Working Group (LHCHWG)
+   - Yellow Report 4: D. de Florian et al., CERN-2017-002-M, arXiv:1610.07922
+     (CC BY 4.0).
+   - Run 3 Ad Interim Recommendations: LHCHWG-2024-001, arXiv:2402.09955
+     (CC BY 4.0).
+
+3. LHC Top Working Group (LHCTopWG) & Underlying Primary Calculations
+   - M. Czakon and A. Mitov, "Top++: a program for the calculation of the
+     top-pair cross-section at hadron colliders", Comput. Phys. Commun. 185
+     (2014) 2930, arXiv:1112.5675.
+   - M. Czakon, P. Fiedler, and A. Mitov, Phys. Rev. Lett. 110 (2013) 252004,
+     arXiv:1303.6254.

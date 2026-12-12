@@ -1,0 +1,40 @@
+# Value-as-printed golden transcription ledger (checked by Phase-0 golden tests).
+# Every bundled value in `hep-xsec-data` MUST trace to a primary publication entry here.
+
+[[golden]]
+pack       = "lhc-top"
+edition    = "2022.07"
+process    = "lhc-top:ttbar"
+sqrt_s_tev = 13.0
+unit       = "pb"
+printed    = 833.9
+source_ref = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+
+[[golden]]
+pack       = "lhc-top"
+edition    = "2022.07"
+process    = "lhc-top:ttbar"
+sqrt_s_tev = 13.6
+unit       = "pb"
+printed    = 923.6
+source_ref = "LHCTopWG TtbarNNLO (Top++ 2.0, PDF4LHC21, m_t=172.5 GeV)"
+
+[[golden]]
+pack       = "lhc-higgs-wg"
+edition    = "yr4"
+process    = "lhc-higgs-wg:ggf"
+sqrt_s_tev = 13.0
+m_h        = 125.09
+unit       = "pb"
+printed    = 48.52
+source_ref = "LHCHWG YR4 CERN-2017-002-M (arXiv:1610.07922) Table B.1"
+
+[[golden]]
+pack       = "lhc-higgs-wg"
+edition    = "interim-2024"
+process    = "lhc-higgs-wg:ggf"
+sqrt_s_tev = 13.6
+m_h        = 125.09
+unit       = "pb"
+printed    = 52.17
+source_ref = "LHCHWG-2024-001 (arXiv:2402.09955) Table 1"

@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hep-xsec",
+    "crates/hep-xsec-data",
+    "xtask",
+]
+exclude = ["python"]
+default-members = [
+    "crates/hep-xsec",
+    "crates/hep-xsec-data",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+authors = ["Derek Grove <derek.william.grove@cern.ch>"]
+repository = "https://gitlab.cern.ch/dgrove/hep-xsec"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+hep-xsec = { path = "crates/hep-xsec", version = "0.1.0-alpha.0" }
+hep-xsec-data = { path = "crates/hep-xsec-data", version = "0.1.0-alpha.0" }
+libm = "0.2.16"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"
+thiserror = "2"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+
+[profile.release]
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,59 @@
+schema  = "xsec-pack/0"
+id      = "lhc-top"
+edition = "2022.07"
+license = "CC-BY-4.0"
+
+[[source]]
+key      = "Czakon:2013goa"
+doi      = "10.1103/PhysRevLett.110.252004"
+arxiv    = "1303.6254"
+see_also = "https://twiki.cern.ch/twiki/bin/view/LHCPhysics/TtbarNNLO"
+bibtex   = '''@article{Czakon:2013goa,
+  author  = {Czakon, Michal and Fiedler, Paul and Mitov, Alexander},
+  title   = {Total Top-Quark Pair-Production Cross Section at Hadron Colliders Through O(alpha_s^4)},
+  journal = {Phys. Rev. Lett.},
+  volume  = {110},
+  pages   = {252004},
+  year    = {2013},
+  eprint  = {1303.6254},
+  archivePrefix = {arXiv},
+  doi     = {10.1103/PhysRevLett.110.252004}
+}'''
+
+[[process]]
+id         = "ttbar"
+aliases    = ["order:tt"]
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", label = "NNLO+NNLL" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5 }
+ew         = "none"
+includes   = []
+source     = "Czakon:2013goa"
+unit       = "pb"
+value      = 833.9
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 30.0, up = 20.5, correlation = "top_ttbar_scale" }
+pdf_alphas = { down = 21.0, up = 21.0, correlation = "pdf4lhc21" }
+m_top      = { down = 22.5, up = 23.2, correlation = "m_top" }
+
+[[process]]
+id         = "ttbar"
+aliases    = ["order:tt"]
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", label = "NNLO+NNLL" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5 }
+ew         = "none"
+includes   = []
+source     = "Czakon:2013goa"
+unit       = "pb"
+value      = 923.6
+[process.unc]
+kind       = "abs"
+total_rule = "quadrature"
+scale      = { down = 33.4, up = 22.6, correlation = "top_ttbar_scale" }
+pdf_alphas = { down = 22.8, up = 22.8, correlation = "pdf4lhc21" }
+m_top      = { down = 24.6, up = 25.4, correlation = "m_top" }

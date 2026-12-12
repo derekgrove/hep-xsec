@@ -1,0 +1,79 @@
+schema        = "xsec-pack/0"
+id            = "lhc-higgs-wg"
+edition       = "yr4"
+license       = "CC-BY-4.0"
+superseded_by = "lhc-higgs-wg@r5-2026"
+
+[[source]]
+key      = "LHCHXSWG:2016yr4"
+doi      = "10.23731/CYRM-2017-002"
+arxiv    = "1610.07922"
+see_also = "https://twiki.cern.ch/twiki/bin/view/LHCPhysics/CERNYellowReportPageAt13TeV"
+bibtex   = '''@article{LHCHXSWG:2016yr4,
+  author  = {de Florian, D. and others},
+  collaboration = {LHC Higgs Cross Section Working Group},
+  title   = {Handbook of LHC Higgs Cross Sections: 4. Deciphering the Nature of the Higgs Sector},
+  year    = {2017},
+  eprint  = {1610.07922},
+  archivePrefix = {arXiv},
+  doi     = {10.23731/CYRM-2017-002}
+}'''
+
+[[process]]
+id         = "ggf"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", label = "N3LO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_30" }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHXSWG:2016yr4"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_ggf_scale", pdf_alphas = "pdf4lhc15" } }
+points     = [
+  [125.00, 48.58, 6.7, 4.6, 3.2, 3.2],
+  [125.09, 48.52, 6.7, 4.6, 3.2, 3.2],
+]
+
+# Explicit YR4 four-fermion BRs (never synthesize H->4l from H->ZZ * BR(Z->ll)^2!)
+[[br]]
+id        = "br_h_to_zz"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+columns   = ["m_h", "br", "total_down", "total_up"]
+unc       = { kind = "rel_percent", total_rule = "given" }
+points    = [
+  [125.00, 0.02619, 1.53, 1.53],
+  [125.09, 0.02641, 1.53, 1.53],
+]
+
+[[br]]
+id        = "br_h_to_4e"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+columns   = ["m_h", "br", "total_down", "total_up"]
+unc       = { kind = "rel_percent", total_rule = "given" }
+points    = [
+  [125.00, 0.00003252, 1.53, 1.53],
+  [125.09, 0.00003280, 1.53, 1.53],
+]
+
+[[br]]
+id        = "br_h_to_2e2mu"
+source    = "LHCHXSWG:2016yr4"
+br_source = "yr4"
+axes      = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp    = "linear"
+columns   = ["m_h", "br", "total_down", "total_up"]
+unc       = { kind = "rel_percent", total_rule = "given" }
+points    = [
+  [125.00, 0.00005914, 1.53, 1.53],
+  [125.09, 0.00005964, 1.53, 1.53],
+]

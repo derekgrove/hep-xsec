@@ -1,0 +1,73 @@
+schema        = "xsec-pack/0"
+id            = "lhc-higgs-wg"
+edition       = "interim-2024"
+license       = "CC-BY-4.0"
+superseded_by = "lhc-higgs-wg@r5-2026"
+
+[[source]]
+key    = "LHCHWG:2024interim"
+arxiv  = "2402.09955"
+bibtex = '''@techreport{LHCHWG:2024interim,
+  author        = {Karlberg, Alexander and others},
+  collaboration = {LHC Higgs Working Group},
+  title         = {Ad interim recommendations for the Higgs boson cross-sections at 13.6 TeV},
+  number        = {LHCHWG-2024-001},
+  year          = {2024},
+  eprint        = {2402.09955},
+  archivePrefix = {arXiv}
+}'''
+
+[[process]]
+id         = "ggf"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", label = "N3LO QCD + NLO EW (interim)" }
+inputs     = { pdf = "PDF4LHC15_nnlo_30" }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2024interim"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_ggf_scale", pdf_alphas = "pdf4lhc15" } }
+points     = [
+  [125.00, 52.23, 6.7, 4.6, 3.2, 3.2],
+  [125.09, 52.17, 6.7, 4.6, 3.2, 3.2],
+]
+
+[[process]]
+id         = "wph"
+sqrt_s_tev = 13.6
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_30" }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2024interim"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+points     = [
+  [125.00, 0.8889, 0.7, 0.4, 1.8, 1.8],
+]
+
+[[process]]
+id         = "wmh"
+sqrt_s_tev = 13.6
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC15_nnlo_30" }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2024interim"
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+columns    = ["m_h", "xsec", "scale_down", "scale_up", "pdf_alphas_down", "pdf_alphas_up"]
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_vh_scale", pdf_alphas = "pdf4lhc15" } }
+points     = [
+  [125.00, 0.5677, 0.7, 0.4, 1.8, 1.8],
+]
