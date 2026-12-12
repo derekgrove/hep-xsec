@@ -496,7 +496,7 @@ class TestLockAndCatalog(unittest.TestCase):
         self.assertEqual(cat_a.lock_sha256, cat_b.lock_sha256)
         self.assertEqual(
             cat_a.lock_sha256,
-            "b817e78cfebf5cb9ade92bd89a2ed838b85f31fcebf64ee55337ae37ce98b396",
+            "a04a682641efa617e4c3484b35022c720f3dc73a3b6fdd0ce9e6094b0384449a",
         )
         self.assertEqual(len(cat_a.lock_sha256), 64)
         self.assertEqual(cat_a.to_canonical_json(), cat_b.to_canonical_json())

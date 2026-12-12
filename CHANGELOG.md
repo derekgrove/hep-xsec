@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Complete `.pyi` stub coverage verified by AST reflection tests.
 - **Metadata:** Added `CHANGELOG.md` and `CITATION.cff` (CFF 1.2.0).
 
+### Fixed
+- `TheoryUnc::product_independent` now folds non-zero empty-component `TotalRule::Given` factors (such as `lhc-higgs-wg@yr4:bbh` or `pdg-br:w_to_lnu`) into an explicit `"total"` component in `unc.components` while preserving exact `given_total`, preventing downstream per-component consumers from dropping production or BR uncertainties. *(Existing `v0.1.0` `xsec-lock/0` files remain readable; newly compiled `v0.2.0` lockfiles multiplying empty-component `Given` entries carry the complete `unc.components` breakdown and corresponding updated `lock_sha256`.)*
+- `TheoryUnc::sum_processes` now preserves algebraic sign cancellation for correlated `SignedInterference` terms, enforces cross-pack correlation declarations on pre-coalesced `pdf`/`alphas` independently, and handles `TotalRule::Envelope` without inactive-component covariance inflation.
+- `export_table` (`--siunitx`) now emits `siunitx` v2/v3-safe `$\num{a} \pm \num{b}$` for symmetric uncertainties, escapes physics Greek/math Unicode cleanly for `pdflatex`, and fixes `format_sig_figs` carry across decade boundaries.
+
 ### Notes
 - The verified LHC Higgs Working Group Report 5 (`arXiv:2611.26281` / `LHCHWG-2026-005`) edition is documented in `docs/VERIFICATION.md` and queued for `v0.3.0` to preserve `v0.1.0`-compatible unpinned `lookup("lhc-higgs-wg:ggf", 13.6)` resolution.
 
