@@ -116,6 +116,7 @@ mod tests {
                 xsec_pb: Some(12.5),
                 generator_xsec_pb: Some(12.5),
                 factors: None,
+                deferred_recipe: None,
                 implied_k: Some(1.0),
                 unc: None,
                 overridden: false,

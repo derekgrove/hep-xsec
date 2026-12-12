@@ -32,8 +32,11 @@ pub enum XsecError {
         component: String,
     },
 
-    #[error("unknown process '{query}' (sqrt_s={sqrt_s_gev} GeV)")]
+    #[error("{}", format_unknown_process(.query, *.sqrt_s_gev))]
     UnknownProcess { query: String, sqrt_s_gev: u32 },
+
+    #[error("unknown branching ratio '{query}'")]
+    UnknownBranchingRatio { query: String },
 
     #[error("ambiguous alias '{alias}' matches multiple processes: {candidates:?}")]
     AmbiguousAlias {
@@ -99,3 +102,12 @@ pub enum XsecError {
 }
 
 pub type Result<T> = std::result::Result<T, XsecError>;
+
+fn format_unknown_process(query: &str, sqrt_s_gev: u32) -> String {
+    if sqrt_s_gev == 0 {
+        format!("unknown process '{query}'")
+    } else {
+        let tev = f64::from(sqrt_s_gev) / 1000.0;
+        format!("unknown process '{query}' at sqrt_s={tev} TeV ({sqrt_s_gev} GeV)")
+    }
+}

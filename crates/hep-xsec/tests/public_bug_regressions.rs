@@ -25,13 +25,18 @@
 //! 10. **BR closure (`XS012`), dataset partition overlap (`XS014`), unused inline suppression
 //!     (`XS018`), and stale pack edition (`XS017`)**.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hep_xsec::diff::{diff_locks, DiffFormat};
+use hep_xsec::export::{
+    export_csv_resolved, export_json, export_json_resolved, export_table, export_table_resolved,
+    ExportPayload, LatexOptions,
+};
 use hep_xsec::import::{campaign_matches, check_table_str, TableFormat};
 use hep_xsec::{
-    build_lock, AnalysisManifest, LintLevel, LintRule, LockFile, LockOptions, PyhfNormSys,
-    TheoryUnc, TotalRule, UncComponent, XsecError,
+    build_lock, AnalysisManifest, AsymRel, CrossSection, GlobPattern, LintLevel, LintRule,
+    LockFile, LockOptions, Pack, ProcessGrid, ProcessSumTerm, PyhfNormSys, SqrtSGeV, TheoryUnc,
+    TotalRule, UncComponent, XsecError,
 };
 
 const QCDB_CSV_FIXTURE: &str = include_str!("fixtures/table_synthetic_qcdb.csv");
@@ -731,4 +736,678 @@ allow_lints = [
         res.lint_report.has_rule(LintRule::StalePackEdition),
         "superseded lhc-higgs-wg@interim-2024 must trigger XS017 STALE_PACK_EDITION"
     );
+}
+
+// ============================================================================
+// Bug 11 [P-B1]: `product_independent` preserves Given/Linear/Envelope + BR^2 linear self-correlation
+// ============================================================================
+
+#[test]
+fn bug_11_product_independent_preserves_given_linear_envelope_and_br_squared_self_correlation() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let e13 = SqrtSGeV::from_tev(13.0).unwrap();
+    let e13p6 = SqrtSGeV::from_tev(13.6).unwrap();
+    let mh125 = BTreeMap::from([("m_h".to_string(), 125.0)]);
+
+    // (a) bbH (TotalRule::Given, ~24% down / ~20% up, empty components) x br_h_to_bb (components):
+    // MUST preserve bbH's ~24% uncertainty rather than silently dropping it!
+    let bbh = reg.lookup("lhc-higgs-wg:bbh", e13, &mh125).unwrap();
+    let (_, br_bb_rec) = reg.resolve_br("lhc-higgs-wg:br_h_to_bb").unwrap();
+    let (_, br_bb_unc) = br_bb_rec.evaluate(&mh125).unwrap();
+
+    let prod_bbh = TheoryUnc::product_independent(&[&bbh.eval.unc, &br_bb_unc]).unwrap();
+    let bbh_tot = bbh.eval.unc.total().unwrap();
+    let br_bb_tot = br_bb_unc.total().unwrap();
+    let got_tot = prod_bbh.total().unwrap();
+    let exp_dn = libm::sqrt(bbh_tot.down * bbh_tot.down + br_bb_tot.down * br_bb_tot.down);
+    let exp_up = libm::sqrt(bbh_tot.up * bbh_tot.up + br_bb_tot.up * br_bb_tot.up);
+    assert!(
+        (got_tot.down - exp_dn).abs() < 1e-12,
+        "bbH x BR(H->bb) down unc dropped: got {}, expected {exp_dn}",
+        got_tot.down
+    );
+    assert!(
+        (got_tot.up - exp_up).abs() < 1e-12,
+        "bbH x BR(H->bb) up unc dropped: got {}, expected {exp_up}",
+        got_tot.up
+    );
+    assert!(got_tot.down > 0.23, "bbH 24% error must be preserved");
+    assert!(!prod_bbh.components.is_empty());
+
+    // (b) ggF x br_h_to_4l (TotalRule::Given, 2.18%): MUST include the 2.18% BR error!
+    let ggf = reg.lookup("lhc-higgs-wg:ggf", e13p6, &mh125).unwrap();
+    let (_, br_4l_rec) = reg.resolve_br("lhc-higgs-wg:br_h_to_4l").unwrap();
+    let (_, br_4l_unc) = br_4l_rec.evaluate(&mh125).unwrap();
+    let prod_4l = TheoryUnc::product_independent(&[&ggf.eval.unc, &br_4l_unc]).unwrap();
+    let ggf_tot = ggf.eval.unc.total().unwrap();
+    let br_4l_tot = br_4l_unc.total().unwrap();
+    assert!(
+        (prod_4l.total().unwrap().down
+            - libm::sqrt(ggf_tot.down * ggf_tot.down + br_4l_tot.down * br_4l_tot.down))
+        .abs()
+            < 1e-12
+    );
+
+    // (c) Linear (HH -21.04% / +7.26%) x Quadrature factor: MUST NOT shrink Linear to Quadrature!
+    let hh_linear = TheoryUnc::new(
+        TotalRule::Linear,
+        None,
+        BTreeMap::from([
+            (
+                "scale".into(),
+                UncComponent::new(0.0504, 0.0226, None).unwrap(),
+            ),
+            (
+                "m_top".into(),
+                UncComponent::new(0.1600, 0.0500, None).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let prod_hh = TheoryUnc::product_independent(&[&hh_linear, &br_bb_unc]).unwrap();
+    let exp_hh_dn = libm::sqrt(0.2104 * 0.2104 + br_bb_tot.down * br_bb_tot.down);
+    assert!((prod_hh.total().unwrap().down - exp_hh_dn).abs() < 1e-12);
+
+    // (d) Envelope x Quadrature preserves Envelope max!
+    let env_unc = TheoryUnc::new(
+        TotalRule::Envelope,
+        None,
+        BTreeMap::from([
+            ("a".into(), UncComponent::new(0.10, 0.08, None).unwrap()),
+            ("b".into(), UncComponent::new(0.06, 0.05, None).unwrap()),
+        ]),
+    )
+    .unwrap();
+    let prod_env = TheoryUnc::product_independent(&[&env_unc, &br_bb_unc]).unwrap();
+    assert!(
+        (prod_env.total().unwrap().down
+            - libm::sqrt(0.10 * 0.10 + br_bb_tot.down * br_bb_tot.down))
+        .abs()
+            < 1e-12
+    );
+
+    // (e) Repeated identical BR (`br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]` for BR^2):
+    // 100% self-correlated -> relative BR uncertainty scales LINEARLY by 2x (NOT sqrt(2))!
+    let ttbar = reg
+        .lookup("lhc-top:ttbar", e13p6, &BTreeMap::new())
+        .unwrap();
+    let (_, w_lnu_rec) = reg.resolve_br("pdg-br:w_to_lnu").unwrap();
+    let (_, w_lnu_unc) = w_lnu_rec.evaluate(&BTreeMap::new()).unwrap();
+    let tt_tot = ttbar.eval.unc.total().unwrap();
+    let w_tot = w_lnu_unc.total().unwrap();
+
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_2L2Nu"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let locked = build_lock(&manifest, &reg, LockOptions::default())
+        .unwrap()
+        .lock;
+    let locked_tot = locked.payload.samples["TT_2L2Nu"]
+        .unc
+        .as_ref()
+        .unwrap()
+        .total()
+        .unwrap();
+    let exp_2x_dn = libm::sqrt(tt_tot.down * tt_tot.down + (2.0 * w_tot.down).powi(2));
+    let exp_2x_up = libm::sqrt(tt_tot.up * tt_tot.up + (2.0 * w_tot.up).powi(2));
+    assert!((locked_tot.down - exp_2x_dn).abs() < 1e-12);
+    assert!((locked_tot.up - exp_2x_up).abs() < 1e-12);
+
+    // scale_linear rejects negative / NaN factors cleanly.
+    assert!(w_lnu_unc.scale_linear(-1.0).is_err());
+    assert!(w_lnu_unc.scale_linear(f64::NAN).is_err());
+}
+
+// ============================================================================
+// Bug 12 [P-B2]: `sum_processes` handles single-top (`pdf_alphas` + `pdf`), `Given`, & mixed rules
+// ============================================================================
+
+#[test]
+fn bug_12_sum_processes_handles_single_top_pdf_coalescing_given_and_mixed_rules() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let e13p6 = SqrtSGeV::from_tev(13.6).unwrap();
+    let e13 = SqrtSGeV::from_tev(13.0).unwrap();
+
+    // (a) Bundled single-top t-chan + s-chan + tW: `pdf_alphas` + `pdf` both tagged `pdf4lhc21`
+    // MUST coalesce into `pdf_alphas` without crashing `validate()` and correlate linearly!
+    let tchan = reg
+        .lookup("lhc-top:single_top_tchan", e13p6, &BTreeMap::new())
+        .unwrap();
+    let schan = reg
+        .lookup("lhc-top:single_top_schan", e13p6, &BTreeMap::new())
+        .unwrap();
+    let tw = reg
+        .lookup("lhc-top:single_top_tw", e13p6, &BTreeMap::new())
+        .unwrap();
+
+    let (st_sum, st_unc) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: &tchan.pack.id,
+                xsec: tchan.eval.xsec,
+                unc: &tchan.eval.unc,
+            },
+            ProcessSumTerm {
+                pack_id: &schan.pack.id,
+                xsec: schan.eval.xsec,
+                unc: &schan.eval.unc,
+            },
+            ProcessSumTerm {
+                pack_id: &tw.pack.id,
+                xsec: tw.eval.xsec,
+                unc: &tw.eval.unc,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .expect("single-top t+s+tW sum must never fail validation");
+    assert!(st_unc.components.contains_key("pdf_alphas"));
+    assert!(!st_unc.components.contains_key("pdf"));
+    assert_eq!(
+        st_unc.components["pdf_alphas"].correlation.as_deref(),
+        Some("pdf4lhc21")
+    );
+    let expected_pdf_dn = (tchan.eval.xsec.pb() * tchan.eval.unc.components["pdf_alphas"].down
+        + schan.eval.xsec.pb() * schan.eval.unc.components["pdf"].down
+        + tw.eval.xsec.pb() * tw.eval.unc.components["pdf_alphas"].down)
+        / st_sum.pb();
+    assert!((st_unc.components["pdf_alphas"].down - expected_pdf_dn).abs() < 1e-12);
+
+    // (b) `ggf + bbh` at 13.0 TeV: empty-component `TotalRule::Given` (`bbh`) is NOT zeroed!
+    let mh125 = BTreeMap::from([("m_h".to_string(), 125.0)]);
+    let ggf = reg.lookup("lhc-higgs-wg:ggf", e13, &mh125).unwrap();
+    let bbh = reg.lookup("lhc-higgs-wg:bbh", e13, &mh125).unwrap();
+    let (h_sum, h_unc) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: &ggf.pack.id,
+                xsec: ggf.eval.xsec,
+                unc: &ggf.eval.unc,
+            },
+            ProcessSumTerm {
+                pack_id: &bbh.pack.id,
+                xsec: bbh.eval.xsec,
+                unc: &bbh.eval.unc,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert!(h_unc.components.contains_key("total"));
+    let exp_bbh_contrib = bbh.eval.xsec.pb() * bbh.eval.unc.total().unwrap().down / h_sum.pb();
+    assert!((h_unc.components["total"].down - exp_bbh_contrib).abs() < 1e-12);
+
+    // Cross-pack sum of empty-component Given terms MUST enforce cross-pack check on `"total"`!
+    let g_only = TheoryUnc::new(
+        TotalRule::Given,
+        Some(AsymRel::symmetric(0.10).unwrap()),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let cross_given = [
+        ProcessSumTerm {
+            pack_id: "pack-a",
+            xsec: CrossSection::from_pb(10.0).unwrap(),
+            unc: &g_only,
+        },
+        ProcessSumTerm {
+            pack_id: "pack-b",
+            xsec: CrossSection::from_pb(10.0).unwrap(),
+            unc: &g_only,
+        },
+    ];
+    assert!(matches!(
+        TheoryUnc::sum_processes(&cross_given, &BTreeSet::new()),
+        Err(XsecError::UncorrelatedCrossPackSum { ref component, .. }) if component == "total"
+    ));
+    let (_, declared_ok) =
+        TheoryUnc::sum_processes(&cross_given, &BTreeSet::from(["total".to_string()])).unwrap();
+    assert!((declared_ok.total().unwrap().down - (0.10 / libm::sqrt(2.0))).abs() < 1e-12);
+
+    // (c) Mixed Linear (HH) + Quadrature preserves Linear total (never shrinks to Quadrature)!
+    let hh_linear = TheoryUnc::new(
+        TotalRule::Linear,
+        None,
+        BTreeMap::from([
+            (
+                "scale".into(),
+                UncComponent::new(0.0504, 0.0226, None).unwrap(),
+            ),
+            (
+                "m_top".into(),
+                UncComponent::new(0.1600, 0.0500, None).unwrap(),
+            ),
+        ]),
+    )
+    .unwrap();
+    let vbf_quad = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([("pdf".into(), UncComponent::new(0.021, 0.021, None).unwrap())]),
+    )
+    .unwrap();
+    let (_, mix_unc) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "higgs",
+                xsec: CrossSection::from_pb(0.03105).unwrap(),
+                unc: &hh_linear,
+            },
+            ProcessSumTerm {
+                pack_id: "higgs",
+                xsec: CrossSection::from_pb(0.001726).unwrap(),
+                unc: &vbf_quad,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    let exp_mix_dn = libm::sqrt((0.03105 * 0.2104_f64).powi(2) + (0.001726 * 0.021_f64).powi(2))
+        / (0.03105 + 0.001726);
+    assert!((mix_unc.total().unwrap().down - exp_mix_dn).abs() < 1e-12);
+}
+
+// ============================================================================
+// Bug 13 [R-B1, R-B2]: Off-node recipe export, override preservation, zero transcendentals,
+// and deterministic `suppressed_lints` ordering
+// ============================================================================
+
+#[test]
+fn bug_13_off_node_deferred_recipe_override_and_zero_transcendentals_in_lock() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+
+    // (a) Off-node ggF (m_h=125.045) with BR + filter_eff, off-node override, CMS m_h=125.38
+    //     (exact ggF + off-node BR!), and generator-anchored sample with off-node BR!
+    let manifest_toml = r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ggF_gamgam_offnode"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+br = ["lhc-higgs-wg:br_h_to_gamgam"]
+filter_eff = 0.5
+generator = { xsec_pb = 0.059, source = "genxsec", matching = "none" }
+
+[[sample]]
+name = "ggF_offnode_overridden"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.045 }
+generator = { xsec_pb = 99.0, source = "genxsec", matching = "none" }
+
+[[sample]]
+name = "ggF_4l_cms_125p38"
+process = "lhc-higgs-wg:ggf"
+params = { m_h = 125.38 }
+br = ["lhc-higgs-wg:br_h_to_4l"]
+generator = { xsec_pb = 0.00667, source = "genxsec", matching = "none" }
+
+[[sample]]
+name = "Gen_Hto4l_offnode_br"
+params = { m_h = 125.38 }
+br = ["lhc-higgs-wg:br_h_to_4l"]
+filter_eff = 0.8
+k_factor = 1.1
+generator = { xsec_pb = 52.0, source = "genxsec", matching = "none", includes = ["matching"] }
+
+[[override]]
+sample = "ggF_offnode_overridden"
+set = { xsec_pb = 99.0 }
+reason = "Explicit off-node override test"
+source = "AN-2026-002"
+"#;
+
+    let manifest = AnalysisManifest::from_toml_str(manifest_toml).unwrap();
+    let res = build_lock(&manifest, &reg, LockOptions::default()).unwrap();
+    assert_eq!(res.lint_report.denied_count(), 0);
+    let samples = &res.lock.payload.samples;
+
+    // 1. Off-node ggF x BR x filter_eff: zero transcendentals in lock (`xsec_pb = None`, `unc = None`),
+    //    `deferred_recipe` persisted!
+    let s_gg = &samples["ggF_gamgam_offnode"];
+    assert!(!s_gg.exact_node);
+    assert!(s_gg.xsec_pb.is_none());
+    assert!(s_gg.factors.is_none());
+    assert!(s_gg.implied_k.is_none());
+    assert!(s_gg.unc.is_none());
+    assert!(s_gg.deferred_recipe.is_some());
+
+    // 2. Override on off-node sample: materialized as exact literal `99.0 pb` with zero transcendentals!
+    let s_ov = &samples["ggF_offnode_overridden"];
+    assert!(s_ov.overridden);
+    assert!(s_ov.exact_node);
+    assert_eq!(s_ov.xsec_pb, Some(99.0));
+    assert!(s_ov.factors.is_none());
+    assert!(s_ov.unc.is_none());
+    assert!(s_ov.deferred_recipe.is_none());
+
+    // 3. CMS m_h=125.38: ggF is exact in interim-2024, but br_h_to_4l is off-node in yr4 ->
+    //    MUST set exact_node = false so zero libm::exp floats enter xsec-lock/0!
+    let s_cms = &samples["ggF_4l_cms_125p38"];
+    assert!(!s_cms.exact_node);
+    assert!(s_cms.xsec_pb.is_none());
+    assert!(s_cms.unc.is_none());
+    assert!(s_cms.deferred_recipe.is_some());
+
+    // 4. Generator-anchored sample with off-node BR: also exact_node = false, preserves `m_h` param!
+    let s_gen = &samples["Gen_Hto4l_offnode_br"];
+    assert!(!s_gen.exact_node);
+    assert!(s_gen.xsec_pb.is_none());
+    assert_eq!(s_gen.params.get("m_h"), Some(&125.38));
+    assert!(s_gen.deferred_recipe.is_some());
+
+    // Resolved JSON export reconstructs EVERY sample accurately (never 52 pb instead of 0.059 pb!).
+    let exp_json = export_json_resolved(&res.lock, &reg).unwrap();
+    let payload: ExportPayload = serde_json::from_str(&exp_json).unwrap();
+    assert_eq!(payload.samples.len(), 4);
+    let by_name: BTreeMap<&str, _> = payload
+        .samples
+        .iter()
+        .map(|r| (r.name.as_str(), r))
+        .collect();
+
+    let r_gg = by_name["ggF_gamgam_offnode"];
+    assert!(
+        (r_gg.xsec_pb - 0.0592).abs() < 0.002,
+        "expected ~0.0592 pb for ggF*BR(gamgam)*0.5, got {}",
+        r_gg.xsec_pb
+    );
+    assert!((r_gg.implied_k.unwrap() - 1.0).abs() < 0.05);
+    let f_gg = r_gg.factors.as_ref().unwrap();
+    assert!((f_gg.sigma_pb - 52.20).abs() < 0.05);
+    assert!((f_gg.br - 0.00227).abs() < 1e-4);
+    assert!((f_gg.filter_eff - 0.5).abs() < 1e-12);
+    assert!(r_gg.unc_down_rel.unwrap() > 0.05);
+
+    let r_ov = by_name["ggF_offnode_overridden"];
+    assert_eq!(r_ov.xsec_pb, 99.0);
+    // Unresolved export_json ALSO preserves the override!
+    let exact_payload: ExportPayload =
+        serde_json::from_str(&export_json(&res.lock).unwrap()).unwrap();
+    assert_eq!(exact_payload.samples.len(), 1);
+    assert_eq!(exact_payload.samples[0].xsec_pb, 99.0);
+
+    let r_cms = by_name["ggF_4l_cms_125p38"];
+    assert!((r_cms.xsec_pb - 0.00667).abs() < 1e-4);
+
+    let r_gen = by_name["Gen_Hto4l_offnode_br"];
+    let (_, br_4l_rec) = reg.resolve_br("lhc-higgs-wg:br_h_to_4l").unwrap();
+    let (br_4l_val, _) = br_4l_rec
+        .evaluate(&BTreeMap::from([("m_h".into(), 125.38)]))
+        .unwrap();
+    assert!((r_gen.xsec_pb - (52.0 * br_4l_val * 0.8 * 1.1)).abs() < 1e-12);
+
+    // CSV & LaTeX resolved exports also include the resolved values and override.
+    let csv = export_csv_resolved(&res.lock, &reg).unwrap();
+    assert_eq!(csv.lines().count(), 1 + 4);
+    let tex = export_table_resolved(&res.lock, Some(&reg), &LatexOptions::default()).unwrap();
+    assert!(tex.contains("BR") && tex.contains("Filter eff."));
+    assert!(tex.contains("99.00"));
+    let tex_exact = export_table(&res.lock, &LatexOptions::default()).unwrap();
+    assert!(tex_exact.contains("99.00"));
+
+    // (b) Swapping declaration order of samples with `allow_lints` MUST produce bit-identical lock_sha256!
+    let sup_a = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Alpha"
+process = "lhc-top:ttbar"
+allow_lints = [{ rule = "XS010", reason = "No witness A" }]
+[[sample]]
+name = "Beta"
+process = "lhc-top:ttbar"
+allow_lints = [{ rule = "XS010", reason = "No witness B" }]
+"#,
+    )
+    .unwrap();
+    let sup_b = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Beta"
+process = "lhc-top:ttbar"
+allow_lints = [{ rule = "XS010", reason = "No witness B" }]
+[[sample]]
+name = "Alpha"
+process = "lhc-top:ttbar"
+allow_lints = [{ rule = "XS010", reason = "No witness A" }]
+"#,
+    )
+    .unwrap();
+    let lock_sup_a = build_lock(&sup_a, &reg, LockOptions::default())
+        .unwrap()
+        .lock;
+    let lock_sup_b = build_lock(&sup_b, &reg, LockOptions::default())
+        .unwrap()
+        .lock;
+    assert_eq!(lock_sup_a.lock_sha256, lock_sup_b.lock_sha256);
+    assert_eq!(
+        lock_sup_a.to_canonical_json().unwrap(),
+        lock_sup_b.to_canonical_json().unwrap()
+    );
+    assert_eq!(lock_sup_a.payload.suppressed_lints[0].sample, "Alpha");
+    assert_eq!(lock_sup_a.payload.suppressed_lints[1].sample, "Beta");
+}
+
+// ============================================================================
+// Bug 14 [R-M1, R-M2, R-M4, R-M7, R-m1..m4]: Manifest/Lock/Pack/Glob hardening
+// ============================================================================
+
+#[test]
+fn bug_14_multi_campaign_xs012_pack_validation_deny_unknown_fields_and_edge_guards() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+
+    // (a) [R-M2] Multi-campaign Run 3 (Summer22 + Summer22EE) exclusive ttbar MUST NOT false-fire XS012!
+    let multi_camp = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+packs = ["lhc-top@2022.07", "pdg-br"]
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TTtoLNu2Q_22"
+campaign = "Summer22"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_qq"]
+multiplicity = 2.0
+generator = { xsec_pb = 405.0, source = "genxsec", matching = "none" }
+
+[[sample]]
+name = "TTto4Q_22"
+campaign = "Summer22"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_qq", "pdg-br:w_to_qq"]
+generator = { xsec_pb = 419.0, source = "genxsec", matching = "none" }
+
+[[sample]]
+name = "TTtoLNu2Q_22EE"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_qq"]
+multiplicity = 2.0
+generator = { xsec_pb = 405.0, source = "genxsec", matching = "none" }
+
+[[sample]]
+name = "TTto4Q_22EE"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_qq", "pdg-br:w_to_qq"]
+generator = { xsec_pb = 419.0, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_mc = build_lock(
+        &multi_camp,
+        &reg,
+        LockOptions {
+            strict: true,
+            ..LockOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!res_mc.lint_report.has_rule(LintRule::BrClosure));
+    assert_eq!(res_mc.lint_report.denied_count(), 0);
+
+    // (b) [R-M1] Unknown pack in `manifest.packs` MUST fail loudly!
+    let missing_pack = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+packs = ["nonexistent@9999"]
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+generator = { xsec_pb = 1.0, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let err = build_lock(&missing_pack, &reg, LockOptions::default()).unwrap_err();
+    assert!(matches!(err, XsecError::InvalidAnalysis(ref msg) if msg.contains("nonexistent@9999")));
+
+    // (c) [R-M4] Injecting an unknown JSON key inside `payload` MUST be rejected by `LockFile::from_json_str`!
+    let canon = res_mc.lock.to_canonical_json().unwrap();
+    let injected = canon.replacen("\"payload\":{", "\"payload\":{\"injected_evil\":true,", 1);
+    assert!(LockFile::from_json_str(&injected).is_err());
+
+    // Unknown field inside `BrTerm::Literal` MUST be rejected!
+    let bad_br_lit = r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+br = [{ value = 0.5, source = "manual", typo_field = 123 }]
+generator = { xsec_pb = 1.0, source = "genxsec", matching = "none" }
+"#;
+    assert!(AnalysisManifest::from_toml_str(bad_br_lit).is_err());
+
+    // (d) [R-M7] Sparse 7D `interp = "none"` grid with <= 0 coordinate on Log axis loads directly into DiscreteND!
+    let pack_7d = r#"
+schema = "xsec-pack/0"
+id = "sparse-7d"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "Test:2026"
+
+[[process]]
+id = "susy_7d"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "Test:2026"
+unit = "pb"
+interp = "none"
+axes = [
+  { name = "m1", scale = "log" },
+  { name = "m2", scale = "log" },
+  { name = "m3", scale = "linear" },
+  { name = "m4", scale = "linear" },
+  { name = "m5", scale = "linear" },
+  { name = "m6", scale = "linear" },
+  { name = "m7", scale = "linear" },
+]
+columns = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "xsec"]
+points = [
+  [1000.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.1234],
+]
+"#;
+    let parsed_7d = Pack::from_toml_str(pack_7d, |_| None).unwrap();
+    assert!(matches!(
+        parsed_7d.processes[0].grid,
+        ProcessGrid::DiscreteND(_)
+    ));
+
+    // (e) [R-m2] Individual factor validation, empty edition/license, negative expect_rel_tol!
+    let two_neg_factors = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TwoNeg"
+filter_eff = -0.5
+k_factor = -2.0
+generator = { xsec_pb = 10.0, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        build_lock(&two_neg_factors, &reg, LockOptions::default()),
+        Err(XsecError::InvalidValue {
+            field: "filter_eff",
+            ..
+        })
+    ));
+
+    let empty_ed = r#"
+schema = "xsec-pack/0"
+id = "empty-ed"
+edition = ""
+license = "CC0-1.0"
+"#;
+    assert!(Pack::from_toml_str(empty_ed, |_| None).is_err());
+
+    let empty_lic = r#"
+schema = "xsec-pack/0"
+id = "empty-lic"
+edition = "2026.01"
+license = "   "
+"#;
+    assert!(Pack::from_toml_str(empty_lic, |_| None).is_err());
+
+    let neg_tol = r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "S1"
+generator = { xsec_pb = 1.0, source = "genxsec", matching = "none" }
+[[override]]
+sample = "S1"
+set = { xsec_pb = 2.0 }
+expect = { xsec_pb = 1.0 }
+expect_rel_tol = -0.01
+reason = "bad tol"
+source = "test"
+"#;
+    assert!(matches!(
+        AnalysisManifest::from_toml_str(neg_tol),
+        Err(XsecError::InvalidValue {
+            field: "expect_rel_tol",
+            ..
+        })
+    ));
+
+    // (f) [R-m4] Glob brace expansion cap rejects pathological exponential patterns cleanly.
+    let pathological = "{a,b}".repeat(15); // 2^15 = 32768 > 4096
+    assert!(GlobPattern::parse(&pathological).is_err());
+
+    // (g) [R-m1] UnknownBranchingRatio and UnknownProcess error messages omit sqrt_s=0 GeV and show TeV.
+    let br_err = reg.resolve_br("pdg-br:nonexistent").unwrap_err();
+    assert!(matches!(br_err, XsecError::UnknownBranchingRatio { .. }));
+    assert!(!br_err.to_string().contains("sqrt_s=0"));
+    let proc_err = reg
+        .resolve_process("lhc-top:nonexistent", SqrtSGeV::from_tev(13.6).unwrap())
+        .unwrap_err();
+    assert!(proc_err.to_string().contains("13.6 TeV"));
 }

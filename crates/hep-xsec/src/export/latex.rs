@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 
 use crate::error::Result;
 use crate::export::bib::bibtex_cite_key;
-use crate::export::json::resolve_off_node_eval;
+use crate::export::json::resolve_off_node_sample;
 use crate::lock::{LockFile, LockedFactors, LockedSample, PackRegistry};
 use crate::unc::AsymRel;
 
@@ -156,19 +156,17 @@ pub fn export_table_resolved(
             .any(|r| r.sample.generator_xsec_pb.is_some()),
         k_factor: resolved.iter().any(|r| {
             r.implied_k.is_some()
-                || r.sample.factors.as_ref().is_some_and(|f| {
+                || r.factors.as_ref().is_some_and(|f| {
                     (f.k_factor - 1.0).abs() > 1e-12 || (f.k_ew - 1.0).abs() > 1e-12
                 })
         }),
         br: resolved.iter().any(|r| {
-            r.sample
-                .factors
+            r.factors
                 .as_ref()
                 .is_some_and(|f| (f.br - 1.0).abs() > 1e-12)
         }),
         filter_eff: resolved.iter().any(|r| {
-            r.sample
-                .factors
+            r.factors
                 .as_ref()
                 .is_some_and(|f| (f.filter_eff - 1.0).abs() > 1e-12)
         }),
@@ -202,6 +200,7 @@ pub fn export_table_resolved(
 struct PreparedRow<'a> {
     sample: &'a LockedSample,
     xsec_pb: Option<f64>,
+    factors: Option<LockedFactors>,
     unc_total: Option<AsymRel>,
     implied_k: Option<f64>,
     cite_keys: Vec<String>,
@@ -310,23 +309,25 @@ fn prepare_rows<'a>(
 ) -> Result<Vec<PreparedRow<'a>>> {
     let mut out = Vec::with_capacity(lock.payload.samples.len());
     for sample in lock.payload.samples.values() {
-        let (xsec_pb, eval_unc, implied_k) = if let Some(xs) = sample.xsec_pb {
-            (Some(xs), None, sample.implied_k)
-        } else if let Some(reg) = registry {
-            if let Some(eval) = resolve_off_node_eval(sample, reg)? {
-                let xs = eval.xsec.pb();
-                let ik = sample.implied_k.or_else(|| {
-                    sample
-                        .generator_xsec_pb
-                        .filter(|&g| g.is_finite() && g != 0.0)
-                        .map(|g| xs / g)
-                });
-                (Some(xs), Some(eval.unc), ik)
+        let (xsec_pb, factors, eval_unc, implied_k) = if let Some(xs) = sample.xsec_pb {
+            (Some(xs), sample.factors.clone(), None, sample.implied_k)
+        } else if !sample.overridden {
+            if let Some(reg) = registry {
+                if let Some(resolved) = resolve_off_node_sample(sample, reg)? {
+                    (
+                        Some(resolved.xsec_pb),
+                        Some(resolved.factors),
+                        resolved.unc,
+                        resolved.implied_k,
+                    )
+                } else {
+                    (None, sample.factors.clone(), None, sample.implied_k)
+                }
             } else {
-                (None, None, sample.implied_k)
+                (None, sample.factors.clone(), None, sample.implied_k)
             }
         } else {
-            (None, None, sample.implied_k)
+            (None, sample.factors.clone(), None, sample.implied_k)
         };
 
         let unc_total = match sample.unc.as_ref().or(eval_unc.as_ref()) {
@@ -345,6 +346,7 @@ fn prepare_rows<'a>(
         out.push(PreparedRow {
             sample,
             xsec_pb,
+            factors,
             unc_total,
             implied_k,
             cite_keys,
@@ -474,7 +476,7 @@ fn render_latex(
             let mark = footnote_marker(idx);
             let _ = writeln!(
                 &mut out,
-                "\\multicolumn{{{ncols}}}{{l}}{{\\footnotesize\\textsuperscript{{{mark}}} {}}} \\\\",
+                "\\multicolumn{{{ncols}}}{{p{{0.92\\linewidth}}}}{{\\footnotesize\\textsuperscript{{{mark}}} {}}} \\\\",
                 escape_latex(note)
             );
         }
@@ -558,7 +560,7 @@ fn render_latex(
             }
 
             if cols.k_factor {
-                let k_val = effective_k_value(r.implied_k, r.sample.factors.as_ref());
+                let k_val = effective_k_value(r.implied_k, r.factors.as_ref());
                 let k_cell = match k_val {
                     Some(k) => format_factor_latex(k, opts.siunitx),
                     None => "--".to_string(),
@@ -567,7 +569,7 @@ fn render_latex(
             }
 
             if cols.br {
-                let br_cell = match &r.sample.factors {
+                let br_cell = match &r.factors {
                     Some(f) if (f.br - 1.0).abs() > 1e-12 => {
                         format_scalar_latex(f.br, opts.siunitx)
                     }
@@ -578,7 +580,7 @@ fn render_latex(
             }
 
             if cols.filter_eff {
-                let fe_cell = match &r.sample.factors {
+                let fe_cell = match &r.factors {
                     Some(f) if (f.filter_eff - 1.0).abs() > 1e-12 => {
                         format_scalar_latex(f.filter_eff, opts.siunitx)
                     }
@@ -746,7 +748,7 @@ fn render_markdown(
             }
 
             if cols.k_factor {
-                let k_val = effective_k_value(r.implied_k, r.sample.factors.as_ref());
+                let k_val = effective_k_value(r.implied_k, r.factors.as_ref());
                 let k_cell = match k_val {
                     Some(k) => format!("{k:.3}"),
                     None => "-".to_string(),
@@ -755,7 +757,7 @@ fn render_markdown(
             }
 
             if cols.br {
-                let br_cell = match &r.sample.factors {
+                let br_cell = match &r.factors {
                     Some(f) if (f.br - 1.0).abs() > 1e-12 => format_sig_figs(f.br, 4),
                     Some(_) => "1".to_string(),
                     None => "-".to_string(),
@@ -764,7 +766,7 @@ fn render_markdown(
             }
 
             if cols.filter_eff {
-                let fe_cell = match &r.sample.factors {
+                let fe_cell = match &r.factors {
                     Some(f) if (f.filter_eff - 1.0).abs() > 1e-12 => {
                         format_sig_figs(f.filter_eff, 4)
                     }
@@ -845,31 +847,60 @@ fn round_consistent(val: f64, unc: Option<AsymRel>) -> RoundedValue {
     };
 
     let use_sci = (val.abs() > 0.0 && (val.abs() >= 1.0e6 || val.abs() < 1.0e-3)) || u_min < 1.0e-4;
-    let (sci_exp, scale) = if use_sci {
+    let (mut sci_exp, scale) = if use_sci {
         let p = libm::floor(libm::log10(val.abs().max(u_min))) as i32;
         (Some(p), libm::pow(10.0, f64::from(-p)))
     } else {
         (None, 1.0)
     };
 
-    let s_val = val * scale;
-    let s_up = abs_up * scale;
-    let s_dn = abs_dn * scale;
-    let s_umin = u_min * scale;
+    let mut s_val = val * scale;
+    let mut s_up = abs_up * scale;
+    let mut s_dn = abs_dn * scale;
+    let mut s_umin = u_min * scale;
 
-    let u_exp = libm::floor(libm::log10(s_umin)) as i32;
-    let step_exp = u_exp - 1;
+    let compute_step_exp = |u: f64| -> i32 {
+        let u_exp = libm::floor(libm::log10(u)) as i32;
+        let initial_step_exp = (u_exp - 1).max(-12);
+        let initial_step = libm::pow(10.0, f64::from(initial_step_exp));
+        let r_u = normalize_zero(round_to_step(u, initial_step));
+        if r_u > 0.0 {
+            let new_u_exp = libm::floor(libm::log10(r_u * (1.0 + 1e-12))) as i32;
+            if new_u_exp > u_exp {
+                return (new_u_exp - 1).max(-12);
+            }
+        }
+        initial_step_exp
+    };
+
+    let mut step_exp = compute_step_exp(s_umin);
+    let mut step = libm::pow(10.0, f64::from(step_exp));
+
+    let mut r_val = normalize_zero(round_to_step(s_val, step));
+    let mut r_up = normalize_zero(round_to_step(s_up, step));
+    let mut r_dn = normalize_zero(round_to_step(s_dn, step));
+
+    // Handle scientific-notation mantissa carry (e.g. 9.9996 -> 10.000 => 1.000 x 10^(p+1)).
+    if let Some(p) = sci_exp {
+        if r_val.abs() >= 10.0 - 1e-12 {
+            sci_exp = Some(p + 1);
+            s_val *= 0.1;
+            s_up *= 0.1;
+            s_dn *= 0.1;
+            s_umin *= 0.1;
+            step_exp = compute_step_exp(s_umin);
+            step = libm::pow(10.0, f64::from(step_exp));
+            r_val = normalize_zero(round_to_step(s_val, step));
+            r_up = normalize_zero(round_to_step(s_up, step));
+            r_dn = normalize_zero(round_to_step(s_dn, step));
+        }
+    }
+
     let decimals = if step_exp < 0 {
-        (-step_exp).min(6) as usize
+        (-step_exp) as usize
     } else {
         0
     };
-    let eff_step_exp = if step_exp < -6 { -6 } else { step_exp };
-    let step = libm::pow(10.0, f64::from(eff_step_exp));
-
-    let r_val = normalize_zero(round_to_step(s_val, step));
-    let r_up = normalize_zero(round_to_step(s_up, step));
-    let r_dn = normalize_zero(round_to_step(s_dn, step));
 
     RoundedValue {
         central: format!("{r_val:.decimals$}"),
@@ -898,10 +929,16 @@ fn round_plain(val: f64) -> RoundedValue {
     }
     let abs = val.abs();
     if !(1.0e-3..1.0e6).contains(&abs) {
-        let p = libm::floor(libm::log10(abs)) as i32;
-        let mant = val * libm::pow(10.0, f64::from(-p));
+        let mut p = libm::floor(libm::log10(abs)) as i32;
+        let mut mant = val * libm::pow(10.0, f64::from(-p));
+        let rounded_mant = normalize_zero(round_to_step(mant, 1e-3));
+        if rounded_mant.abs() >= 10.0 - 1e-12 {
+            p += 1;
+            mant = val * libm::pow(10.0, f64::from(-p));
+        }
+        let final_mant = normalize_zero(round_to_step(mant, 1e-3));
         return RoundedValue {
-            central: format!("{mant:.3}"),
+            central: format!("{final_mant:.3}"),
             up: None,
             down: None,
             sci_exp: Some(p),
@@ -927,7 +964,10 @@ fn format_xsec_latex(val: f64, unc: Option<AsymRel>, siunitx: bool) -> String {
         }
         (Some(up), Some(dn), Some(p)) if up == dn => {
             if siunitx {
-                format!("\\num{{{} \\pm {} e{p}}}", rv.central, up)
+                format!(
+                    "$(\\num{{{}}} \\pm \\num{{{}}}) \\times 10^{{{p}}}$",
+                    rv.central, up
+                )
             } else {
                 format!("$({} \\pm {}) \\times 10^{{{p}}}$", rv.central, up)
             }
@@ -1056,15 +1096,22 @@ fn footnote_marker(mut idx: usize) -> String {
 }
 
 fn escape_md(s: &str) -> String {
-    s.replace('|', "\\|").replace('\n', " ")
+    s.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('_', "\\_")
+        .replace('\n', " ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "bundled-packs")]
     use crate::export::bib::{cited_keys, export_bibtex};
-    use crate::lock::{build_lock, LockOptions, LockPayload, LockedFactors};
+    #[cfg(feature = "bundled-packs")]
+    use crate::lock::{build_lock, LockOptions};
+    use crate::lock::{LockPayload, LockedFactors};
     use crate::process::{Order, QcdOrder};
+    #[cfg(feature = "bundled-packs")]
     use crate::sample::AnalysisManifest;
     use crate::unc::{TheoryUnc, TotalRule};
 
@@ -1104,6 +1151,39 @@ mod tests {
         assert_eq!(asym_md, "52.2 +2.9 / -3.9");
         let sym_md = format_xsec_markdown(923.6, Some(AsymRel::symmetric(4.37 / 923.6).unwrap()));
         assert_eq!(sym_md, "923.6 +/- 4.4");
+
+        // [P-M5] siunitx scientific-notation symmetric error must NOT emit invalid `\num{a \pm b e-5}`.
+        let sym_sci_si = format_xsec_latex(
+            1.23e-5,
+            Some(AsymRel::symmetric(0.15 / 1.23).unwrap()),
+            true,
+        );
+        assert_eq!(
+            sym_sci_si,
+            "$(\\num{1.23} \\pm \\num{0.15}) \\times 10^{-5}$"
+        );
+
+        // [P-M5] Tiny relative uncertainty must NOT be clamped to 0.000000.
+        let tiny_unc = format_xsec_latex(100.0, Some(AsymRel::symmetric(1e-7).unwrap()), false);
+        assert_eq!(tiny_unc, "$(1.00000000 \\pm 0.00000010) \\times 10^{2}$");
+
+        // [P-m2] Rounding carry on u_min keeps 2 sig figs (never 3 sig figs).
+        let carry_1 =
+            format_xsec_latex(50.0, Some(AsymRel::symmetric(0.996 / 50.0).unwrap()), false);
+        assert_eq!(carry_1, "$50.0 \\pm 1.0$");
+        let carry_10 = format_xsec_latex(
+            100.0,
+            Some(AsymRel::symmetric(9.99 / 100.0).unwrap()),
+            false,
+        );
+        assert_eq!(carry_10, "$100 \\pm 10$");
+
+        // [P-m2] round_plain scientific mantissa carry normalizes 10.000e6 -> 1.000e7.
+        let plain_carry = format_scalar_latex(9.9996e6, false);
+        assert_eq!(plain_carry, "$1.000 \\times 10^{7}$");
+
+        // [P-m4] Markdown escaping escapes underscores so sample names don't italicize.
+        assert_eq!(escape_md("TT_2L2Nu_22EE"), "TT\\_2L2Nu\\_22EE");
     }
 
     #[test]
@@ -1137,6 +1217,7 @@ mod tests {
                         k_factor: 1.0,
                         k_ew: 1.0,
                     }),
+                    deferred_recipe: None,
                     implied_k: if with_extras { Some(1.113) } else { None },
                     unc: Some(
                         TheoryUnc::new(

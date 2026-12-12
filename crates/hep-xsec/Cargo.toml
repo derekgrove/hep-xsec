@@ -26,6 +26,22 @@ name = "hep-xsec"
 path = "src/bin/hep-xsec.rs"
 required-features = ["cli"]
 
+[[test]]
+name = "phase0_invariants"
+required-features = ["bundled-packs"]
+
+[[test]]
+name = "public_provenance_audit"
+required-features = ["bundled-packs"]
+
+[[test]]
+name = "public_physics_verification"
+required-features = ["bundled-packs"]
+
+[[test]]
+name = "public_bug_regressions"
+required-features = ["bundled-packs"]
+
 [dependencies]
 hep-xsec-data = { workspace = true, optional = true }
 libm.workspace = true

@@ -65,6 +65,18 @@ impl Pack {
             });
         }
         validate_slug(&raw.id)?;
+        if raw.edition.trim().is_empty() {
+            return Err(XsecError::InvalidPack {
+                pack: raw.id,
+                reason: "edition must be non-empty".to_string(),
+            });
+        }
+        if raw.license.trim().is_empty() {
+            return Err(XsecError::InvalidPack {
+                pack: raw.id,
+                reason: "license must be non-empty".to_string(),
+            });
+        }
 
         let mut sources = BTreeMap::new();
         for src in raw.sources {
@@ -381,6 +393,12 @@ where
             let xs: Vec<f64> = parsed.iter().map(|(c, _)| c[0]).collect();
             let data: Vec<GridDatum> = parsed.into_iter().map(|(_, d)| d).collect();
             ProcessGrid::Grid1D(Grid1D::new(rp.axes[0].clone(), rp.interp, xs, data)?)
+        } else if rp.interp == InterpMethod::None {
+            ProcessGrid::DiscreteND(DiscreteGrid::from_points(
+                &id.to_string(),
+                rp.axes,
+                &parsed,
+            )?)
         } else {
             let rect = RectilinearGrid::try_from_points(
                 &id.to_string(),
@@ -388,24 +406,16 @@ where
                 rp.interp,
                 &parsed,
             )?;
-            if rp.interp == InterpMethod::None || !rect.is_complete_tensor() {
-                if rp.interp != InterpMethod::None && !rect.is_complete_tensor() {
-                    // Sparse/triangular N-D grid: in v0.1 only exact node lookup (`interp = "none"`) is supported.
-                    return Err(XsecError::InvalidPack {
-                        pack: pack_id.to_string(),
-                        reason: format!(
-                            "process '{id}' is not a full tensor grid; set interp = 'none' for exact node lookup (scattered 2D interpolation is scheduled for v0.3)"
-                        ),
-                    });
-                }
-                ProcessGrid::DiscreteND(DiscreteGrid::from_points(
-                    &id.to_string(),
-                    rp.axes,
-                    &parsed,
-                )?)
-            } else {
-                ProcessGrid::RectilinearND(rect)
+            if !rect.is_complete_tensor() {
+                // Sparse/triangular N-D grid: in v0.1 only exact node lookup (`interp = "none"`) is supported.
+                return Err(XsecError::InvalidPack {
+                    pack: pack_id.to_string(),
+                    reason: format!(
+                        "process '{id}' is not a full tensor grid; set interp = 'none' for exact node lookup (scattered 2D interpolation is scheduled for v0.3)"
+                    ),
+                });
             }
+            ProcessGrid::RectilinearND(rect)
         }
     };
 

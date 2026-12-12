@@ -255,7 +255,7 @@ impl LockDiff {
         if self.any_must_reskim {
             let _ = writeln!(
                 &mut out,
-                "> **WARNING: MUST RESKIM** — one or more samples have non-positive/non-finite cross sections, sign flips, or exactness changes and cannot be reweighted in-place.\n"
+                "> **WARNING: MUST RESKIM** — one or more samples have non-positive/non-finite cross sections, sign flips, energy/dataset/campaign changes, or unresolved off-node/exactness changes and cannot be reweighted in-place.\n"
             );
         }
         if self.is_empty() {
@@ -457,10 +457,24 @@ fn pair_must_reskim(old: &LockedSample, new: &LockedSample) -> bool {
     if sample_has_invalid_weight(old) || sample_has_invalid_weight(new) {
         return true;
     }
+    if old.sqrt_s_gev != new.sqrt_s_gev
+        || old.dataset != new.dataset
+        || old.campaign != new.campaign
+    {
+        return true;
+    }
     if old.exact_node != new.exact_node {
         return true;
     }
     if old.xsec_pb.is_some() != new.xsec_pb.is_some() {
+        return true;
+    }
+    if old.xsec_pb.is_none()
+        && new.xsec_pb.is_none()
+        && (old.params != new.params
+            || old.process != new.process
+            || old.deferred_recipe != new.deferred_recipe)
+    {
         return true;
     }
     if let (Some(ox), Some(nx)) = (old.xsec_pb, new.xsec_pb) {
@@ -517,6 +531,7 @@ mod tests {
                 k_factor: 1.0,
                 k_ew: 1.0,
             }),
+            deferred_recipe: None,
             implied_k: Some(1.0),
             unc: None,
             overridden: false,
@@ -764,5 +779,85 @@ mod tests {
         let json = diff.format(DiffFormat::Json).unwrap();
         let roundtrip: LockDiff = serde_json::from_str(&json).unwrap();
         assert_eq!(roundtrip, diff);
+    }
+
+    #[test]
+    fn diff_flags_must_reskim_on_energy_dataset_campaign_and_off_node_changes() {
+        use crate::lock::DeferredRecipe;
+
+        // 1. Center-of-mass energy change (13.0 TeV -> 13.6 TeV).
+        let mut s_energy_old = make_sample("TT_energy", Some(833.9));
+        s_energy_old.sqrt_s_gev = 13000;
+        let s_energy_new = make_sample("TT_energy", Some(923.6));
+
+        // 2. Underlying dataset change.
+        let mut s_ds_old = make_sample("TT_ds", Some(923.6));
+        s_ds_old.dataset = Some("/TT_v1/NANOAODSIM".into());
+        let mut s_ds_new = s_ds_old.clone();
+        s_ds_new.dataset = Some("/TT_v2/NANOAODSIM".into());
+
+        // 3. Campaign change (Summer22 -> Summer22EE).
+        let mut s_camp_old = make_sample("TT_camp", Some(923.6));
+        s_camp_old.campaign = Some("Summer22".into());
+        let mut s_camp_new = s_camp_old.clone();
+        s_camp_new.campaign = Some("Summer22EE".into());
+
+        // 4. Both unresolved off-node with changed params.
+        let mut s_off_params_old = make_sample("ggF_off_params", None);
+        s_off_params_old.exact_node = false;
+        s_off_params_old.params.insert("m_h".into(), 125.04);
+        let mut s_off_params_new = s_off_params_old.clone();
+        s_off_params_new.params.insert("m_h".into(), 125.05);
+
+        // 5. Both unresolved off-node with changed deferred_recipe.
+        let mut s_off_recipe_old = make_sample("ggF_off_recipe", None);
+        s_off_recipe_old.exact_node = false;
+        s_off_recipe_old.deferred_recipe = Some(DeferredRecipe {
+            br: vec![],
+            filter_eff: 0.5,
+            multiplicity: 1.0,
+            k_factor: 1.0,
+            k_ew: 1.0,
+        });
+        let mut s_off_recipe_new = s_off_recipe_old.clone();
+        s_off_recipe_new.deferred_recipe = Some(DeferredRecipe {
+            br: vec![],
+            filter_eff: 0.75,
+            multiplicity: 1.0,
+            k_factor: 1.0,
+            k_ew: 1.0,
+        });
+
+        let old = make_lock(
+            BTreeMap::new(),
+            vec![
+                s_energy_old,
+                s_ds_old,
+                s_camp_old,
+                s_off_params_old,
+                s_off_recipe_old,
+            ],
+        );
+        let new = make_lock(
+            BTreeMap::new(),
+            vec![
+                s_energy_new,
+                s_ds_new,
+                s_camp_new,
+                s_off_params_new,
+                s_off_recipe_new,
+            ],
+        );
+
+        let diff = diff_locks(&old, &new);
+        assert!(diff.any_must_reskim);
+        assert_eq!(diff.samples.len(), 5);
+        for s in &diff.samples {
+            assert!(
+                s.must_reskim,
+                "sample '{}' must flag must_reskim = true",
+                s.name
+            );
+        }
     }
 }
