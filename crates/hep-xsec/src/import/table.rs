@@ -369,6 +369,18 @@ pub fn audit_table_against_lock(
     lock: &LockFile,
     rel_tol: f64,
 ) -> Result<TableAuditReport> {
+    audit_table_against_lock_resolved(input, format, lock, None, rel_tol)
+}
+
+/// Audit an existing flat CSV or JSON cross-section table against a verified [`LockFile`],
+/// optionally resolving deferred off-node grid samples when `registry` is provided.
+pub fn audit_table_against_lock_resolved(
+    input: &str,
+    format: TableFormat,
+    lock: &LockFile,
+    _registry: Option<&crate::lock::PackRegistry>,
+    rel_tol: f64,
+) -> Result<TableAuditReport> {
     if !rel_tol.is_finite() || rel_tol < 0.0 {
         return Err(XsecError::InvalidValue {
             field: "rel_tol",

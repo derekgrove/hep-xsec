@@ -198,6 +198,15 @@ pub enum Derivation {
         unit: XsecUnit,
         value: f64,
     },
+    /// Dimensionless or external-unit literal term (e.g. luminosity in `pb^-1`, `sum_gen_weights`).
+    Literal {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit_label: Option<String>,
+        value: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 impl Derivation {
@@ -212,7 +221,8 @@ impl Derivation {
             | Self::UnitConversion { value, .. }
             | Self::GeneratorAnchor { value, .. }
             | Self::Imported { value, .. }
-            | Self::Override { value, .. } => *value,
+            | Self::Override { value, .. }
+            | Self::Literal { value, .. } => *value,
         }
     }
 
@@ -227,6 +237,7 @@ impl Derivation {
             | Self::Imported { unit, .. } => *unit,
             Self::UnitConversion { to, .. } => Some(*to),
             Self::GeneratorAnchor { unit, .. } | Self::Override { unit, .. } => Some(*unit),
+            Self::Literal { .. } => None,
         }
     }
 
@@ -243,9 +254,10 @@ impl Derivation {
             Self::Override { base, .. } => {
                 base.as_deref().is_some_and(Self::contains_interpolation)
             }
-            Self::Transcribed { .. } | Self::GeneratorAnchor { .. } | Self::Imported { .. } => {
-                false
-            }
+            Self::Transcribed { .. }
+            | Self::GeneratorAnchor { .. }
+            | Self::Imported { .. }
+            | Self::Literal { .. } => false,
         }
     }
 
@@ -273,7 +285,8 @@ impl Derivation {
         let (recomputed, tol) = match self {
             Self::Transcribed { value, .. }
             | Self::GeneratorAnchor { value, .. }
-            | Self::Imported { value, .. } => (*value, 1e-12),
+            | Self::Imported { value, .. }
+            | Self::Literal { value, .. } => (*value, 1e-12),
             Self::Override { value, base, .. } => {
                 if let Some(base_node) = base {
                     let _ = base_node.recompute_value()?;
@@ -675,6 +688,24 @@ impl Derivation {
                     });
                 }
             }
+            Self::Literal {
+                label,
+                unit_label,
+                value,
+                note,
+            } => {
+                let val_str = match unit_label {
+                    Some(u) => format!("{value} {u}"),
+                    None => format!("{value}"),
+                };
+                rows.push(VarRow {
+                    variable: label.clone(),
+                    value: val_str,
+                    origin: note
+                        .clone()
+                        .unwrap_or_else(|| "declared numeric input".to_string()),
+                });
+            }
         }
     }
 
@@ -948,6 +979,18 @@ impl Derivation {
                     format_val_with_unit(*value, Some(*unit))
                 ),
             ),
+            Self::Literal {
+                label,
+                unit_label,
+                value,
+                ..
+            } => {
+                let rhs = match unit_label {
+                    Some(u) => format!("{value} {u}"),
+                    None => format!("{value}"),
+                };
+                (label.clone(), rhs)
+            }
         }
     }
 
@@ -1213,6 +1256,18 @@ impl Derivation {
                     format_val_latex(*value, Some(*unit))
                 ),
             ),
+            Self::Literal {
+                label,
+                unit_label,
+                value,
+                ..
+            } => {
+                let rhs = match unit_label {
+                    Some(u) => format!("{value}\\,\\mathrm{{{}}}", escape_latex(u)),
+                    None => format!("{value}"),
+                };
+                (format!("\\mathrm{{{}}}", escape_latex(label)), rhs)
+            }
         }
     }
 }
@@ -1498,6 +1553,31 @@ impl ExplainReport {
             let _ = writeln!(&mut out, "\\end{{tabular}}");
         }
         out
+    }
+
+    /// Build a verified [`ExplainReport`] directly from a [`crate::unc::ProcessSumResult`].
+    pub fn from_process_sum(
+        title: impl Into<String>,
+        sqrt_s_tev: Option<f64>,
+        sum: crate::unc::ProcessSumResult,
+        sources: BTreeMap<String, SourceEntry>,
+        lock_sha256: Option<String>,
+        packs: BTreeMap<String, LockedPackRef>,
+    ) -> Result<Self> {
+        Self::from_derivation(
+            title,
+            sqrt_s_tev,
+            sum.derivation,
+            Some(sum.unc_derivation),
+            sources,
+            lock_sha256,
+            packs,
+        )
+    }
+
+    /// Render a `pdflatex`-ready LaTeX appendix subsection block (`\begin{align*}` + variable/source table).
+    pub fn render_latex_appendix_block(&self) -> String {
+        self.render_latex()
     }
 
     /// Serialize this explanation report to pretty-printed JSON with `"schema": "xsec-explain/unstable"`.

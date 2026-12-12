@@ -615,3 +615,54 @@ pub struct ProcessSumTerm<'a> {
     pub xsec: CrossSection,
     pub unc: &'a TheoryUnc,
 }
+
+/// One term with full [`crate::provenance::Derivation`] provenance for [`TheoryUnc::sum_processes_with_provenance`].
+pub struct ProvenanceSumTerm<'a> {
+    pub pack_id: &'a str,
+    pub xsec: CrossSection,
+    pub unc: &'a TheoryUnc,
+    pub derivation: &'a crate::provenance::Derivation,
+}
+
+/// Combined cross section, correlated uncertainty, and self-verifying `Derivation::Sum` provenance.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcessSumResult {
+    pub xsec: CrossSection,
+    pub unc: TheoryUnc,
+    pub derivation: crate::provenance::Derivation,
+    pub unc_derivation: crate::provenance::UncDerivation,
+}
+
+impl TheoryUnc {
+    /// Combine processes via [`Self::sum_processes`] and emit a verified [`crate::provenance::Derivation::Sum`]
+    /// plus correlation-tag uncertainty breakdown in [`ProcessSumResult`].
+    pub fn sum_processes_with_provenance(
+        terms: &[ProvenanceSumTerm<'_>],
+        declared_cross_pack_tags: &BTreeSet<String>,
+    ) -> Result<ProcessSumResult> {
+        let plain: Vec<ProcessSumTerm<'_>> = terms
+            .iter()
+            .map(|t| ProcessSumTerm {
+                pack_id: t.pack_id,
+                xsec: t.xsec,
+                unc: t.unc,
+            })
+            .collect();
+        let (xsec, unc) = Self::sum_processes(&plain, declared_cross_pack_tags)?;
+        let deriv_terms = terms.iter().map(|t| t.derivation.clone()).collect();
+        let derivation = crate::provenance::Derivation::Sum {
+            terms: deriv_terms,
+            unit: Some(crate::units::XsecUnit::Pb),
+            value: xsec.pb(),
+        };
+        let _ = derivation.recompute_value()?;
+        let unc_derivation = crate::provenance::UncDerivation::from_theory_unc(&unc, Vec::new())?;
+        Ok(ProcessSumResult {
+            xsec,
+            unc,
+            derivation,
+            unc_derivation,
+        })
+    }
+}

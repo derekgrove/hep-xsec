@@ -16,8 +16,8 @@ pub use susy_wg::{
     import_susy_wg_json, import_susy_wg_json_with_meta, SusyPackOutput, SusyWgFormat,
 };
 pub use table::{
-    audit_table_against_lock, check_table_str, TableAuditReport, TableAuditRow, TableAuditStatus,
-    TableCheckReport, TableFinding, TableFormat, TableRow,
+    audit_table_against_lock, audit_table_against_lock_resolved, check_table_str, TableAuditReport,
+    TableAuditRow, TableAuditStatus, TableCheckReport, TableFinding, TableFormat, TableRow,
 };
 pub use xsdb::{campaign_matches, parse_xsdb_json, XsdbIssue, XsdbRecord, XsdbSanitizeReport};
 

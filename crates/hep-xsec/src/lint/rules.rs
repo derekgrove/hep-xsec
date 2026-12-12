@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::sample::LintLevel;
 
-/// Stable lint rule identifiers (`XS001`..`XS019`) matching RFC §5.
+/// Stable lint rule identifiers (`XS001`..`XS021`) matching RFC §5 and v0.2 ledger checks.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LintRule {
@@ -45,6 +45,10 @@ pub enum LintRule {
     UnusedSuppression,
     #[serde(rename = "XS019")]
     ProvenanceLocatorMissing,
+    #[serde(rename = "XS020")]
+    NegativeWeightSumTrap,
+    #[serde(rename = "XS021")]
+    NonUniformWeightSumEqualsRaw,
 }
 
 impl LintRule {
@@ -68,6 +72,8 @@ impl LintRule {
         Self::StalePackEdition,
         Self::UnusedSuppression,
         Self::ProvenanceLocatorMissing,
+        Self::NegativeWeightSumTrap,
+        Self::NonUniformWeightSumEqualsRaw,
     ];
 
     pub fn from_token(token: &str) -> Option<Self> {
@@ -95,6 +101,8 @@ impl LintRule {
             Self::StalePackEdition => "XS017",
             Self::UnusedSuppression => "XS018",
             Self::ProvenanceLocatorMissing => "XS019",
+            Self::NegativeWeightSumTrap => "XS020",
+            Self::NonUniformWeightSumEqualsRaw => "XS021",
         }
     }
 
@@ -119,6 +127,8 @@ impl LintRule {
             Self::StalePackEdition => "STALE_PACK_EDITION",
             Self::UnusedSuppression => "UNUSED_SUPPRESSION",
             Self::ProvenanceLocatorMissing => "PROVENANCE_LOCATOR_MISSING",
+            Self::NegativeWeightSumTrap => "NEGATIVE_WEIGHT_SUM_TRAP",
+            Self::NonUniformWeightSumEqualsRaw => "NON_UNIFORM_WEIGHT_SUM_EQUALS_RAW",
         }
     }
 
@@ -130,7 +140,8 @@ impl LintRule {
             | Self::RoutingAmbiguity
             | Self::EnergyMismatch
             | Self::OverrideBaseDrift
-            | Self::UnusedOverride => LintLevel::Deny,
+            | Self::UnusedOverride
+            | Self::NegativeWeightSumTrap => LintLevel::Deny,
             Self::ImpliedKImplausible
             | Self::RawLheNormalization
             | Self::ProvenanceIncomplete
@@ -139,7 +150,8 @@ impl LintRule {
             | Self::MonotonicityOutlier
             | Self::DatasetOverlapDoubleCount
             | Self::UnusedSuppression
-            | Self::ProvenanceLocatorMissing => LintLevel::Warn,
+            | Self::ProvenanceLocatorMissing
+            | Self::NonUniformWeightSumEqualsRaw => LintLevel::Warn,
             Self::MissingChargeConjugate | Self::MixedInputScheme | Self::StalePackEdition => {
                 LintLevel::Info
             }

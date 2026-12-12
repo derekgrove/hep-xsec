@@ -83,6 +83,18 @@ pub enum XsecError {
     #[error("invalid lockfile: {0}")]
     InvalidLock(String),
 
+    #[error("invalid normalization ledger: {0}")]
+    InvalidLedger(String),
+
+    #[error("ledger lock_sha256 mismatch: ledger pins '{expected}', lockfile has '{actual}'")]
+    LedgerLockMismatch { expected: String, actual: String },
+
+    #[error("reweight blocked for {count} sample(s) requiring reskim: {samples:?}")]
+    ReweightBlocked { count: usize, samples: Vec<String> },
+
+    #[error("export failed: {0}")]
+    ExportError(String),
+
     #[error("invalid ATLAS PMG database at line {line}: {reason}")]
     InvalidPmg { line: usize, reason: String },
 

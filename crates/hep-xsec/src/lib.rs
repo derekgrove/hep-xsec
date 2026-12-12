@@ -100,11 +100,13 @@ pub mod export;
 pub mod glob;
 pub mod import;
 pub mod interp;
+pub mod ledger;
 pub mod lint;
 pub mod lock;
 pub mod pack;
 pub mod process;
 pub mod provenance;
+pub mod reweight;
 pub mod sample;
 pub mod unc;
 pub mod units;
@@ -112,6 +114,11 @@ pub mod units;
 pub use error::{Result, XsecError};
 pub use glob::{CapturePattern, GlobPattern};
 pub use interp::{DiscreteGrid, Grid1D, RectilinearGrid};
+pub use ledger::{
+    build_ledger, CorrelatedYieldShift, EraLumiSpec, LedgerBuildResult, LedgerManifest,
+    LedgerOptions, LedgerSample, LedgerSampleInput, LumiWeight, NormLedger, NormLedgerPayload,
+    YieldShift,
+};
 pub use lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
 pub use lock::{
     build_lock, lock_strict_checked, DeferredBracket1D, DeferredBrackets, DeferredRecipe,
@@ -127,12 +134,19 @@ pub use process::{
 pub use provenance::{
     Derivation, DerivedOp, EntryOrigin, ExplainReport, ProductFactor, SourceKind, UncDerivation,
 };
+pub use reweight::{
+    plan_ledger_reweight, plan_reweight, ReskimReason, ReweightEntry, ReweightKind, ReweightPlan,
+    ReweightStatus,
+};
 pub use sample::{
     AnalysisDefaults, AnalysisManifest, BrLiteral, BrTerm, FamilySpec, GeneratorWitness, LintLevel,
     LintSuppression, MatchingScheme, MonotonicityExpect, OverrideSpec, OverrideValue, RouteRule,
     SampleSpec,
 };
-pub use unc::{AsymRel, ProcessSumTerm, PyhfNormSys, TheoryUnc, TotalRule, UncComponent, UncKind};
+pub use unc::{
+    AsymRel, ProcessSumResult, ProcessSumTerm, ProvenanceSumTerm, PyhfNormSys, TheoryUnc,
+    TotalRule, UncComponent, UncKind,
+};
 pub use units::{CrossSection, LumiUnit, Luminosity, SignPolicy, SignedNormPolicy, XsecUnit};
 
 /// Mount all immutable reference packs shipped inside `hep-xsec-data` (when `bundled-packs` feature is enabled).

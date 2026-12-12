@@ -37,6 +37,18 @@ pub enum LatexUnits {
     Auto,
 }
 
+/// Rounding rule for cross-section and uncertainty formatting in [`export_table`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LatexRounding {
+    /// Fixed 2-significant-digit uncertainty rounding (v0.1 default).
+    #[default]
+    SigFig2,
+    /// Particle Data Group Rule-354 rounding (2 digits for 100..=354, 1 digit for 355..=949,
+    /// round up to 1000 keeping 2 digits for 950..=999) while preserving consistent asymmetric precision.
+    Pdg354,
+}
+
 /// Configuration for the Analysis Note table exporter ([`export_table`]).
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,8 +56,10 @@ pub struct LatexOptions {
     pub format: LatexTableFormat,
     pub group_by: LatexGroupBy,
     pub units: LatexUnits,
+    pub rounding: LatexRounding,
     pub siunitx: bool,
     pub longtable: bool,
+    pub provenance_appendix: bool,
     pub caption: Option<String>,
 }
 
@@ -69,6 +83,11 @@ impl LatexOptions {
         self
     }
 
+    pub fn with_rounding(mut self, rounding: LatexRounding) -> Self {
+        self.rounding = rounding;
+        self
+    }
+
     pub fn with_siunitx(mut self, siunitx: bool) -> Self {
         self.siunitx = siunitx;
         self
@@ -76,6 +95,11 @@ impl LatexOptions {
 
     pub fn with_longtable(mut self, longtable: bool) -> Self {
         self.longtable = longtable;
+        self
+    }
+
+    pub fn with_provenance_appendix(mut self, provenance_appendix: bool) -> Self {
+        self.provenance_appendix = provenance_appendix;
         self
     }
 
@@ -91,8 +115,10 @@ impl Default for LatexOptions {
             format: LatexTableFormat::Latex,
             group_by: LatexGroupBy::None,
             units: LatexUnits::Auto,
+            rounding: LatexRounding::SigFig2,
             siunitx: false,
             longtable: false,
+            provenance_appendix: false,
             caption: None,
         }
     }
@@ -1353,6 +1379,7 @@ source = "ARC Review Note"
             siunitx: true,
             longtable: true,
             caption: Some("Run 3 signal & background samples (100% checked)".into()),
+            ..LatexOptions::default()
         };
         let tex = export_table(lock, &opts).unwrap();
 
@@ -1409,6 +1436,7 @@ source = "ARC Review Note"
             siunitx: false,
             longtable: false,
             caption: None,
+            ..LatexOptions::default()
         };
         let md = export_table(lock, &md_opts).unwrap();
         assert!(md.contains(&lock.lock_sha256));
