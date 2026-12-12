@@ -15,12 +15,13 @@ const SHA256_HEX_PATTERN: &str = "^[0-9a-f]{64}$";
 pub fn generate_schemas(check_only: bool) -> Result<usize, Box<dyn Error>> {
     let root = repo_root()?;
     let schemas_dir = root.join("schemas");
-    let specs: [(&str, Value); 5] = [
+    let specs: [(&str, Value); 6] = [
         ("xsec-pack-0.schema.json", build_pack_schema()),
         ("xsec-analysis-0.schema.json", build_analysis_schema()),
         ("xsec-lock-0.schema.json", build_lock_schema()),
         ("xsec-export-0.schema.json", build_export_schema()),
         ("xsec-ledger-0.schema.json", build_ledger_schema()),
+        ("xsec-reweight-0.schema.json", build_reweight_schema()),
     ];
 
     if !check_only {
@@ -580,6 +581,14 @@ fn def_lint_level() -> Value {
     })
 }
 
+fn def_matching_scheme() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["none", "mlm", "fxfx", "ckkw", "unknown"],
+        "default": "unknown"
+    })
+}
+
 fn def_lint_suppression() -> Value {
     json!({
         "type": "object",
@@ -587,7 +596,12 @@ fn def_lint_suppression() -> Value {
         "additionalProperties": false,
         "properties": {
             "rule": { "type": "string", "minLength": 1 },
-            "reason": { "type": "string", "minLength": 1 }
+            "reason": { "type": "string", "minLength": 1 },
+            "sample": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional sample scope (when omitted, applies to the enclosing sample or globally in a ledger)."
+            }
         }
     })
 }
@@ -665,11 +679,7 @@ fn def_analysis_defs() -> Value {
         "ChargeConjugate": def_charge_conjugate(),
         "IncludeTag": def_include_tag(),
         "LintLevel": def_lint_level(),
-        "MatchingScheme": {
-            "type": "string",
-            "enum": ["none", "mlm", "fxfx", "ckkw", "unknown"],
-            "default": "unknown"
-        },
+        "MatchingScheme": def_matching_scheme(),
         "MonotonicityExpect": {
             "type": "string",
             "enum": ["decreasing", "increasing"]
@@ -800,7 +810,7 @@ fn build_analysis_schema() -> Value {
             "defaults": { "$ref": "#/$defs/AnalysisDefaults" },
             "lint": {
                 "type": "object",
-                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name.",
+                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS024`) or rule name.",
                 "additionalProperties": { "$ref": "#/$defs/LintLevel" }
             },
             "route": {
@@ -873,6 +883,7 @@ fn def_lock_defs() -> Value {
         "XsecUnit": def_xsec_unit(),
         "AxisScale": def_axis_scale(),
         "InterpMethod": def_interp_method(),
+        "MatchingScheme": def_matching_scheme(),
         "LockedPackRef": def_locked_pack_ref(),
         "LockedTerm": {
             "type": "object",
@@ -886,7 +897,8 @@ fn def_lock_defs() -> Value {
                 "unit": { "$ref": "#/$defs/XsecUnit" },
                 "power": { "type": "integer", "default": 1 },
                 "locator": { "type": "string", "minLength": 1 },
-                "printed": { "type": "string", "minLength": 1 }
+                "printed": { "type": "string", "minLength": 1 },
+                "matching": { "$ref": "#/$defs/MatchingScheme" }
             }
         },
         "DeferredBracket1D": {
@@ -1096,7 +1108,13 @@ fn def_era_lumi_spec() -> Value {
         "additionalProperties": false,
         "properties": {
             "lumi": { "type": "number", "exclusiveMinimum": 0 },
-            "unit": { "$ref": "#/$defs/LumiUnit" }
+            "unit": { "$ref": "#/$defs/LumiUnit" },
+            "sqrt_s_tev": {
+                "type": "number",
+                "minimum": 0.05,
+                "maximum": 200.0,
+                "description": "Optional center-of-mass energy in TeV cross-checked against samples assigned to this era."
+            }
         }
     })
 }
@@ -1161,7 +1179,7 @@ fn def_ledger_manifest() -> Value {
             },
             "lints": {
                 "type": "object",
-                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name (e.g. `XS020`, `XS021`).",
+                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS024`) or rule name (e.g. `XS020`..`XS024`).",
                 "additionalProperties": { "$ref": "#/$defs/LintLevel" }
             },
             "suppress": {
@@ -1388,5 +1406,437 @@ fn build_ledger_schema() -> Value {
             { "$ref": "#/$defs/NormLedger" }
         ],
         "$defs": def_ledger_defs()
+    })
+}
+
+fn def_value_space() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["log", "linear"],
+        "default": "log",
+        "description": "Value-space domain in which grid interpolation is performed (`log` for positive cross sections, `linear` for signed interference tables)."
+    })
+}
+
+fn def_product_factor() -> Value {
+    json!({
+        "type": "object",
+        "required": ["role", "label", "power", "node"],
+        "additionalProperties": false,
+        "properties": {
+            "role": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
+            "power": { "type": "integer" },
+            "node": { "$ref": "#/$defs/Derivation" }
+        }
+    })
+}
+
+fn def_derivation() -> Value {
+    json!({
+        "description": "Self-verifying mathematical derivation tree (`Derivation`).",
+        "oneOf": [
+            {
+                "type": "object",
+                "required": ["kind", "pack_id", "edition", "entry_id", "coords", "source_key", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "transcribed" },
+                    "pack_id": { "type": "string" },
+                    "edition": { "type": "string" },
+                    "entry_id": { "type": "string" },
+                    "coords": { "type": "object", "additionalProperties": { "type": "number" } },
+                    "source_key": { "type": "string" },
+                    "locator": { "type": "string" },
+                    "printed": { "type": "string" },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" },
+                    "symbol": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "pack_id", "edition", "entry_id", "op", "inputs", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "derived" },
+                    "pack_id": { "type": "string" },
+                    "edition": { "type": "string" },
+                    "entry_id": { "type": "string" },
+                    "op": { "$ref": "#/$defs/DerivedOp" },
+                    "factor": { "type": "number" },
+                    "inputs": { "type": "array", "items": { "$ref": "#/$defs/Derivation" } },
+                    "note": { "type": "string" },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" },
+                    "symbol": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "pack_id", "edition", "entry_id", "method", "axis", "query", "scale", "t", "lower", "upper", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "interpolated" },
+                    "pack_id": { "type": "string" },
+                    "edition": { "type": "string" },
+                    "entry_id": { "type": "string" },
+                    "method": { "$ref": "#/$defs/InterpMethod" },
+                    "axis": { "type": "string" },
+                    "query": { "type": "number" },
+                    "scale": { "$ref": "#/$defs/AxisScale" },
+                    "t": { "type": "number" },
+                    "lower": { "$ref": "#/$defs/Derivation" },
+                    "upper": { "$ref": "#/$defs/Derivation" },
+                    "pchip_slopes": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "minItems": 2,
+                        "maxItems": 2
+                    },
+                    "value_space": { "$ref": "#/$defs/ValueSpace" },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" },
+                    "symbol": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "factors", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "product" },
+                    "factors": { "type": "array", "items": { "$ref": "#/$defs/ProductFactor" } },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "terms", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "sum" },
+                    "terms": { "type": "array", "items": { "$ref": "#/$defs/Derivation" } },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "from", "to", "factor", "inner", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "unit_conversion" },
+                    "from": { "$ref": "#/$defs/XsecUnit" },
+                    "to": { "$ref": "#/$defs/XsecUnit" },
+                    "factor": { "type": "number" },
+                    "inner": { "$ref": "#/$defs/Derivation" },
+                    "value": { "type": "number" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "sample", "source", "matching", "includes", "unit", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "generator_anchor" },
+                    "sample": { "type": "string" },
+                    "source": { "type": "string" },
+                    "matching": { "$ref": "#/$defs/MatchingScheme" },
+                    "includes": { "type": "array", "items": { "$ref": "#/$defs/IncludeTag" } },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "pack_id", "edition", "entry_id", "file", "sha256", "location", "importer", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "imported" },
+                    "pack_id": { "type": "string" },
+                    "edition": { "type": "string" },
+                    "entry_id": { "type": "string" },
+                    "file": { "type": "string" },
+                    "sha256": { "type": "string", "pattern": SHA256_HEX_PATTERN },
+                    "location": { "type": "string" },
+                    "importer": { "type": "string" },
+                    "transform": { "type": "string" },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "sample", "reason", "source", "unit", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "override" },
+                    "sample": { "type": "string" },
+                    "reason": { "type": "string" },
+                    "source": { "type": "string" },
+                    "base": { "$ref": "#/$defs/Derivation" },
+                    "unit": { "$ref": "#/$defs/XsecUnit" },
+                    "value": { "type": "number" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "label", "value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "literal" },
+                    "label": { "type": "string" },
+                    "unit_label": { "type": "string" },
+                    "value": { "type": "number" },
+                    "note": { "type": "string" }
+                }
+            }
+        ]
+    })
+}
+
+fn def_reskim_reason() -> Value {
+    json!({
+        "description": "Explicit reason why a sample transition cannot be safely reweighted and requires a reskim.",
+        "oneOf": [
+            {
+                "type": "object",
+                "required": ["kind", "old_sqrt_s_gev", "new_sqrt_s_gev"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "energy_changed" },
+                    "old_sqrt_s_gev": { "type": "integer", "minimum": 50, "maximum": 200000 },
+                    "new_sqrt_s_gev": { "type": "integer", "minimum": 50, "maximum": 200000 }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old", "new"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "dataset_changed" },
+                    "old": { "type": ["string", "null"] },
+                    "new": { "type": ["string", "null"] }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old", "new"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "campaign_changed" },
+                    "old": { "type": ["string", "null"] },
+                    "new": { "type": ["string", "null"] }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old", "new"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "era_changed" },
+                    "old": { "type": ["string", "null"] },
+                    "new": { "type": ["string", "null"] }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old_signed", "new_signed"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "sign_policy_changed" },
+                    "old_signed": { "type": "boolean" },
+                    "new_signed": { "type": "boolean" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old_value", "new_value"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "sign_flip_or_non_positive" },
+                    "old_value": { "type": "number" },
+                    "new_value": { "type": "number" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "sample_removed" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "sample_added" }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "support_changed" },
+                    "reason": { "type": "string", "minLength": 1 }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old_n_events_raw", "new_n_events_raw"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "mc_events_changed" },
+                    "old_n_events_raw": { "type": "integer", "minimum": 1 },
+                    "new_n_events_raw": { "type": "integer", "minimum": 1 }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "identity_unverifiable" },
+                    "reason": { "type": "string", "minLength": 1 }
+                }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old_sum_gen_weights", "new_sum_gen_weights"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "sum_gen_weights_changed" },
+                    "old_sum_gen_weights": { "type": "number" },
+                    "new_sum_gen_weights": { "type": "number" }
+                }
+            }
+        ]
+    })
+}
+
+fn def_reweight_entry() -> Value {
+    json!({
+        "type": "object",
+        "description": "Per-sample reweighting scale factor and safety verdict.",
+        "required": ["name", "status", "must_reskim"],
+        "additionalProperties": false,
+        "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "status": { "$ref": "#/$defs/ReweightStatus" },
+            "old_value": { "type": "number" },
+            "new_value": { "type": "number" },
+            "scale_factor": { "type": "number", "exclusiveMinimum": 0 },
+            "must_reskim": { "type": "boolean" },
+            "reasons": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/ReskimReason" }
+            },
+            "old_refs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "new_refs": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "notes": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "acknowledged": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "derivation": { "$ref": "#/$defs/Derivation" }
+        }
+    })
+}
+
+fn def_reweight_payload() -> Value {
+    json!({
+        "type": "object",
+        "description": "Canonical hashed payload of an `xsec-reweight/0` plan.",
+        "required": ["schema", "kind", "old_sha256", "new_sha256", "entries", "any_must_reskim"],
+        "additionalProperties": false,
+        "properties": {
+            "schema": { "const": "xsec-reweight/0" },
+            "kind": { "$ref": "#/$defs/ReweightKind" },
+            "old_sha256": {
+                "type": "string",
+                "pattern": SHA256_HEX_PATTERN,
+                "description": "SHA-256 digest of the source lockfile or normalization ledger."
+            },
+            "new_sha256": {
+                "type": "string",
+                "pattern": SHA256_HEX_PATTERN,
+                "description": "SHA-256 digest of the target lockfile or normalization ledger."
+            },
+            "entries": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/ReweightEntry" }
+            },
+            "any_must_reskim": { "type": "boolean" },
+            "blocked_samples": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            },
+            "acknowledged": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+            }
+        }
+    })
+}
+
+fn build_reweight_schema() -> Value {
+    json!({
+        "$schema": DRAFT_2020_12,
+        "$id": "https://hep-xsec.org/schemas/xsec-reweight-0.schema.json",
+        "title": "hep-xsec Cryptographically Pinned Reweight Plan (xsec-reweight/0)",
+        "description": "Strict Draft 2020-12 schema for `xsec-reweight/0` lock-to-lock and ledger-to-ledger reweight plans sealed with canonical payload SHA-256 (`plan_sha256`).",
+        "type": "object",
+        "required": ["schema", "plan_sha256", "payload"],
+        "additionalProperties": false,
+        "properties": {
+            "schema": { "const": "xsec-reweight/0" },
+            "plan_sha256": {
+                "type": "string",
+                "pattern": SHA256_HEX_PATTERN,
+                "description": "Lowercase hex SHA-256 of compact canonical JSON serialization of `payload`."
+            },
+            "payload": { "$ref": "#/$defs/ReweightPayload" },
+            "meta": {
+                "type": "object",
+                "description": "Optional non-hashed extension metadata outside `payload` (does not affect `plan_sha256`)."
+            }
+        },
+        "$defs": {
+            "AxisScale": def_axis_scale(),
+            "Derivation": def_derivation(),
+            "DerivedOp": def_derived_op(),
+            "IncludeTag": def_include_tag(),
+            "InterpMethod": def_interp_method(),
+            "MatchingScheme": def_matching_scheme(),
+            "ProductFactor": def_product_factor(),
+            "ReskimReason": def_reskim_reason(),
+            "ReweightEntry": def_reweight_entry(),
+            "ReweightKind": {
+                "type": "string",
+                "enum": ["lock_xsec", "ledger_weight"],
+                "description": "Whether this plan reweights lockfile cross sections (`lock_xsec`) or normalization-ledger event weights (`ledger_weight`)."
+            },
+            "ReweightPayload": def_reweight_payload(),
+            "ReweightStatus": {
+                "type": "string",
+                "enum": ["unchanged", "safe", "must_reskim"]
+            },
+            "ValueSpace": def_value_space(),
+            "XsecUnit": def_xsec_unit()
+        }
     })
 }

@@ -368,6 +368,9 @@
           "minLength": 1,
           "type": "string"
         },
+        "matching": {
+          "$ref": "#/$defs/MatchingScheme"
+        },
         "power": {
           "default": 1,
           "type": "integer"
@@ -396,6 +399,17 @@
         "value"
       ],
       "type": "object"
+    },
+    "MatchingScheme": {
+      "default": "unknown",
+      "enum": [
+        "none",
+        "mlm",
+        "fxfx",
+        "ckkw",
+        "unknown"
+      ],
+      "type": "string"
     },
     "Order": {
       "additionalProperties": false,

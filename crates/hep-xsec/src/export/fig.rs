@@ -121,9 +121,15 @@ struct Curve1dSpec {
     footnote: Option<String>,
     x_title: String,
     y_title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x_range: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y_range: Option<[f64; 2]>,
     log_x: bool,
     log_y: bool,
     grid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ratio_pad: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     bands: Vec<BandLayer>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -207,7 +213,41 @@ fn component_band_style(name: &str, extra_idx: usize) -> (String, String, f64) {
     }
 }
 
-fn band_bounds(y: f64, down_rel: f64, up_rel: f64, log_y: bool) -> (f64, f64) {
+fn validate_axis_range(field: &'static str, range: Option<(f64, f64)>) -> Result<Option<[f64; 2]>> {
+    let Some((lo, hi)) = range else {
+        return Ok(None);
+    };
+    if !lo.is_finite() {
+        return Err(XsecError::InvalidValue {
+            field,
+            value: lo,
+            reason: "range lower bound must be finite",
+        });
+    }
+    if !hi.is_finite() {
+        return Err(XsecError::InvalidValue {
+            field,
+            value: hi,
+            reason: "range upper bound must be finite",
+        });
+    }
+    if lo >= hi {
+        return Err(XsecError::InvalidValue {
+            field,
+            value: lo,
+            reason: "range lower bound must be strictly less than upper bound",
+        });
+    }
+    Ok(Some([lo, hi]))
+}
+
+fn band_bounds_with_floor(
+    y: f64,
+    down_rel: f64,
+    up_rel: f64,
+    log_y: bool,
+    log_floor: Option<f64>,
+) -> (f64, f64) {
     let raw_lo = y * (1.0 - down_rel);
     let raw_hi = y * (1.0 + up_rel);
     let (lo, hi) = if raw_lo <= raw_hi {
@@ -216,10 +256,28 @@ fn band_bounds(y: f64, down_rel: f64, up_rel: f64, log_y: bool) -> (f64, f64) {
         (raw_hi, raw_lo)
     };
     if log_y && y > 0.0 && lo <= 0.0 {
-        ((y * 1.0e-6).max(f64::MIN_POSITIVE).min(y), hi.max(y))
+        let base_floor = log_floor.unwrap_or(y * 0.1).min(y * 0.5);
+        (base_floor.max(f64::MIN_POSITIVE).min(y), hi.max(y))
     } else {
         (lo, hi)
     }
+}
+
+fn choose_legend_pos(ys: &[f64], is_continuous: bool) -> String {
+    if !is_continuous {
+        return "outside-right".to_string();
+    }
+    if ys.len() >= 2 {
+        let first = ys[0];
+        let last = ys[ys.len() - 1];
+        if first > last {
+            return "top-right".to_string();
+        }
+        if last > first {
+            return "top-left".to_string();
+        }
+    }
+    "auto".to_string()
 }
 
 fn format_primary_citation(pack: &Pack, proc: &Process) -> String {
@@ -351,6 +409,13 @@ fn build_bands_from_series(
 
     let mut bands = Vec::new();
 
+    let min_pos_y = ys
+        .iter()
+        .copied()
+        .filter(|&v| v > 0.0)
+        .fold(f64::INFINITY, f64::min);
+    let log_floor = min_pos_y.is_finite().then_some(min_pos_y * 0.5);
+
     // Total theory band across all points if every point carries an uncertainty and at least one is non-zero.
     if uncs.iter().all(Option::is_some) {
         let mut tot_lo = Vec::with_capacity(xs.len());
@@ -361,7 +426,7 @@ fn build_bands_from_series(
             if tot.down > 0.0 || tot.up > 0.0 {
                 any_nonzero = true;
             }
-            let (lo, hi) = band_bounds(y, tot.down, tot.up, log_y);
+            let (lo, hi) = band_bounds_with_floor(y, tot.down, tot.up, log_y, log_floor);
             tot_lo.push(lo);
             tot_hi.push(hi);
         }
@@ -416,7 +481,7 @@ fn build_bands_from_series(
                     if comp.down > 0.0 || comp.up > 0.0 {
                         comp_nonzero = true;
                     }
-                    let (lo, hi) = band_bounds(y, comp.down, comp.up, log_y);
+                    let (lo, hi) = band_bounds_with_floor(y, comp.down, comp.up, log_y, log_floor);
                     c_lo.push(lo);
                     c_hi.push(hi);
                 }
@@ -508,6 +573,9 @@ pub fn export_fig_process_curve(
         )));
     }
 
+    let x_range = validate_axis_range("x_range", opts.x_range)?;
+    let y_range = validate_axis_range("y_range", opts.y_range)?;
+
     // 1. Evaluate tabulated nodes (or N-D slice points when fixed coordinates are off-node).
     let mut node_y = Vec::with_capacity(x_nodes.len());
     let mut node_err_lo = Vec::with_capacity(x_nodes.len());
@@ -522,33 +590,36 @@ pub fn export_fig_process_curve(
         }
         let y = eval.xsec.in_unit(opts.unit);
         let tot = eval.unc.total()?;
-        let (lo, hi) = band_bounds(y, tot.down, tot.up, false);
+        let (lo, hi) = band_bounds_with_floor(y, tot.down, tot.up, false, None);
         node_y.push(y);
         node_err_lo.push(y - lo);
         node_err_hi.push(hi - y);
     }
 
-    // 2. Evaluate dense curve points.
-    let x_curve = build_dense_x_grid(&x_nodes, &axis, interp, opts.samples_per_interval);
-    let mut curve_y = Vec::with_capacity(x_curve.len());
-    let mut curve_uncs = Vec::with_capacity(x_curve.len());
-    for &x in &x_curve {
-        let mut params = fixed_params.clone();
-        params.insert(axis.name.clone(), x);
-        let eval = proc.evaluate(&params)?;
-        curve_y.push(eval.xsec.in_unit(opts.unit));
-        curve_uncs.push(eval.unc);
-    }
-
-    let log_x = opts.log_x && x_curve.iter().all(|&x| x > 0.0);
-    let log_y = opts.log_y && curve_y.iter().all(|&y| y > 0.0);
-
-    let unc_refs: Vec<Option<&TheoryUnc>> = curve_uncs.iter().map(Some).collect();
-    let bands =
-        build_bands_from_series(&x_curve, &curve_y, &unc_refs, opts.split_components, log_y)?;
-
-    let curves = if x_curve.len() >= 2 {
-        vec![CurveLayer {
+    // 2. For `InterpMethod::None`, render discrete points/markers ONLY (no connecting curve or band).
+    let is_continuous = interp != InterpMethod::None && x_nodes.len() >= 2;
+    let (log_x, log_y, bands, curves, legend_pos) = if is_continuous {
+        let x_curve = build_dense_x_grid(&x_nodes, &axis, interp, opts.samples_per_interval);
+        let mut curve_y = Vec::with_capacity(x_curve.len());
+        let mut curve_uncs = Vec::with_capacity(x_curve.len());
+        for &x in &x_curve {
+            let mut params = fixed_params.clone();
+            params.insert(axis.name.clone(), x);
+            let eval = proc.evaluate(&params)?;
+            curve_y.push(eval.xsec.in_unit(opts.unit));
+            curve_uncs.push(eval.unc);
+        }
+        let log_x = opts.log_x
+            && x_curve.iter().all(|&x| x > 0.0)
+            && x_range.is_none_or(|[lo, _]| lo > 0.0);
+        let log_y = opts.log_y
+            && curve_y.iter().all(|&y| y > 0.0)
+            && y_range.is_none_or(|[lo, _]| lo > 0.0);
+        let unc_refs: Vec<Option<&TheoryUnc>> = curve_uncs.iter().map(Some).collect();
+        let bands =
+            build_bands_from_series(&x_curve, &curve_y, &unc_refs, opts.split_components, log_y)?;
+        let legend_pos = choose_legend_pos(&curve_y, true);
+        let curves = vec![CurveLayer {
             label: format!("{} ({})", proc.id, proc.order.label),
             x: x_curve,
             y: curve_y,
@@ -556,9 +627,16 @@ pub fn export_fig_process_curve(
             width: 2.2,
             style: "solid".to_string(),
             zorder: 8.0,
-        }]
+        }];
+        (log_x, log_y, bands, curves, legend_pos)
     } else {
-        Vec::new()
+        let log_x = opts.log_x
+            && x_nodes.iter().all(|&x| x > 0.0)
+            && x_range.is_none_or(|[lo, _]| lo > 0.0);
+        let log_y =
+            opts.log_y && node_y.iter().all(|&y| y > 0.0) && y_range.is_none_or(|[lo, _]| lo > 0.0);
+        let legend_pos = choose_legend_pos(&node_y, false);
+        (log_x, log_y, Vec::new(), Vec::new(), legend_pos)
     };
 
     let points = vec![PointsLayer {
@@ -577,6 +655,7 @@ pub fn export_fig_process_curve(
     }];
 
     let citation = format_primary_citation(pack, proc);
+    let short_sha: String = pack.content_sha256.chars().take(12).collect();
     let mut extra_lines = vec![format!(
         "{} ({}), #sqrt{{s}} = {} TeV",
         proc.id,
@@ -594,8 +673,8 @@ pub fn export_fig_process_curve(
     extra_lines.push(format!("Pack: {}@{}", pack.id, pack.edition));
 
     let footnote = format!(
-        "Source: {citation} | Pack {}@{} (sha256: {})",
-        pack.id, pack.edition, pack.content_sha256
+        "Source: {citation} | {}@{} (sha256: {short_sha})",
+        pack.id, pack.edition
     );
 
     let spec = Curve1dSpec {
@@ -613,15 +692,18 @@ pub fn export_fig_process_curve(
         footnote: Some(footnote),
         x_title: format_axis_title(&axis),
         y_title: format!("#sigma [{}]", opts.unit.as_str()),
+        x_range,
+        y_range,
         log_x,
         log_y,
         grid: true,
+        ratio_pad: opts.ratio_pad.then_some(true),
         bands,
         curves,
         points,
         annotations: Vec::new(),
         legend: LegendSpec {
-            pos: "auto".to_string(),
+            pos: legend_pos,
             ncol: 1,
             frame: true,
         },
@@ -767,6 +849,9 @@ pub fn export_fig_lock(
         ));
     }
 
+    let x_range = validate_axis_range("x_range", opts.x_range)?;
+    let y_range = validate_axis_range("y_range", opts.y_range)?;
+
     let unit_scale = 1.0 / opts.unit.to_pb_factor();
     let mut resolved_pts = Vec::with_capacity(lock.payload.samples.len());
 
@@ -795,7 +880,7 @@ pub fn export_fig_lock(
         let (err_lo, err_hi) = match &unc {
             Some(u) => {
                 let tot = u.total()?;
-                let (lo, hi) = band_bounds(y, tot.down, tot.up, false);
+                let (lo, hi) = band_bounds_with_floor(y, tot.down, tot.up, false, None);
                 (y - lo, hi - y)
             }
             None => (0.0, 0.0),
@@ -816,6 +901,23 @@ pub fn export_fig_lock(
     let varying_param = detect_single_varying_param(&resolved_pts);
     let varying_energy = varying_param.is_none() && detect_varying_sqrt_s(&resolved_pts);
 
+    let grid_is_discrete_none = if let (Some(reg), Some(first)) = (registry, resolved_pts.first()) {
+        if let Some(proc_ref) = first.process.as_deref() {
+            crate::lock::resolve_pinned_process_strict(proc_ref, first.sqrt_s_gev, reg)
+                .ok()
+                .is_some_and(|(_, proc)| match &proc.grid {
+                    ProcessGrid::Grid1D(g) => g.interp == InterpMethod::None,
+                    ProcessGrid::RectilinearND(g) => g.interp == InterpMethod::None,
+                    ProcessGrid::DiscreteND(_) => true,
+                    ProcessGrid::Scalar(_) => false,
+                })
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
     let (x_title, xs, is_continuous): (String, Vec<f64>, bool) =
         if let Some(ref param_name) = varying_param {
             resolved_pts.sort_by(|a, b| {
@@ -824,7 +926,7 @@ pub fn export_fig_lock(
                     .then_with(|| a.name.cmp(&b.name))
             });
             let xs: Vec<f64> = resolved_pts.iter().map(|p| p.params[param_name]).collect();
-            (param_name.clone(), xs, true)
+            (param_name.clone(), xs, !grid_is_discrete_none)
         } else if varying_energy {
             resolved_pts.sort_by(|a, b| {
                 a.sqrt_s_gev
@@ -835,7 +937,7 @@ pub fn export_fig_lock(
                 .iter()
                 .map(|p| f64::from(p.sqrt_s_gev) / 1000.0)
                 .collect();
-            ("#sqrt{s} [TeV]".to_string(), xs, true)
+            ("#sqrt{s} [TeV]".to_string(), xs, !grid_is_discrete_none)
         } else {
             let xs: Vec<f64> = (1..=resolved_pts.len()).map(|i| i as f64).collect();
             ("Sample index".to_string(), xs, false)
@@ -845,8 +947,8 @@ pub fn export_fig_lock(
     let errs_lo: Vec<f64> = resolved_pts.iter().map(|p| p.err_lo).collect();
     let errs_hi: Vec<f64> = resolved_pts.iter().map(|p| p.err_hi).collect();
 
-    let log_x = opts.log_x && xs.iter().all(|&x| x > 0.0);
-    let log_y = opts.log_y && ys.iter().all(|&y| y > 0.0);
+    let log_x = opts.log_x && xs.iter().all(|&x| x > 0.0) && x_range.is_none_or(|[lo, _]| lo > 0.0);
+    let log_y = opts.log_y && ys.iter().all(|&y| y > 0.0) && y_range.is_none_or(|[lo, _]| lo > 0.0);
 
     let (bands, curves, annotations) = if is_continuous {
         let unc_refs: Vec<Option<&TheoryUnc>> =
@@ -877,6 +979,8 @@ pub fn export_fig_lock(
         (Vec::new(), Vec::new(), annos)
     };
 
+    let legend_pos = choose_legend_pos(&ys, is_continuous);
+
     let points = vec![PointsLayer {
         label: "Locked samples".to_string(),
         x: xs,
@@ -900,13 +1004,9 @@ pub fn export_fig_lock(
     }
 
     let footnote = if cited.is_empty() {
-        format!("hep-xsec lock_sha256: {}", lock.lock_sha256)
+        format!("hep-xsec lock: {short_sha}")
     } else {
-        format!(
-            "hep-xsec lock_sha256: {} | refs: {}",
-            lock.lock_sha256,
-            cited.join(", ")
-        )
+        format!("hep-xsec lock: {short_sha} | refs: {}", cited.join(", "))
     };
 
     let energies: BTreeSet<u32> = resolved_pts.iter().map(|p| p.sqrt_s_gev).collect();
@@ -929,15 +1029,18 @@ pub fn export_fig_lock(
         footnote: Some(footnote),
         x_title,
         y_title: format!("#sigma [{}]", opts.unit.as_str()),
+        x_range,
+        y_range,
         log_x,
         log_y,
         grid: true,
+        ratio_pad: opts.ratio_pad.then_some(true),
         bands,
         curves,
         points,
         annotations,
         legend: LegendSpec {
-            pos: "auto".to_string(),
+            pos: legend_pos,
             ncol: 1,
             frame: true,
         },
@@ -999,10 +1102,11 @@ mod tests {
         );
         assert_eq!(v["points"][0]["marker"], "circle");
 
-        // Primary citation and pack content_sha256 stamped in footnote!
+        // Primary citation and short 12-hex pack content_sha256 stamped in footnote!
         let (pack, _) = reg.resolve_process("lhc-higgs-wg:vbf", e13p6).unwrap();
         let footnote = v["footnote"].as_str().unwrap();
-        assert!(footnote.contains(&pack.content_sha256));
+        assert!(footnote.contains(&pack.content_sha256[..12]));
+        assert!(!footnote.contains(&pack.content_sha256));
         assert!(footnote.contains(&format!("{}@{}", pack.id, pack.edition)));
     }
 
@@ -1140,6 +1244,10 @@ params = { m_h = 126.0 }
         assert!(vs["footnote"]
             .as_str()
             .unwrap()
+            .contains(&lock_scan.lock_sha256[..12]));
+        assert!(!vs["footnote"]
+            .as_str()
+            .unwrap()
             .contains(&lock_scan.lock_sha256));
 
         // 2. Heterogeneous samples -> discrete sample index mode.
@@ -1169,6 +1277,10 @@ params = { m_h = 125.09 }
         assert_eq!(vh["points"][0]["x"].as_array().unwrap().len(), 2);
         assert_eq!(vh["annotations"].as_array().unwrap().len(), 2);
         assert!(vh["footnote"]
+            .as_str()
+            .unwrap()
+            .contains(&lock_het.lock_sha256[..12]));
+        assert!(!vh["footnote"]
             .as_str()
             .unwrap()
             .contains(&lock_het.lock_sha256));

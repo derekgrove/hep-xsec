@@ -80,6 +80,12 @@
           "exclusiveMinimum": 0,
           "type": "number"
         },
+        "sqrt_s_tev": {
+          "description": "Optional center-of-mass energy in TeV cross-checked against samples assigned to this era.",
+          "maximum": 200.0,
+          "minimum": 0.05,
+          "type": "number"
+        },
         "unit": {
           "$ref": "#/$defs/LumiUnit"
         }
@@ -104,7 +110,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/LintLevel"
           },
-          "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS021`) or rule name (e.g. `XS020`, `XS021`).",
+          "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS024`) or rule name (e.g. `XS020`..`XS024`).",
           "type": "object"
         },
         "lock_sha256": {
@@ -305,6 +311,11 @@
           "type": "string"
         },
         "rule": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "sample": {
+          "description": "Optional sample scope (when omitted, applies to the enclosing sample or globally in a ledger).",
           "minLength": 1,
           "type": "string"
         }

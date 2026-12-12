@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
 use crate::lock::{
-    combine_anchor_and_br_uncs, resolve_pinned_process_strict, LockFile, LockedFactors,
-    LockedSample, PackRegistry,
+    resolve_pinned_process_strict, LockFile, LockedFactors, LockedSample, PackRegistry,
 };
 use crate::sample::BrTerm;
 use crate::unc::TheoryUnc;
@@ -235,14 +234,16 @@ pub(crate) fn resolve_off_node_sample(
         None => (1.0, 1.0, 1.0, 1.0),
     };
 
-    let mut br_uncs = Vec::with_capacity(br_ref_uncs.len());
-    for (u, count) in br_ref_uncs.into_values() {
+    let mut br_scaled: Vec<(String, TheoryUnc)> = Vec::with_capacity(br_ref_uncs.len());
+    for (key, (u, count)) in br_ref_uncs {
         if count > 1 {
-            br_uncs.push(u.scale_linear(count as f64)?);
+            br_scaled.push((key, u.scale_linear(count as f64)?));
         } else {
-            br_uncs.push(u);
+            br_scaled.push((key, u));
         }
     }
+    let br_factors: Vec<(&str, &TheoryUnc)> =
+        br_scaled.iter().map(|(k, u)| (k.as_str(), u)).collect();
 
     let xsec_pb = anchor_pb * br_product * filter_eff * multiplicity * k_factor * k_ew;
     if !xsec_pb.is_finite() {
@@ -252,7 +253,11 @@ pub(crate) fn resolve_off_node_sample(
             reason: "resolved effective cross section must be finite",
         });
     }
-    let unc = combine_anchor_and_br_uncs(anchor_unc, &br_uncs)?;
+    let unc = crate::unc::combine_labelled_sample_uncs(
+        sample.process.as_deref(),
+        anchor_unc.as_ref(),
+        &br_factors,
+    )?;
     let implied_k = sample.implied_k.or_else(|| {
         sample
             .generator_xsec_pb

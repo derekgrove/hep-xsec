@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::error::Result;
-use crate::export::bib::bibtex_cite_key;
+use crate::error::{Result, XsecError};
+use crate::export::bib::resolve_cite_key_map;
 use crate::export::json::resolve_off_node_sample;
 use crate::lock::{LockFile, LockedFactors, LockedSample, PackRegistry};
 use crate::unc::AsymRel;
@@ -126,23 +126,61 @@ impl Default for LatexOptions {
 
 fn greek_math_macro(ch: char) -> Option<&'static str> {
     match ch {
+        // Lowercase Greek
         'α' => Some("\\alpha"),
         'β' => Some("\\beta"),
         'γ' => Some("\\gamma"),
         'δ' => Some("\\delta"),
         'ε' => Some("\\varepsilon"),
+        'ϵ' => Some("\\epsilon"),
+        'ζ' => Some("\\zeta"),
+        'η' => Some("\\eta"),
+        'θ' => Some("\\theta"),
+        'ϑ' => Some("\\vartheta"),
+        'ι' => Some("\\iota"),
+        'κ' => Some("\\kappa"),
         'λ' => Some("\\lambda"),
         'μ' => Some("\\mu"),
         'ν' => Some("\\nu"),
+        'ξ' => Some("\\xi"),
+        'ο' => Some("o"),
         'π' => Some("\\pi"),
+        'ϖ' => Some("\\varpi"),
         'ρ' => Some("\\rho"),
+        'ϱ' => Some("\\varrho"),
+        'ς' => Some("\\varsigma"),
         'σ' => Some("\\sigma"),
         'τ' => Some("\\tau"),
+        'υ' => Some("\\upsilon"),
+        'φ' => Some("\\varphi"),
+        'ϕ' => Some("\\phi"),
         'χ' => Some("\\chi"),
+        'ψ' => Some("\\psi"),
+        'ω' => Some("\\omega"),
+        // Uppercase Greek
+        'Α' => Some("A"),
+        'Β' => Some("B"),
         'Γ' => Some("\\Gamma"),
         'Δ' => Some("\\Delta"),
+        'Ε' => Some("E"),
+        'Ζ' => Some("Z"),
+        'Η' => Some("H"),
+        'Θ' => Some("\\Theta"),
+        'Ι' => Some("I"),
+        'Κ' => Some("K"),
         'Λ' => Some("\\Lambda"),
+        'Μ' => Some("M"),
+        'Ν' => Some("N"),
+        'Ξ' => Some("\\Xi"),
+        'Ο' => Some("O"),
+        'Π' => Some("\\Pi"),
+        'Ρ' => Some("P"),
         'Σ' => Some("\\Sigma"),
+        'Τ' => Some("T"),
+        'Υ' => Some("\\Upsilon"),
+        'Φ' => Some("\\Phi"),
+        'Χ' => Some("X"),
+        'Ψ' => Some("\\Psi"),
         'Ω' => Some("\\Omega"),
         _ => None,
     }
@@ -151,26 +189,50 @@ fn greek_math_macro(ch: char) -> Option<&'static str> {
 /// Escape LaTeX special characters and common physics Unicode symbols in plain text
 /// (sample names, process IDs, captions, footnotes, and provenance labels).
 ///
-/// Uses `\ensuremath{...}` for Greek/math/superscript/overbar symbols so the output compiles cleanly
-/// in BOTH text mode and math mode under `pdflatex`.
+/// Uses `\ensuremath{...}` for Greek/math/superscript/subscript/accent symbols so the output
+/// compiles cleanly in BOTH text mode and math mode under `pdflatex`, and guarantees pure-ASCII
+/// output (any unmapped non-ASCII code point becomes `\texttt{U+XXXX}`) so `pdflatex` never
+/// crashes on Unicode.
 /// Never call this on `\cite{...}` keys or raw math-mode expressions.
 pub fn escape_latex(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\u{0304}' {
-            out.push_str("\\ensuremath{\\bar{}}");
-            continue;
+        match ch {
+            '\u{0304}' => {
+                out.push_str("\\ensuremath{\\bar{}}");
+                continue;
+            }
+            '\u{0303}' => {
+                out.push_str("\\ensuremath{\\tilde{}}");
+                continue;
+            }
+            '\u{0302}' => {
+                out.push_str("\\ensuremath{\\hat{}}");
+                continue;
+            }
+            _ => {}
         }
-        if chars.peek() == Some(&'\u{0304}') {
+        if let Some(&comb @ ('\u{0304}' | '\u{0303}' | '\u{0302}')) = chars.peek() {
+            let accent = match comb {
+                '\u{0304}' => "\\bar",
+                '\u{0303}' => "\\tilde",
+                '\u{0302}' => "\\hat",
+                _ => unreachable!(),
+            };
             if let Some(mac) = greek_math_macro(ch) {
                 chars.next();
-                let _ = write!(&mut out, "\\ensuremath{{\\bar{{{mac}}}}}");
+                let _ = write!(&mut out, "\\ensuremath{{{accent}{{{mac}}}}}");
                 continue;
             }
             if ch.is_ascii_alphanumeric() {
                 chars.next();
-                let _ = write!(&mut out, "\\ensuremath{{\\bar{{{ch}}}}}");
+                let _ = write!(&mut out, "\\ensuremath{{{accent}{{{ch}}}}}");
+                continue;
+            }
+            if ch == 'ℓ' {
+                chars.next();
+                let _ = write!(&mut out, "\\ensuremath{{{accent}{{\\ell}}}}");
                 continue;
             }
         }
@@ -189,28 +251,69 @@ pub fn escape_latex(s: &str) -> String {
             '$' => out.push_str("\\$"),
             '~' => out.push_str("\\textasciitilde{}"),
             '^' => out.push_str("\\textasciicircum{}"),
-            // Common math operators, relations, arrows, punctuation, and superscripts
+            // Physics / math operators, relations, arrows, punctuation, subscripts & superscripts
+            'ℓ' => out.push_str("\\ensuremath{\\ell}"),
+            '⊗' => out.push_str("\\ensuremath{\\otimes}"),
+            '⊕' => out.push_str("\\ensuremath{\\oplus}"),
             '±' => out.push_str("\\ensuremath{\\pm}"),
+            '∓' => out.push_str("\\ensuremath{\\mp}"),
             '×' => out.push_str("\\ensuremath{\\times}"),
             '·' => out.push_str("\\ensuremath{\\cdot}"),
             '≤' => out.push_str("\\ensuremath{\\leq}"),
             '≥' => out.push_str("\\ensuremath{\\geq}"),
             '≠' => out.push_str("\\ensuremath{\\neq}"),
             '≈' => out.push_str("\\ensuremath{\\approx}"),
+            '∼' => out.push_str("\\ensuremath{\\sim}"),
+            '≡' => out.push_str("\\ensuremath{\\equiv}"),
+            '∝' => out.push_str("\\ensuremath{\\propto}"),
             '→' => out.push_str("\\ensuremath{\\to}"),
             '←' => out.push_str("\\ensuremath{\\leftarrow}"),
+            '↔' => out.push_str("\\ensuremath{\\leftrightarrow}"),
+            '⇒' => out.push_str("\\ensuremath{\\Rightarrow}"),
             '√' => out.push_str("\\ensuremath{\\surd}"),
             '∞' => out.push_str("\\ensuremath{\\infty}"),
+            '∈' => out.push_str("\\ensuremath{\\in}"),
+            '∉' => out.push_str("\\ensuremath{\\notin}"),
+            '∂' => out.push_str("\\ensuremath{\\partial}"),
+            '∇' => out.push_str("\\ensuremath{\\nabla}"),
+            '°' => out.push_str("\\ensuremath{{}^{\\circ}}"),
             '–' => out.push_str("--"),
             '—' => out.push_str("---"),
             '−' => out.push_str("\\ensuremath{-}"),
+            '‘' => out.push('`'),
+            '’' => out.push('\''),
+            '“' => out.push_str("``"),
+            '”' => out.push_str("''"),
+            '…' => out.push_str("\\ldots{}"),
+            '\u{00A0}' => out.push('~'),
             '′' => out.push_str("\\ensuremath{{}^{\\prime}}"),
             '⁰' => out.push_str("\\ensuremath{{}^{0}}"),
             '¹' => out.push_str("\\ensuremath{{}^{1}}"),
             '²' => out.push_str("\\ensuremath{{}^{2}}"),
             '³' => out.push_str("\\ensuremath{{}^{3}}"),
+            '⁴' => out.push_str("\\ensuremath{{}^{4}}"),
+            '⁵' => out.push_str("\\ensuremath{{}^{5}}"),
+            '⁶' => out.push_str("\\ensuremath{{}^{6}}"),
+            '⁷' => out.push_str("\\ensuremath{{}^{7}}"),
+            '⁸' => out.push_str("\\ensuremath{{}^{8}}"),
+            '⁹' => out.push_str("\\ensuremath{{}^{9}}"),
             '⁻' => out.push_str("\\ensuremath{{}^{-}}"),
             '⁺' => out.push_str("\\ensuremath{{}^{+}}"),
+            '₀' => out.push_str("\\ensuremath{{}_{0}}"),
+            '₁' => out.push_str("\\ensuremath{{}_{1}}"),
+            '₂' => out.push_str("\\ensuremath{{}_{2}}"),
+            '₃' => out.push_str("\\ensuremath{{}_{3}}"),
+            '₄' => out.push_str("\\ensuremath{{}_{4}}"),
+            '₅' => out.push_str("\\ensuremath{{}_{5}}"),
+            '₆' => out.push_str("\\ensuremath{{}_{6}}"),
+            '₇' => out.push_str("\\ensuremath{{}_{7}}"),
+            '₈' => out.push_str("\\ensuremath{{}_{8}}"),
+            '₉' => out.push_str("\\ensuremath{{}_{9}}"),
+            '₋' => out.push_str("\\ensuremath{{}_{-}}"),
+            '₊' => out.push_str("\\ensuremath{{}_{+}}"),
+            c if !c.is_ascii() => {
+                let _ = write!(&mut out, "\\texttt{{U+{:04X}}}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -462,6 +565,7 @@ fn prepare_rows<'a>(
     if let Some(reg) = registry {
         lock.verify_lock_packs(reg)?;
     }
+    let cite_map = resolve_cite_key_map(lock);
     let mut out = Vec::with_capacity(lock.payload.samples.len());
     for sample in lock.payload.samples.values() {
         let (xsec_pb, factors, eval_unc, implied_k) = if let Some(xs) = sample.xsec_pb {
@@ -472,22 +576,29 @@ fn prepare_rows<'a>(
             };
             (Some(xs), fac, None, sample.implied_k)
         } else if !sample.overridden {
-            if let Some(reg) = registry {
-                if let Some(resolved) = resolve_off_node_sample(sample, reg)? {
-                    (
-                        Some(resolved.xsec_pb),
-                        Some(resolved.factors),
-                        resolved.unc,
-                        resolved.implied_k,
-                    )
-                } else {
-                    (None, sample.factors.clone(), None, sample.implied_k)
-                }
-            } else {
-                (None, sample.factors.clone(), None, sample.implied_k)
-            }
+            let Some(reg) = registry else {
+                return Err(XsecError::InvalidLock(format!(
+                    "sample '{}' is deferred off-node (xsec_pb is absent); a PackRegistry is required to export a resolved table",
+                    sample.name
+                )));
+            };
+            let Some(resolved) = resolve_off_node_sample(sample, reg)? else {
+                return Err(XsecError::InvalidLock(format!(
+                    "deferred sample '{}' could not be resolved against the provided PackRegistry",
+                    sample.name
+                )));
+            };
+            (
+                Some(resolved.xsec_pb),
+                Some(resolved.factors),
+                resolved.unc,
+                resolved.implied_k,
+            )
         } else {
-            (None, None, None, sample.implied_k)
+            return Err(XsecError::InvalidLock(format!(
+                "overridden sample '{}' is missing xsec_pb",
+                sample.name
+            )));
         };
 
         let unc_total = match sample.unc.as_ref().or(eval_unc.as_ref()) {
@@ -497,8 +608,11 @@ fn prepare_rows<'a>(
 
         let mut cite_set = BTreeSet::new();
         for r in &sample.refs {
-            if !r.trim().is_empty() {
-                cite_set.insert(bibtex_cite_key(r));
+            let trimmed = r.trim();
+            if !trimmed.is_empty() {
+                if let Some(key) = cite_map.get(trimmed) {
+                    cite_set.insert(key.clone());
+                }
             }
         }
         let cite_keys: Vec<String> = cite_set.into_iter().collect();
@@ -547,6 +661,32 @@ fn group_rows<'a, 'b>(
     }
 }
 
+fn fold_caption_whitespace(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn format_breakable_sha_latex(sha: &str) -> String {
+    sha.as_bytes()
+        .chunks(16)
+        .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+        .map(|chunk| format!("\\texttt{{{chunk}}}"))
+        .collect::<Vec<_>>()
+        .join("\\allowbreak")
+}
+
+fn escape_breakable_process_latex(raw: &str) -> String {
+    escape_latex(raw)
+        .replace(':', ":\\allowbreak{}")
+        .replace('@', "@\\allowbreak{}")
+        .replace('-', "-\\allowbreak{}")
+}
+
+fn escape_breakable_order_latex(raw: &str) -> String {
+    escape_latex(raw)
+        .replace('+', "+\\allowbreak{}")
+        .replace('/', "/\\allowbreak{}")
+}
+
 fn render_latex(
     lock: &LockFile,
     groups: &[(Option<String>, Vec<&PreparedRow<'_>>)],
@@ -557,18 +697,48 @@ fn render_latex(
     opts: &LatexOptions,
 ) -> String {
     let mut out = String::new();
-    let caption_text = opts
-        .caption
-        .as_deref()
-        .unwrap_or("Cross sections for simulated samples");
-    let caption_line = format!(
-        "\\caption{{{} (lock SHA-256: \\texttt{{{}}}).}}",
-        escape_latex(caption_text),
-        lock.lock_sha256
+    let _ = writeln!(
+        &mut out,
+        "% Requires: \\usepackage{{amsmath,booktabs,siunitx,longtable,url}}"
+    );
+    let caption_text = fold_caption_whitespace(
+        opts.caption
+            .as_deref()
+            .unwrap_or("Cross sections for simulated samples"),
+    );
+    let short12: String = lock.lock_sha256.chars().take(12).collect();
+    let caption_base = format!(
+        "\\caption{{{} (lock SHA-256: \\texttt{{{short12}}}).}}",
+        escape_latex(&caption_text),
     );
 
-    // Column alignment spec: Sample (l), Process (l), sigma (r), [optional r...], Order (l), Citation (l).
-    let mut col_spec = String::from("llr");
+    let ncols = cols.total_columns();
+    // Use compact font and wrapped text columns so default-geometry `article` (`\textwidth=345pt`)
+    // compiles with zero `Overfull \hbox > 10 pt` even when conditional columns are enabled.
+    let (sample_col, proc_col, order_col, cite_col, size_cmd, col_sep) = if ncols >= 8 {
+        (
+            "l",
+            "p{1.55cm}",
+            "p{1.25cm}",
+            "p{0.95cm}",
+            "\\scriptsize",
+            "1.5pt",
+        )
+    } else if ncols >= 6 {
+        (
+            "l",
+            "p{1.85cm}",
+            "p{1.4cm}",
+            "p{1.05cm}",
+            "\\footnotesize",
+            "2.5pt",
+        )
+    } else {
+        ("l", "p{2.5cm}", "l", "p{1.3cm}", "\\footnotesize", "3.5pt")
+    };
+
+    // Column alignment spec: Sample, Process, sigma (r), [optional r...], Order, Citation.
+    let mut col_spec = format!("{sample_col}{proc_col}r");
     if cols.gen_sigma {
         col_spec.push('r');
     }
@@ -581,7 +751,8 @@ fn render_latex(
     if cols.filter_eff {
         col_spec.push('r');
     }
-    col_spec.push_str("ll");
+    col_spec.push_str(order_col);
+    col_spec.push_str(cite_col);
 
     let sigma_hdr = match unit_layout.header_unit {
         Some(u) => format!("$\\sigma$ [{}]", u.label()),
@@ -608,11 +779,18 @@ fn render_latex(
     headers.push("Order".to_string());
     headers.push("Citation".to_string());
     let header_row = format!("{} \\\\", headers.join(" & "));
-    let ncols = cols.total_columns();
 
     if opts.longtable {
+        let _ = writeln!(
+            &mut out,
+            "{{{size_cmd}\\setlength{{\\tabcolsep}}{{{col_sep}}}"
+        );
         let _ = writeln!(&mut out, "\\begin{{longtable}}{{{col_spec}}}");
-        let _ = writeln!(&mut out, "{caption_line} \\\\");
+        let _ = writeln!(
+            &mut out,
+            "{caption_base} \\\\ % lock_sha256: {}",
+            lock.lock_sha256
+        );
         let _ = writeln!(&mut out, "\\toprule");
         let _ = writeln!(&mut out, "{header_row}");
         let _ = writeln!(&mut out, "\\midrule");
@@ -644,7 +822,15 @@ fn render_latex(
     } else {
         let _ = writeln!(&mut out, "\\begin{{table}}[htbp]");
         let _ = writeln!(&mut out, "\\centering");
-        let _ = writeln!(&mut out, "{caption_line}");
+        let _ = writeln!(
+            &mut out,
+            "{caption_base} % lock_sha256: {}",
+            lock.lock_sha256
+        );
+        let _ = writeln!(
+            &mut out,
+            "{size_cmd}\\setlength{{\\tabcolsep}}{{{col_sep}}}"
+        );
         let _ = writeln!(&mut out, "\\begin{{tabular}}{{{col_spec}}}");
         let _ = writeln!(&mut out, "\\toprule");
         let _ = writeln!(&mut out, "{header_row}");
@@ -674,7 +860,7 @@ fn render_latex(
 
             // Process.
             let proc_cell = match &r.sample.process {
-                Some(p) => escape_latex(p),
+                Some(p) => format!("\\raggedright {}", escape_breakable_process_latex(p)),
                 None => "--".to_string(),
             };
             cells.push(proc_cell);
@@ -731,9 +917,7 @@ fn render_latex(
 
             if cols.br {
                 let br_cell = match &r.factors {
-                    Some(f) if (f.br - 1.0).abs() > 1e-12 => {
-                        format_scalar_latex(f.br, opts.siunitx)
-                    }
+                    Some(f) if (f.br - 1.0).abs() > 1e-12 => format_ratio_latex(f.br, opts.siunitx),
                     Some(_) => format_unity_latex(opts.siunitx),
                     None => "--".to_string(),
                 };
@@ -743,7 +927,7 @@ fn render_latex(
             if cols.filter_eff {
                 let fe_cell = match &r.factors {
                     Some(f) if (f.filter_eff - 1.0).abs() > 1e-12 => {
-                        format_scalar_latex(f.filter_eff, opts.siunitx)
+                        format_ratio_latex(f.filter_eff, opts.siunitx)
                     }
                     Some(_) => format_unity_latex(opts.siunitx),
                     None => "--".to_string(),
@@ -752,6 +936,9 @@ fn render_latex(
             }
 
             let order_cell = match &r.sample.order {
+                Some(o) if order_col.starts_with('p') => {
+                    format!("\\raggedright {}", escape_breakable_order_latex(&o.label))
+                }
                 Some(o) => escape_latex(&o.label),
                 None => "--".to_string(),
             };
@@ -770,6 +957,7 @@ fn render_latex(
 
     if opts.longtable {
         let _ = writeln!(&mut out, "\\end{{longtable}}");
+        let _ = writeln!(&mut out, "}}");
     } else {
         let _ = writeln!(&mut out, "\\bottomrule");
         let _ = writeln!(&mut out, "\\end{{tabular}}");
@@ -802,10 +990,11 @@ fn render_markdown(
     opts: &LatexOptions,
 ) -> String {
     let mut out = String::new();
-    let caption_text = opts
-        .caption
-        .as_deref()
-        .unwrap_or("Cross sections for simulated samples");
+    let caption_text = fold_caption_whitespace(
+        opts.caption
+            .as_deref()
+            .unwrap_or("Cross sections for simulated samples"),
+    );
     let _ = writeln!(
         &mut out,
         "**{caption_text}** (lock SHA-256: `{}`)\n",
@@ -896,7 +1085,7 @@ fn render_markdown(
                             unit_layout.unit_for(g_pb)
                         };
                         let val = g_pb * g_unit.scale_from_pb();
-                        let num = format_sig_figs(val, 4);
+                        let num = format_scalar_markdown(val);
                         if unit_layout.show_per_row_unit() {
                             format!("{num} {}", g_unit.label())
                         } else {
@@ -911,7 +1100,7 @@ fn render_markdown(
             if cols.k_factor {
                 let k_val = effective_k_value(r.implied_k, r.factors.as_ref());
                 let k_cell = match k_val {
-                    Some(k) => format!("{k:.3}"),
+                    Some(k) => format_factor_markdown(k),
                     None => "-".to_string(),
                 };
                 cells.push(k_cell);
@@ -919,7 +1108,7 @@ fn render_markdown(
 
             if cols.br {
                 let br_cell = match &r.factors {
-                    Some(f) if (f.br - 1.0).abs() > 1e-12 => format_sig_figs(f.br, 4),
+                    Some(f) if (f.br - 1.0).abs() > 1e-12 => format_ratio_markdown(f.br),
                     Some(_) => "1".to_string(),
                     None => "-".to_string(),
                 };
@@ -929,7 +1118,7 @@ fn render_markdown(
             if cols.filter_eff {
                 let fe_cell = match &r.factors {
                     Some(f) if (f.filter_eff - 1.0).abs() > 1e-12 => {
-                        format_sig_figs(f.filter_eff, 4)
+                        format_ratio_markdown(f.filter_eff)
                     }
                     Some(_) => "1".to_string(),
                     None => "-".to_string(),
@@ -975,8 +1164,8 @@ fn append_latex_provenance_appendix(
     let _ = writeln!(out, "\\subsection*{{Cross-Section Provenance Appendix}}");
     let _ = writeln!(
         out,
-        "\\noindent Provenance derivations for lock SHA-256 \\texttt{{{}}}.",
-        lock.lock_sha256
+        "\\noindent Provenance derivations for lock SHA-256 {}.",
+        format_breakable_sha_latex(&lock.lock_sha256)
     );
     for (_, rows) in groups {
         for r in rows {
@@ -1102,8 +1291,7 @@ fn round_consistent(val: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> 
             LatexRounding::SigFig2 => {
                 let u_exp = libm::floor(libm::log10(u)) as i32;
                 let initial_step_exp = (u_exp - 1).max(-12);
-                let initial_step = libm::pow(10.0, f64::from(initial_step_exp));
-                let r_u = normalize_zero(round_to_step(u, initial_step));
+                let r_u = normalize_zero(round_to_step_exp(u, initial_step_exp));
                 if r_u > 0.0 {
                     let new_u_exp = libm::floor(libm::log10(r_u * (1.0 + 1e-12))) as i32;
                     if new_u_exp > u_exp {
@@ -1131,11 +1319,10 @@ fn round_consistent(val: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> 
     };
 
     let mut step_exp = compute_step_exp(s_umin);
-    let mut step = libm::pow(10.0, f64::from(step_exp));
 
-    let mut r_val = normalize_zero(round_to_step(s_val, step));
-    let mut r_up = normalize_zero(round_to_step(s_up, step));
-    let mut r_dn = normalize_zero(round_to_step(s_dn, step));
+    let mut r_val = normalize_zero(round_to_step_exp(s_val, step_exp));
+    let mut r_up = normalize_zero(round_to_step_exp(s_up, step_exp));
+    let mut r_dn = normalize_zero(round_to_step_exp(s_dn, step_exp));
 
     // Handle scientific-notation mantissa carry (e.g. 9.9996 -> 10.000 => 1.000 x 10^(p+1)).
     if let Some(p) = sci_exp {
@@ -1146,10 +1333,9 @@ fn round_consistent(val: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> 
             s_dn *= 0.1;
             s_umin *= 0.1;
             step_exp = compute_step_exp(s_umin);
-            step = libm::pow(10.0, f64::from(step_exp));
-            r_val = normalize_zero(round_to_step(s_val, step));
-            r_up = normalize_zero(round_to_step(s_up, step));
-            r_dn = normalize_zero(round_to_step(s_dn, step));
+            r_val = normalize_zero(round_to_step_exp(s_val, step_exp));
+            r_up = normalize_zero(round_to_step_exp(s_up, step_exp));
+            r_dn = normalize_zero(round_to_step_exp(s_dn, step_exp));
         }
     }
 
@@ -1180,6 +1366,7 @@ fn round_plain(val: f64) -> RoundedValue {
             sci_exp: None,
         };
     }
+    let val = normalize_zero(val);
     if val == 0.0 {
         return RoundedValue {
             central: "0".to_string(),
@@ -1190,23 +1377,20 @@ fn round_plain(val: f64) -> RoundedValue {
     }
     let abs = val.abs();
     if !(1.0e-3..1.0e6).contains(&abs) {
-        let mut p = libm::floor(libm::log10(abs)) as i32;
-        let mut mant = val * libm::pow(10.0, f64::from(-p));
-        let rounded_mant = normalize_zero(round_to_step(mant, 1e-3));
-        if rounded_mant.abs() >= 10.0 - 1e-12 {
-            p += 1;
-            mant = val * libm::pow(10.0, f64::from(-p));
+        let sci = format!("{val:e}");
+        if let Some((mant, exp_str)) = sci.split_once('e') {
+            if let Ok(exp) = exp_str.parse::<i32>() {
+                return RoundedValue {
+                    central: mant.to_string(),
+                    up: None,
+                    down: None,
+                    sci_exp: Some(exp),
+                };
+            }
         }
-        let final_mant = normalize_zero(round_to_step(mant, 1e-3));
-        return RoundedValue {
-            central: format!("{final_mant:.3}"),
-            up: None,
-            down: None,
-            sci_exp: Some(p),
-        };
     }
     RoundedValue {
-        central: format_sig_figs(val, 4),
+        central: format!("{val}"),
         up: None,
         down: None,
         sci_exp: None,
@@ -1302,11 +1486,115 @@ fn format_scalar_latex(val: f64, siunitx: bool) -> String {
     }
 }
 
-fn format_factor_latex(val: f64, siunitx: bool) -> String {
-    if siunitx {
-        format!("\\num{{{val:.3}}}")
+fn format_scalar_markdown(val: f64) -> String {
+    let rv = round_plain(val);
+    match rv.sci_exp {
+        Some(p) => format!("{} x 10^{p}", rv.central),
+        None => rv.central,
+    }
+}
+
+fn trim_decimal_zeros(mut s: String) -> String {
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if s == "-0" {
+        "0".to_string()
     } else {
-        format!("${val:.3}$")
+        s
+    }
+}
+
+/// Format dimensionless multiplicative ratios (`BR`, `Filter eff.`) to 4 significant digits
+/// (switching to scientific notation outside `[1e-3, 1e6)`) so compound BR products do not print
+/// 17-digit IEEE-754 noise and rare branching ratios (`< 1e-4`) never clamp to `0.000000`.
+fn format_ratio_parts(val: f64) -> (String, Option<i32>) {
+    let v = normalize_zero(val);
+    if !v.is_finite() || v == 0.0 {
+        return (format!("{v}"), None);
+    }
+    let abs = v.abs();
+    let mut p = libm::floor(libm::log10(abs)) as i32;
+    let mut mant = v * libm::pow(10.0, f64::from(-p));
+    let mut r_mant = round_to_step_exp(mant, -3);
+    if r_mant.abs() >= 10.0 - 1e-12 {
+        p += 1;
+        mant = v * libm::pow(10.0, f64::from(-p));
+        r_mant = round_to_step_exp(mant, -3);
+    }
+    if (-3..6).contains(&p) {
+        let decimals = (3 - p).max(0) as usize;
+        let scaled = normalize_zero(r_mant * libm::pow(10.0, f64::from(p)));
+        (trim_decimal_zeros(format!("{scaled:.decimals$}")), None)
+    } else {
+        (trim_decimal_zeros(format!("{r_mant:.3}")), Some(p))
+    }
+}
+
+fn format_ratio_latex(val: f64, siunitx: bool) -> String {
+    let (mant, sci_exp) = format_ratio_parts(val);
+    match sci_exp {
+        Some(p) if siunitx => format!("\\num{{{mant}e{p}}}"),
+        Some(p) => format!("${mant} \\times 10^{{{p}}}$"),
+        None if siunitx => format!("\\num{{{mant}}}"),
+        None => format!("${mant}$"),
+    }
+}
+
+fn format_ratio_markdown(val: f64) -> String {
+    let (mant, sci_exp) = format_ratio_parts(val);
+    match sci_exp {
+        Some(p) => format!("{mant} x 10^{p}"),
+        None => mant,
+    }
+}
+
+fn format_factor_parts(val: f64) -> (String, Option<i32>) {
+    let v = normalize_zero(val);
+    if !v.is_finite() || v == 0.0 {
+        return (format!("{v}"), None);
+    }
+    let abs = v.abs();
+    if (1.0e-3..1.0e6).contains(&abs) {
+        return (format!("{v:.3}"), None);
+    }
+    if (1.0e-4..1.0e-3).contains(&abs) {
+        let short = format!("{v}");
+        if short.len() <= 8 {
+            return (short, None);
+        }
+    }
+    let mut p = libm::floor(libm::log10(abs)) as i32;
+    let mut mant = v * libm::pow(10.0, f64::from(-p));
+    let mut r_mant = round_to_step_exp(mant, -2);
+    if r_mant.abs() >= 10.0 - 1e-12 {
+        p += 1;
+        mant = v * libm::pow(10.0, f64::from(-p));
+        r_mant = round_to_step_exp(mant, -2);
+    }
+    (format!("{r_mant:.2}"), Some(p))
+}
+
+fn format_factor_latex(val: f64, siunitx: bool) -> String {
+    let (mant, sci_exp) = format_factor_parts(val);
+    match sci_exp {
+        Some(p) if siunitx => format!("\\num{{{mant}e{p}}}"),
+        Some(p) => format!("${mant} \\times 10^{{{p}}}$"),
+        None if siunitx => format!("\\num{{{mant}}}"),
+        None => format!("${mant}$"),
+    }
+}
+
+fn format_factor_markdown(val: f64) -> String {
+    let (mant, sci_exp) = format_factor_parts(val);
+    match sci_exp {
+        Some(p) => format!("{mant} x 10^{p}"),
+        None => mant,
     }
 }
 
@@ -1318,33 +1606,22 @@ fn format_unity_latex(siunitx: bool) -> String {
     }
 }
 
-fn format_sig_figs(val: f64, sig_figs: i32) -> String {
-    if !val.is_finite() {
-        return format!("{val}");
+fn round_to_step_exp(val: f64, step_exp: i32) -> f64 {
+    if !val.is_finite() || val == 0.0 {
+        return 0.0;
     }
-    if val == 0.0 {
-        return "0".to_string();
-    }
-    let mut exp = libm::floor(libm::log10(val.abs())) as i32;
-    let mut step = libm::pow(10.0, f64::from(exp - (sig_figs - 1)));
-    let mut rounded = normalize_zero(round_to_step(val, step));
-    if rounded != 0.0 {
-        let new_exp = libm::floor(libm::log10(rounded.abs() * (1.0 + 1e-12))) as i32;
-        if new_exp > exp {
-            exp = new_exp;
-            step = libm::pow(10.0, f64::from(exp - (sig_figs - 1)));
-            rounded = normalize_zero(round_to_step(val, step));
-        }
-    }
-    let decimals = (sig_figs - 1 - exp).clamp(0, 6) as usize;
-    format!("{rounded:.decimals$}")
-}
-
-fn round_to_step(val: f64, step: f64) -> f64 {
-    if step <= 0.0 || !step.is_finite() {
-        return val;
-    }
-    libm::round(val / step) * step
+    let rounded = if step_exp < 0 {
+        let scale = libm::pow(10.0, f64::from(-step_exp));
+        let q = val * scale;
+        let nudged = q + q.signum() * (1.0e-12 * q.abs().max(1.0));
+        libm::round(nudged) / scale
+    } else {
+        let step = libm::pow(10.0, f64::from(step_exp));
+        let q = val / step;
+        let nudged = q + q.signum() * (1.0e-12 * q.abs().max(1.0));
+        libm::round(nudged) * step
+    };
+    normalize_zero(rounded)
 }
 
 fn normalize_zero(v: f64) -> f64 {
@@ -1467,19 +1744,23 @@ mod tests {
         );
         assert_eq!(carry_10, "$100 \\pm 10$");
 
-        // [P-m2] round_plain scientific mantissa carry normalizes 10.000e6 -> 1.000e7.
-        let plain_carry = format_scalar_latex(9.9996e6, false);
-        assert_eq!(plain_carry, "$1.000 \\times 10^{7}$");
-
-        // [m5] format_sig_figs carry preserves exact sig figs (9.9996 -> "10.00", not "10.000").
-        assert_eq!(format_sig_figs(9.9996, 4), "10.00");
-        assert_eq!(format_sig_figs(99.996, 4), "100.0");
-        assert_eq!(format_sig_figs(0.99996, 4), "1.000");
+        // [M5] Plain values without uncertainty use shortest round-trip decimals (no 4-sig-fig truncation).
+        assert_eq!(format_scalar_latex(61526.7, false), "$61526.7$");
+        assert_eq!(format_scalar_latex(6345.99, false), "$6345.99$");
+        assert_eq!(format_scalar_latex(831.76, false), "$831.76$");
+        assert_eq!(format_scalar_latex(123456.789, false), "$123456.789$");
+        assert_eq!(
+            format_scalar_latex(9.9996e6, false),
+            "$9.9996 \\times 10^{6}$"
+        );
+        assert_eq!(format_scalar_markdown(3.25e-5), "3.25 x 10^-5");
+        assert_eq!(format_factor_latex(0.00045, false), "$0.00045$");
+        assert_eq!(format_factor_markdown(0.00045), "0.00045");
 
         // [m5] Ultra-tiny relative uncertainty (< 5e-13) falls back cleanly instead of 0.000000000000.
         let ultra_tiny =
             format_xsec_latex(100.0, Some(AsymRel::symmetric(1e-14).unwrap()), false, sf2);
-        assert_eq!(ultra_tiny, "$100.0$");
+        assert_eq!(ultra_tiny, "$100$");
         assert!(!ultra_tiny.contains("0.000000000000"));
 
         // [P-m4] Markdown escaping escapes underscores so sample names don't italicize.
@@ -1528,7 +1809,11 @@ mod tests {
             ),
             "$1.23 \\pm 0.09$"
         );
-        // 950..=999 -> round up to 1000 keeping 2 sig figs (0.96 -> 1.0, 0.097 -> 0.10)
+        // 950..=999 -> round up to 1000 keeping 2 sig figs (0.95 -> 1.0, 0.96 -> 1.0, 0.097 -> 0.10)
+        assert_eq!(
+            format_xsec_latex(1.0, Some(AsymRel::symmetric(0.95).unwrap()), false, pdg),
+            "$1.0 \\pm 1.0$"
+        );
         assert_eq!(
             format_xsec_latex(
                 12.34,
@@ -1837,9 +2122,9 @@ params = { m_h = 125.045 }
 
         assert!(tex.contains("\\subsection*{Cross-Section Provenance Appendix}"));
         assert!(tex.contains("\\begin{align*}"));
-        assert!(tex.contains("\\begin{tabular}{lll}"));
-        assert!(tex.contains("TT\\_2L2Nu"));
-        assert!(tex.contains("ggF\\_offnode"));
+        assert!(tex.contains("\\begin{tabular}{ll"));
+        assert!(tex.contains("TT\\_"));
+        assert!(tex.contains("ggF\\_"));
 
         // Every \cite{...} key across BOTH main table and provenance appendix is in cited_keys(lock)!
         let mut tex_cite_keys = BTreeSet::new();

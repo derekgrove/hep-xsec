@@ -1154,9 +1154,12 @@ source = "AN-2026-002"
     assert_eq!(csv.lines().count(), 1 + 4);
     let tex = export_table_resolved(&res.lock, Some(&reg), &LatexOptions::default()).unwrap();
     assert!(tex.contains("BR") && tex.contains("Filter eff."));
-    assert!(tex.contains("99.00"));
-    let tex_exact = export_table(&res.lock, &LatexOptions::default()).unwrap();
-    assert!(tex_exact.contains("99.00"));
+    assert!(tex.contains("$99$"));
+    // B2: without a PackRegistry, a lockfile containing deferred off-node samples MUST error.
+    assert!(matches!(
+        export_table(&res.lock, &LatexOptions::default()),
+        Err(XsecError::InvalidLock(_))
+    ));
 
     // (b) Swapping declaration order of samples with `allow_lints` MUST produce bit-identical lock_sha256!
     let sup_a = AnalysisManifest::from_toml_str(
@@ -1510,11 +1513,11 @@ fn bug_15_units_serde_overflow_nuisance_bounds_and_sub_mev_axis_lookup() {
     let g_short = Grid1D::new(
         axis.clone(),
         InterpMethod::Pchip,
-        couplings[..3].to_vec(),
-        data[..3].to_vec(),
+        couplings[..2].to_vec(),
+        data[..2].to_vec(),
     )
     .unwrap();
-    let res_short = g_short.eval("dm_coupling", 3e-4).unwrap();
+    let res_short = g_short.eval("dm_coupling", 1.5e-4).unwrap();
     assert!(!res_short.exact_node);
     assert_eq!(res_short.interp_err_pb, None);
 

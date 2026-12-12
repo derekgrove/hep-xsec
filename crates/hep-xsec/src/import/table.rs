@@ -160,6 +160,12 @@ impl TableAuditReport {
             .any(|r| r.status != TableAuditStatus::Match)
     }
 
+    /// Alias for [`Self::has_mismatches`]: returns `true` when any row failed audit
+    /// (including [`TableAuditStatus::UncDrift`]).
+    pub fn has_failures(&self) -> bool {
+        self.has_mismatches()
+    }
+
     /// Format a concise human-readable audit report.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
@@ -177,7 +183,11 @@ impl TableAuditReport {
             matched,
             mismatched
         );
+        let mut any_table_unc = false;
         for row in &self.rows {
+            if row.table_unc_down_rel.is_some() || row.table_unc_up_rel.is_some() {
+                any_table_unc = true;
+            }
             let status_str = match row.status {
                 TableAuditStatus::Match => "MATCH",
                 TableAuditStatus::Drift => "DRIFT",
@@ -196,13 +206,44 @@ impl TableAuditReport {
             let r_str = row
                 .ratio
                 .map_or_else(|| "-".to_string(), |v| format!("{v:.6}"));
+            if row.status == TableAuditStatus::UncDrift {
+                let td = row
+                    .table_unc_down_rel
+                    .map_or_else(|| "-".to_string(), |v| format!("{v:.4}"));
+                let tu = row
+                    .table_unc_up_rel
+                    .map_or_else(|| "-".to_string(), |v| format!("{v:.4}"));
+                let ld = row
+                    .lock_unc_down_rel
+                    .map_or_else(|| "-".to_string(), |v| format!("{v:.4}"));
+                let lu = row
+                    .lock_unc_up_rel
+                    .map_or_else(|| "-".to_string(), |v| format!("{v:.4}"));
+                let _ = writeln!(
+                    &mut out,
+                    "  [{status_str}] {} | table={} pb | lock={} pb | ratio={} | table_unc=(-{td}/+{tu}) | lock_unc=(-{ld}/+{lu})",
+                    row.name, t_str, l_str, r_str
+                );
+            } else {
+                let _ = writeln!(
+                    &mut out,
+                    "  [{status_str}] {} | table={} pb | lock={} pb | ratio={}",
+                    row.name, t_str, l_str, r_str
+                );
+            }
+        }
+        if !any_table_unc {
             let _ = writeln!(
                 &mut out,
-                "  [{status_str}] {} | table={} pb | lock={} pb | ratio={}",
-                row.name, t_str, l_str, r_str
+                "Note: table contains no uncertainty columns; uncertainties were not audited."
             );
         }
         out
+    }
+
+    /// Alias for [`Self::to_text`].
+    pub fn format_text(&self) -> String {
+        self.to_text()
     }
 
     /// Serialize this audit report as pretty-printed JSON.
@@ -409,11 +450,20 @@ pub fn audit_table_against_lock_full(
 ) -> Result<TableAuditReport> {
     crate::ledger::verify_lock_hash(lock)?;
 
-    if !rel_tol.is_finite() || rel_tol < 0.0 {
+    if !rel_tol.is_finite() || !(0.0..1.0).contains(&rel_tol) {
         return Err(XsecError::InvalidValue {
             field: "rel_tol",
             value: rel_tol,
-            reason: "must be finite and >= 0",
+            reason: "must be finite and in [0, 1)",
+        });
+    }
+
+    let eff_unc_tol = unc_rel_tol.unwrap_or(1.0e-2);
+    if !eff_unc_tol.is_finite() || !(0.0..1.0).contains(&eff_unc_tol) {
+        return Err(XsecError::InvalidValue {
+            field: "unc_rel_tol",
+            value: eff_unc_tol,
+            reason: "must be finite and in [0, 1)",
         });
     }
 
@@ -421,20 +471,28 @@ pub fn audit_table_against_lock_full(
         lock.verify_lock_packs(reg)?;
     }
 
-    let mut resolved_lock_xsecs: BTreeMap<&str, Option<f64>> = BTreeMap::new();
+    type ResolvedLockEntry = (Option<f64>, Option<(f64, f64)>);
+    let mut resolved_lock_samples: BTreeMap<&str, ResolvedLockEntry> = BTreeMap::new();
     for (name, ls) in &lock.payload.samples {
-        let effective_pb = if let Some(xs) = ls.xsec_pb {
-            Some(xs)
+        let (effective_pb, effective_unc) = if let Some(xs) = ls.xsec_pb {
+            let tot = ls.unc.as_ref().map(|u| u.total()).transpose()?;
+            (Some(xs), tot.map(|t| (t.down, t.up)))
         } else if !ls.overridden {
             if let Some(reg) = registry {
-                crate::export::json::resolve_off_node_sample(ls, reg)?.map(|r| r.xsec_pb)
+                if let Some(res) = crate::export::json::resolve_off_node_sample(ls, reg)? {
+                    let u_ref = ls.unc.as_ref().or(res.unc.as_ref());
+                    let tot = u_ref.map(|u| u.total()).transpose()?;
+                    (Some(res.xsec_pb), tot.map(|t| (t.down, t.up)))
+                } else {
+                    (None, None)
+                }
             } else {
-                None
+                (None, None)
             }
         } else {
-            None
+            (None, None)
         };
-        resolved_lock_xsecs.insert(name.as_str(), effective_pb);
+        resolved_lock_samples.insert(name.as_str(), (effective_pb, effective_unc));
     }
 
     let table_rows = parse_table_rows(input, format)?;
@@ -451,10 +509,30 @@ pub fn audit_table_against_lock_full(
         all_names.insert(name.clone());
     }
 
+    let unc_drifted = |tr: &TableRow, lock_unc: Option<(f64, f64)>| -> bool {
+        let Some((lock_dn, lock_up)) = lock_unc else {
+            return false;
+        };
+        let dn_bad = tr
+            .unc_down_rel
+            .is_some_and(|td| (td - lock_dn).abs() / lock_dn.max(1.0e-6) > eff_unc_tol);
+        let up_bad = tr
+            .unc_up_rel
+            .is_some_and(|tu| (tu - lock_up).abs() / lock_up.max(1.0e-6) > eff_unc_tol);
+        dn_bad || up_bad
+    };
+
     let mut audit_rows = Vec::new();
     for name in all_names {
         let locked = lock.payload.samples.get(&name);
-        let lock_pb = resolved_lock_xsecs.get(name.as_str()).copied().flatten();
+        let (lock_pb, lock_unc) = resolved_lock_samples
+            .get(name.as_str())
+            .copied()
+            .unwrap_or((None, None));
+        let (lock_unc_down_rel, lock_unc_up_rel) = match lock_unc {
+            Some((d, u)) => (Some(d), Some(u)),
+            None => (None, None),
+        };
         match table_by_name.get(&name) {
             Some(t_list) => {
                 let is_duplicate = t_list.len() > 1;
@@ -475,8 +553,8 @@ pub fn audit_table_against_lock_full(
                             ratio,
                             table_unc_down_rel: tr.unc_down_rel,
                             table_unc_up_rel: tr.unc_up_rel,
-                            lock_unc_down_rel: None,
-                            lock_unc_up_rel: None,
+                            lock_unc_down_rel,
+                            lock_unc_up_rel,
                             status: TableAuditStatus::DuplicateTableKey,
                         });
                         continue;
@@ -490,8 +568,8 @@ pub fn audit_table_against_lock_full(
                                 ratio: None,
                                 table_unc_down_rel: tr.unc_down_rel,
                                 table_unc_up_rel: tr.unc_up_rel,
-                                lock_unc_down_rel: None,
-                                lock_unc_up_rel: None,
+                                lock_unc_down_rel,
+                                lock_unc_up_rel,
                                 status: TableAuditStatus::InvalidTableValue,
                             });
                         }
@@ -526,10 +604,12 @@ pub fn audit_table_against_lock_full(
                                 if lx.is_finite() && lx != 0.0 {
                                     let ratio = tx / lx;
                                     let rel_diff = (tx - lx).abs() / lx.abs();
-                                    let status = if rel_diff <= rel_tol {
-                                        TableAuditStatus::Match
-                                    } else {
+                                    let status = if rel_diff > rel_tol {
                                         TableAuditStatus::Drift
+                                    } else if unc_drifted(tr, lock_unc) {
+                                        TableAuditStatus::UncDrift
+                                    } else {
+                                        TableAuditStatus::Match
                                     };
                                     audit_rows.push(TableAuditRow {
                                         name: name.clone(),
@@ -538,11 +618,16 @@ pub fn audit_table_against_lock_full(
                                         ratio: Some(ratio),
                                         table_unc_down_rel: tr.unc_down_rel,
                                         table_unc_up_rel: tr.unc_up_rel,
-                                        lock_unc_down_rel: None,
-                                        lock_unc_up_rel: None,
+                                        lock_unc_down_rel,
+                                        lock_unc_up_rel,
                                         status,
                                     });
                                 } else if lx.is_finite() && lx == 0.0 && tx == 0.0 {
+                                    let status = if unc_drifted(tr, lock_unc) {
+                                        TableAuditStatus::UncDrift
+                                    } else {
+                                        TableAuditStatus::Match
+                                    };
                                     audit_rows.push(TableAuditRow {
                                         name: name.clone(),
                                         table_xsec_pb: Some(tx),
@@ -550,9 +635,9 @@ pub fn audit_table_against_lock_full(
                                         ratio: None,
                                         table_unc_down_rel: tr.unc_down_rel,
                                         table_unc_up_rel: tr.unc_up_rel,
-                                        lock_unc_down_rel: None,
-                                        lock_unc_up_rel: None,
-                                        status: TableAuditStatus::Match,
+                                        lock_unc_down_rel,
+                                        lock_unc_up_rel,
+                                        status,
                                     });
                                 } else {
                                     audit_rows.push(TableAuditRow {
@@ -562,8 +647,8 @@ pub fn audit_table_against_lock_full(
                                         ratio: None,
                                         table_unc_down_rel: tr.unc_down_rel,
                                         table_unc_up_rel: tr.unc_up_rel,
-                                        lock_unc_down_rel: None,
-                                        lock_unc_up_rel: None,
+                                        lock_unc_down_rel,
+                                        lock_unc_up_rel,
                                         status: TableAuditStatus::Drift,
                                     });
                                 }
@@ -575,8 +660,8 @@ pub fn audit_table_against_lock_full(
                                     ratio: None,
                                     table_unc_down_rel: tr.unc_down_rel,
                                     table_unc_up_rel: tr.unc_up_rel,
-                                    lock_unc_down_rel: None,
-                                    lock_unc_up_rel: None,
+                                    lock_unc_down_rel,
+                                    lock_unc_up_rel,
                                     status: TableAuditStatus::Drift,
                                 });
                             }
@@ -592,8 +677,8 @@ pub fn audit_table_against_lock_full(
                     ratio: None,
                     table_unc_down_rel: None,
                     table_unc_up_rel: None,
-                    lock_unc_down_rel: None,
-                    lock_unc_up_rel: None,
+                    lock_unc_down_rel,
+                    lock_unc_up_rel,
                     status: TableAuditStatus::MissingInTable,
                 });
             }
@@ -603,7 +688,7 @@ pub fn audit_table_against_lock_full(
     Ok(TableAuditReport {
         lock_sha256: lock.lock_sha256.clone(),
         rel_tol,
-        unc_rel_tol,
+        unc_rel_tol: Some(eff_unc_tol),
         rows: audit_rows,
     })
 }
@@ -749,7 +834,10 @@ fn parse_csv_table(input: &str) -> Result<Vec<ParsedTableRow>> {
             if column_count_mismatch.is_some() {
                 name = format!("<line:{line_no}>");
             } else {
-                continue;
+                return Err(XsecError::InvalidCsv {
+                    table: "<table>".to_string(),
+                    reason: format!("blank sample name at line {line_no}"),
+                });
             }
         }
 
@@ -889,6 +977,12 @@ fn parse_json_table(input: &str) -> Result<Vec<ParsedTableRow>> {
             let mut rows = Vec::with_capacity(entries.len());
             for (idx, (name, val)) in entries.into_iter().enumerate() {
                 let entry_no = idx + 1;
+                if name.trim().is_empty() {
+                    return Err(XsecError::InvalidImport {
+                        format: "table",
+                        reason: format!("JSON entry {entry_no} has a blank sample name"),
+                    });
+                }
                 match val {
                     serde_json::Value::Object(obj) => {
                         rows.push(parse_json_object_row(Some(name), &obj, entry_no)?);
