@@ -3176,3 +3176,379 @@ points = [
         "unexpected log floor lo1={lo1}"
     );
 }
+
+#[test]
+fn gate6_ten_sample_four_era_end_to_end_correlation_combine_and_correctionlib() {
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+
+[[sample]]
+name = "TT_22"
+dataset = "/TTto2L2Nu/Run3Summer22/NANOAODSIM"
+campaign = "Summer22"
+sqrt_s_tev = 13.6
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "TT_22EE"
+dataset = "/TTto2L2Nu/Run3Summer22EE/NANOAODSIM"
+campaign = "Summer22EE"
+sqrt_s_tev = 13.6
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "ggF_22"
+dataset = "/GluGluHto2B/Run3Summer22/NANOAODSIM"
+campaign = "Summer22"
+sqrt_s_tev = 13.6
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.09 }
+generator = { xsec_pb = 52.1, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "ggF_22EE"
+dataset = "/GluGluHto2B/Run3Summer22EE/NANOAODSIM"
+campaign = "Summer22EE"
+sqrt_s_tev = 13.6
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.09 }
+generator = { xsec_pb = 52.1, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "VBF_22EE"
+dataset = "/VBFHto2B/Run3Summer22EE/NANOAODSIM"
+campaign = "Summer22EE"
+sqrt_s_tev = 13.6
+process = "lhc-higgs-wg@interim-2024:vbf"
+params = { m_h = 125.09 }
+generator = { xsec_pb = 4.07, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "ggHbb_16"
+dataset = "/GluGluHToBB/RunIISummer20UL16/NANOAODSIM"
+campaign = "UL16"
+sqrt_s_tev = 13.0
+process = "lhc-higgs-wg@yr4:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+generator = { xsec_pb = 28.0, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "ggHbb_17"
+dataset = "/GluGluHToBB/RunIISummer20UL17/NANOAODSIM"
+campaign = "UL17"
+sqrt_s_tev = 13.0
+process = "lhc-higgs-wg@yr4:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+generator = { xsec_pb = 28.0, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "bbH_16"
+dataset = "/bbHToBB/RunIISummer20UL16/NANOAODSIM"
+campaign = "UL16"
+sqrt_s_tev = 13.0
+process = "lhc-higgs-wg@yr4:bbh"
+params = { m_h = 125.0 }
+generator = { xsec_pb = 0.48, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "bbH_17"
+dataset = "/bbHToBB/RunIISummer20UL17/NANOAODSIM"
+campaign = "UL17"
+sqrt_s_tev = 13.0
+process = "lhc-higgs-wg@yr4:bbh"
+params = { m_h = 125.0 }
+generator = { xsec_pb = 0.48, source = "GenXSecAnalyzer", matching = "none" }
+
+[[sample]]
+name = "GenOnly_22"
+dataset = "/QCD_HT/Run3Summer22/NANOAODSIM"
+campaign = "Summer22"
+sqrt_s_tev = 13.6
+generator = { xsec_pb = 123.45, source = "GenXSecAnalyzer", matching = "mlm" }
+"#,
+    )
+    .unwrap();
+
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    assert_eq!(lock.payload.samples.len(), 10);
+
+    // 1. Verify each same-process multi-era pair has 100% correlated combined uncertainty equal to per-sample total.
+    for (pair_label, s1, s2, era1, era2) in [
+        ("TT_2l", "TT_22", "TT_22EE", "Summer22", "Summer22EE"),
+        ("ggF", "ggF_22", "ggF_22EE", "Summer22", "Summer22EE"),
+        ("ggHbb", "ggHbb_16", "ggHbb_17", "UL16", "UL17"),
+        ("bbH", "bbH_16", "bbH_17", "UL16", "UL17"),
+    ] {
+        let pair_toml = format!(
+            r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.{era1}]
+lumi = 20.0
+unit = "inv_fb"
+[eras.{era2}]
+lumi = 30.0
+unit = "inv_fb"
+[[sample]]
+name = "{s1}"
+sum_gen_weights = 1000000.0
+n_events_raw = 1000000
+f_neg = 0.0
+[[sample]]
+name = "{s2}"
+sum_gen_weights = 1000000.0
+n_events_raw = 1000000
+f_neg = 0.0
+"#,
+            lock.lock_sha256
+        );
+        let pm = LedgerManifest::from_toml_str(&pair_toml).unwrap();
+        let pl = build_ledger(&pm, &lock, Some(&reg), LedgerOptions::new())
+            .unwrap()
+            .ledger;
+        let single_tot = lock.payload.samples[s1]
+            .unc
+            .as_ref()
+            .unwrap()
+            .total()
+            .unwrap();
+        let shift = pl.payload.total_correlated_yield_shift.as_ref().unwrap();
+        let y_tot = pl.payload.total_expected_yield;
+        assert_rel_close(
+            &format!("{pair_label} down"),
+            shift.down_rel,
+            single_tot.down,
+            1e-12,
+        );
+        assert_rel_close(
+            &format!("{pair_label} up"),
+            shift.up_rel,
+            single_tot.up,
+            1e-12,
+        );
+        assert_rel_close(
+            &format!("{pair_label} (y_tot - down_yield)/y_tot"),
+            (y_tot - shift.down_yield) / y_tot,
+            single_tot.down,
+            1e-12,
+        );
+        assert_rel_close(
+            &format!("{pair_label} (up_yield - y_tot)/y_tot"),
+            (shift.up_yield - y_tot) / y_tot,
+            single_tot.up,
+            1e-12,
+        );
+    }
+
+    // 2. Full 10-sample 4-era ledger.
+    let full_ledger_toml = format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+
+[eras.Summer22]
+lumi = 7.9804
+unit = "inv_fb"
+sqrt_s_tev = 13.6
+
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+sqrt_s_tev = 13.6
+
+[eras.UL16]
+lumi = 36.31
+unit = "inv_fb"
+sqrt_s_tev = 13.0
+
+[eras.UL17]
+lumi = 41.48
+unit = "inv_fb"
+sqrt_s_tev = 13.0
+
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 24800000.0
+n_events_raw = 35000000
+f_neg = 0.145
+[[sample]]
+name = "TT_22EE"
+sum_gen_weights = 81200000.0
+n_events_raw = 115000000
+f_neg = 0.147
+[[sample]]
+name = "ggF_22"
+sum_gen_weights = 1250000.0
+n_events_raw = 2000000
+f_neg = 0.1875
+[[sample]]
+name = "ggF_22EE"
+sum_gen_weights = 3100000.0
+n_events_raw = 5000000
+f_neg = 0.19
+[[sample]]
+name = "VBF_22EE"
+sum_gen_weights = 980000.0
+n_events_raw = 1000000
+f_neg = 0.01
+[[sample]]
+name = "ggHbb_16"
+sum_gen_weights = 2000000.0
+n_events_raw = 2500000
+f_neg = 0.10
+[[sample]]
+name = "ggHbb_17"
+sum_gen_weights = 2200000.0
+n_events_raw = 2750000
+f_neg = 0.10
+[[sample]]
+name = "bbH_16"
+sum_gen_weights = 500000.0
+n_events_raw = 750000
+f_neg = 0.16
+[[sample]]
+name = "bbH_17"
+sum_gen_weights = 600000.0
+n_events_raw = 900000
+f_neg = 0.16
+[[sample]]
+name = "GenOnly_22"
+sum_gen_weights = 1000000.0
+n_events_raw = 1000000
+f_neg = 0.0
+"#,
+        lock.lock_sha256
+    );
+    let lm = LedgerManifest::from_toml_str(&full_ledger_toml).unwrap();
+    let ledger = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    assert_eq!(ledger.payload.samples.len(), 10);
+
+    // 3. Combine export & datacard: exactly one nuisance per effective correlation key, zero per-era duplicates.
+    let c_opts = CombineOptions::new()
+        .with_bin_name("run2_run3_comb")
+        .with_signal_processes(vec![
+            "ggF_22".into(),
+            "ggF_22EE".into(),
+            "VBF_22EE".into(),
+            "ggHbb_16".into(),
+            "ggHbb_17".into(),
+            "bbH_16".into(),
+            "bbH_17".into(),
+        ]);
+    let combine = build_combine_from_ledger(&ledger, &c_opts).unwrap();
+    let nuis_map: BTreeMap<String, &hep_xsec::export::CombineNuisance> = combine
+        .nuisances
+        .iter()
+        .map(|n| (n.name.clone(), n))
+        .collect();
+    let nuis_names: BTreeSet<String> = nuis_map.keys().cloned().collect();
+    assert_eq!(
+        nuis_names.len(),
+        combine.nuisances.len(),
+        "duplicate nuisance names"
+    );
+
+    assert!(nuis_names.contains("xsec_lhc_higgs_wg_bbh_total"));
+    assert!(nuis_names.contains("xsec_lhc_higgs_wg_br_h_to_bb"));
+    assert!(nuis_names.contains("xsec_pdg_br_w_to_lnu"));
+    assert!(nuis_names.contains("xsec_higgs_ggf_thu"));
+    assert!(!nuis_names
+        .iter()
+        .any(|n| n.contains("bbH_16") || n.contains("bbH_17")));
+    assert!(!nuis_names
+        .iter()
+        .any(|n| n.contains("TT_22") || n.contains("ggHbb_16")));
+
+    // Check shared columns.
+    assert_eq!(
+        nuis_map["xsec_lhc_higgs_wg_bbh_total"]
+            .effects
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["bbH_16", "bbH_17"]
+    );
+    assert_eq!(
+        nuis_map["xsec_lhc_higgs_wg_br_h_to_bb"]
+            .effects
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["ggHbb_16", "ggHbb_17"]
+    );
+    assert_eq!(
+        nuis_map["xsec_pdg_br_w_to_lnu"]
+            .effects
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["TT_22", "TT_22EE"]
+    );
+    assert!(nuis_map["xsec_higgs_ggf_thu"]
+        .effects
+        .contains_key("ggHbb_16"));
+    assert!(nuis_map["xsec_higgs_ggf_thu"]
+        .effects
+        .contains_key("ggF_22"));
+
+    let datacard = export_combine_datacard(&combine, &c_opts).unwrap();
+    assert!(datacard.contains("Samples without theory uncertainties: GenOnly_22"));
+    assert!(datacard.contains("pdf4lhc15"));
+
+    // 4. correctionlib export on the 10-sample ledger: identical key sets on all 10 samples,
+    //    and nuisance prefixes == Combine nuisance names 1-for-1!
+    let cset_str = export_correctionlib_ledger(&ledger).unwrap();
+    let cset: Value = serde_json::from_str(&cset_str).unwrap();
+    let lw_corr = cset["corrections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "lumi_weight")
+        .unwrap();
+    let sample_entries = lw_corr["data"]["content"].as_array().unwrap();
+    assert_eq!(sample_entries.len(), 10);
+
+    let mut expected_keys: Option<BTreeSet<String>> = None;
+    for item in sample_entries {
+        let keys: BTreeSet<String> = item["value"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kv| kv["key"].as_str().unwrap().to_string())
+            .collect();
+        match &expected_keys {
+            None => expected_keys = Some(keys),
+            Some(ref exp) => assert_eq!(
+                &keys, exp,
+                "sample '{}' has ragged variation keys",
+                item["key"]
+            ),
+        }
+    }
+    let all_keys = expected_keys.unwrap();
+    assert!(all_keys.contains("nominal"));
+    assert!(all_keys.contains("total_up"));
+    assert!(all_keys.contains("total_down"));
+
+    let mut clib_prefixes = BTreeSet::new();
+    for k in &all_keys {
+        if let Some(p) = k.strip_suffix("_up") {
+            if p != "total" {
+                clib_prefixes.insert(p.to_string());
+            }
+        }
+    }
+    assert_eq!(clib_prefixes, nuis_names);
+}

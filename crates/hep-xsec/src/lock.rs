@@ -3315,28 +3315,6 @@ fn extract_bracket_1d(
     })
 }
 
-#[allow(dead_code)]
-pub(crate) fn combine_anchor_and_br_uncs(
-    anchor_unc: Option<TheoryUnc>,
-    br_uncs: &[TheoryUnc],
-) -> Result<Option<TheoryUnc>> {
-    match anchor_unc {
-        Some(au) => {
-            if br_uncs.is_empty() {
-                Ok(Some(au))
-            } else {
-                let mut refs_unc: Vec<&TheoryUnc> = Vec::with_capacity(1 + br_uncs.len());
-                refs_unc.push(&au);
-                for u in br_uncs {
-                    refs_unc.push(u);
-                }
-                Ok(Some(TheoryUnc::product_independent(&refs_unc)?))
-            }
-        }
-        None => Ok(None),
-    }
-}
-
 /// Convenience helper that builds a lockfile and returns `Err(XsecError::LintDenied)` if any `Deny` diagnostic fired.
 pub fn lock_strict_checked(
     manifest: &AnalysisManifest,

@@ -429,6 +429,7 @@ fn v02_release_metadata_and_ledger_schema_exist_and_pass_hygiene() {
         "CHANGELOG.md",
         "CITATION.cff",
         "schemas/xsec-ledger-0.schema.json",
+        "schemas/xsec-reweight-0.schema.json",
     ] {
         let path = root.join(rel);
         assert!(path.is_file(), "required v0.2 release asset missing: {rel}");
@@ -469,6 +470,14 @@ fn v02_release_metadata_and_ledger_schema_exist_and_pass_hygiene() {
     assert!(
         schema_val.is_object() && schema_raw.contains("xsec-ledger/0"),
         "schemas/xsec-ledger-0.schema.json must define the xsec-ledger/0 schema"
+    );
+    let rw_schema_raw =
+        fs::read_to_string(root.join("schemas/xsec-reweight-0.schema.json")).unwrap();
+    let rw_schema_val: serde_json::Value = serde_json::from_str(&rw_schema_raw)
+        .expect("schemas/xsec-reweight-0.schema.json must be valid JSON");
+    assert!(
+        rw_schema_val.is_object() && rw_schema_raw.contains("xsec-reweight/0"),
+        "schemas/xsec-reweight-0.schema.json must define the xsec-reweight/0 schema"
     );
 }
 

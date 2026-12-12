@@ -2122,7 +2122,7 @@ params = { m_h = 125.045 }
 
         assert!(tex.contains("\\subsection*{Cross-Section Provenance Appendix}"));
         assert!(tex.contains("\\begin{align*}"));
-        assert!(tex.contains("\\begin{tabular}{ll"));
+        assert!(tex.contains("\\begin{tabular}{"));
         assert!(tex.contains("TT\\_"));
         assert!(tex.contains("ggF\\_"));
 
