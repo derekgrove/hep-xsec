@@ -686,7 +686,10 @@ impl Derivation {
                 rows.push(VarRow {
                     variable: format!("sigma_gen({sample})"),
                     value: format_val_with_unit(*value, Some(*unit)),
-                    origin: format!("generator anchor ({source}, matching={matching:?}{inc_str})"),
+                    origin: format!(
+                        "generator anchor ({source}, matching={}{inc_str})",
+                        matching_scheme_str(*matching)
+                    ),
                 });
             }
             Self::Imported {
@@ -898,7 +901,7 @@ impl Derivation {
                     .unwrap_or_else(|| format_entry_label(pack_id, edition, entry_id));
                 let m_str = match method {
                     InterpMethod::Pchip if pchip_slopes.is_some() => "pchip",
-                    InterpMethod::Pchip => "linear (pchip <4-node fallback)",
+                    InterpMethod::Pchip => "linear (pchip <3-node fallback)",
                     InterpMethod::Linear => "linear",
                     InterpMethod::None => "none",
                 };
@@ -1196,12 +1199,22 @@ impl Derivation {
                         escape_latex(&format_entry_label(pack_id, edition, entry_id))
                     )
                 });
+                let m_str = match method {
+                    InterpMethod::Pchip if pchip_slopes.is_some() => "pchip",
+                    InterpMethod::Pchip => "linear (pchip <3-node fallback)",
+                    InterpMethod::Linear => "linear",
+                    InterpMethod::None => "none",
+                };
+                let sc_str = match scale {
+                    AxisScale::Log => "log",
+                    AxisScale::Linear => "linear",
+                };
                 let lhs = format!("{sym}(\\text{{{}}} = {query})", escape_latex(axis));
                 let is_linear_space = matches!(value_space, Some(ValueSpace::Linear))
                     || (value_space.is_none() && (lower.value() <= 0.0 || upper.value() <= 0.0));
                 let rhs = if is_linear_space {
                     format!(
-                        "(1 - {t:.6})\\times {} + {t:.6}\\times {} = {}",
+                        "(1 - {t:.6})\\times {} + {t:.6}\\times {} \\;(\\text{{{m_str}, {sc_str}}};\\;t={t:.6}) = {}",
                         lower.value(),
                         upper.value(),
                         format_val_latex(*value, *unit)
@@ -1216,23 +1229,23 @@ impl Derivation {
                                     (Ok(u0), Ok(u1)) => {
                                         let h = u1 - u0;
                                         format!(
-                                        "x_0={x0},\\;x_1={x1},\\;t={t:.6},\\;h={h:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"
-                                    )
+                                            "x_0={x0},\\;x_1={x1},\\;t={t:.6},\\;h={h:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"
+                                        )
                                     }
                                     _ => format!(
-                                    "x_0={x0},\\;x_1={x1},\\;t={t:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"
-                                ),
+                                        "x_0={x0},\\;x_1={x1},\\;t={t:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"
+                                    ),
                                 }
                             }
                             _ => format!("t={t:.6},\\;d_0={d0:.6},\\;d_1={d1:.6}"),
                         };
                         format!(
-                            "\\exp\\!\\left(h_{{00}}(t)\\ln {y0} + h_{{10}}(t)\\,h\\,d_0 + h_{{01}}(t)\\ln {y1} + h_{{11}}(t)\\,h\\,d_1\\right) \\quad ({params_tex}) = {}",
+                            "\\exp\\!\\left(h_{{00}}(t)\\ln {y0} + h_{{10}}(t)\\,h\\,d_0 + h_{{01}}(t)\\ln {y1} + h_{{11}}(t)\\,h\\,d_1\\right) \\quad (\\text{{{m_str}, {sc_str}}};\\;{params_tex}) = {}",
                             format_val_latex(*value, *unit)
                         )
                     } else {
                         format!(
-                            "\\exp\\!\\left((1 - {t:.6})\\ln {} + {t:.6}\\ln {}\\right) = {}",
+                            "\\exp\\!\\left((1 - {t:.6})\\ln {} + {t:.6}\\ln {}\\right) \\;(\\text{{{m_str}, {sc_str}}};\\;t={t:.6}) = {}",
                             lower.value(),
                             upper.value(),
                             format_val_latex(*value, *unit)
@@ -1240,7 +1253,7 @@ impl Derivation {
                     }
                 } else {
                     format!(
-                        "\\exp\\!\\left((1 - {t:.6})\\ln {} + {t:.6}\\ln {}\\right) = {}",
+                        "\\exp\\!\\left((1 - {t:.6})\\ln {} + {t:.6}\\ln {}\\right) \\;(\\text{{{m_str}, {sc_str}}};\\;t={t:.6}) = {}",
                         lower.value(),
                         upper.value(),
                         format_val_latex(*value, *unit)
@@ -1417,6 +1430,53 @@ impl Derivation {
             }
         }
     }
+
+    fn is_non_leaf_factor(&self) -> bool {
+        match self {
+            Self::Interpolated { .. }
+            | Self::Sum { .. }
+            | Self::Product { .. }
+            | Self::Override { .. } => true,
+            Self::Derived { inputs, .. } => !inputs.is_empty(),
+            Self::UnitConversion { inner, .. } => inner.is_non_leaf_factor(),
+            Self::Transcribed { .. }
+            | Self::GeneratorAnchor { .. }
+            | Self::Imported { .. }
+            | Self::Literal { .. } => false,
+        }
+    }
+
+    fn collect_product_sub_plain_eqs(&self, out: &mut Vec<(String, String)>) {
+        if let Self::Product { factors, .. } = self {
+            for f in factors {
+                if f.node.is_non_leaf_factor() {
+                    f.node.collect_product_sub_plain_eqs(out);
+                    let pair = f.node.format_plain_expr();
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        } else if let Self::UnitConversion { inner, .. } = self {
+            inner.collect_product_sub_plain_eqs(out);
+        }
+    }
+
+    fn collect_product_sub_latex_eqs(&self, out: &mut Vec<(String, String)>) {
+        if let Self::Product { factors, .. } = self {
+            for f in factors {
+                if f.node.is_non_leaf_factor() {
+                    f.node.collect_product_sub_latex_eqs(out);
+                    let pair = f.node.format_latex_expr();
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        } else if let Self::UnitConversion { inner, .. } = self {
+            inner.collect_product_sub_latex_eqs(out);
+        }
+    }
 }
 
 /// Structured uncertainty breakdown accompanying an [`ExplainReport`].
@@ -1531,6 +1591,12 @@ impl ExplainReport {
             let _ = writeln!(&mut out, "lock_sha256: {sha}");
         }
 
+        let mut sub_plain = Vec::new();
+        self.derivation
+            .collect_product_sub_plain_eqs(&mut sub_plain);
+        for (sub_lhs, sub_rhs) in &sub_plain {
+            let _ = writeln!(&mut out, "sub-equation: {sub_lhs} = {sub_rhs}");
+        }
         let (plain_lhs, plain_rhs) = self.derivation.format_plain_expr();
         let _ = writeln!(&mut out, "equation: {plain_lhs} = {plain_rhs}");
 
@@ -1601,7 +1667,9 @@ impl ExplainReport {
 
         let denom = self.value.abs().max(self.check_recomputed.abs()).max(1e-30);
         let rel_diff = (self.check_recomputed - self.value).abs() / denom;
-        let status = if self.check_exact { "EXACT" } else { "OK" };
+        let bit_exact = self.check_recomputed.to_bits() == self.value.to_bits()
+            || (self.check_recomputed == 0.0 && self.value == 0.0);
+        let status = if bit_exact { "EXACT" } else { "OK" };
         out.push('\n');
         let _ = writeln!(
             &mut out,
@@ -1670,34 +1738,17 @@ impl ExplainReport {
     /// Render a `pdflatex`-ready LaTeX derivation (`align*` equation block + `tabular` variable table).
     pub fn render_latex(&self) -> String {
         let mut out = String::new();
-        let (tex_lhs, tex_rhs) = self.derivation.format_latex_expr();
         let _ = writeln!(&mut out, "% {}", self.title.replace('\n', " "));
         if let Some(sha) = &self.lock_sha256 {
             let _ = writeln!(&mut out, "% lock_sha256: {sha}");
         }
-        let _ = writeln!(&mut out, "\\begin{{align*}}");
-        let _ = writeln!(&mut out, "  {tex_lhs} &= {tex_rhs}");
-        let _ = writeln!(&mut out, "\\end{{align*}}");
+        write_align_block(&mut out, &self.derivation);
 
         let mut rows = Vec::new();
         self.derivation.collect_variables(&mut rows);
         if !rows.is_empty() {
             out.push('\n');
-            let _ = writeln!(&mut out, "\\begin{{tabular}}{{lll}}");
-            let _ = writeln!(&mut out, "\\toprule");
-            let _ = writeln!(&mut out, "Variable & Value & Origin \\\\");
-            let _ = writeln!(&mut out, "\\midrule");
-            for r in &rows {
-                let _ = writeln!(
-                    &mut out,
-                    "{} & {} & {} \\\\",
-                    escape_latex(&r.variable),
-                    escape_latex(&r.value),
-                    escape_latex(&r.origin)
-                );
-            }
-            let _ = writeln!(&mut out, "\\bottomrule");
-            let _ = writeln!(&mut out, "\\end{{tabular}}");
+            write_var_tabular(&mut out, &rows);
         }
         out
     }
@@ -1723,7 +1774,7 @@ impl ExplainReport {
     }
 
     /// Render a `pdflatex`-ready LaTeX appendix subsection block (`\subsubsection*{...}` +
-    /// `\begin{align*}` + `booktabs` `\begin{tabular}{lll}` + uncertainty summary + `\cite{...}` keys
+    /// `\begin{align*}` + `booktabs` wrapped `\begin{tabular}` + uncertainty summary + `\cite{...}` keys
     /// matching [`crate::export::bib::bibtex_cite_key`]) ready for embedding in
     /// `hep-xsec table --provenance-appendix`.
     pub fn render_latex_appendix_block(&self) -> String {
@@ -1735,36 +1786,19 @@ impl ExplainReport {
         let _ = writeln!(
             &mut out,
             "\\subsubsection*{{{}{energy_suffix}}}",
-            escape_latex(&self.title)
+            escape_latex_wrappable(&self.title)
         );
         if let Some(sha) = &self.lock_sha256 {
             let _ = writeln!(&mut out, "% lock_sha256: {sha}");
         }
 
-        let (tex_lhs, tex_rhs) = self.derivation.format_latex_expr();
-        let _ = writeln!(&mut out, "\\begin{{align*}}");
-        let _ = writeln!(&mut out, "  {tex_lhs} &= {tex_rhs}");
-        let _ = writeln!(&mut out, "\\end{{align*}}");
+        write_align_block(&mut out, &self.derivation);
 
         let mut rows = Vec::new();
         self.derivation.collect_variables(&mut rows);
         if !rows.is_empty() {
             out.push('\n');
-            let _ = writeln!(&mut out, "\\begin{{tabular}}{{lll}}");
-            let _ = writeln!(&mut out, "\\toprule");
-            let _ = writeln!(&mut out, "Variable & Value & Origin \\\\");
-            let _ = writeln!(&mut out, "\\midrule");
-            for r in &rows {
-                let _ = writeln!(
-                    &mut out,
-                    "{} & {} & {} \\\\",
-                    escape_latex(&r.variable),
-                    escape_latex(&r.value),
-                    escape_latex(&r.origin)
-                );
-            }
-            let _ = writeln!(&mut out, "\\bottomrule");
-            let _ = writeln!(&mut out, "\\end{{tabular}}");
+            write_var_tabular(&mut out, &rows);
         }
 
         if let Some(u) = &self.unc {
@@ -1777,7 +1811,8 @@ impl ExplainReport {
                 total_rule_label(u.total_rule)
             );
             if !u.notes.is_empty() {
-                let escaped_notes: Vec<String> = u.notes.iter().map(|n| escape_latex(n)).collect();
+                let escaped_notes: Vec<String> =
+                    u.notes.iter().map(|n| escape_latex_wrappable(n)).collect();
                 let _ = writeln!(
                     &mut out,
                     "\\noindent\\textbf{{Notes:}} {}.",
@@ -1824,6 +1859,187 @@ struct VarRow {
     variable: String,
     value: String,
     origin: String,
+}
+
+fn write_align_block(out: &mut String, deriv: &Derivation) {
+    let mut eqs = Vec::new();
+    deriv.collect_product_sub_latex_eqs(&mut eqs);
+    eqs.push(deriv.format_latex_expr());
+
+    let single_short = eqs.len() == 1 && eqs[0].0.len() + eqs[0].1.len() <= 72;
+    let mut lines: Vec<String> = Vec::new();
+    if single_short {
+        lines.push(format!("{} &= {}", eqs[0].0, eqs[0].1));
+    } else {
+        for (lhs, rhs) in eqs {
+            push_wrapped_align_eq(&mut lines, &lhs, &rhs);
+        }
+    }
+
+    let _ = writeln!(out, "\\begin{{align*}}");
+    for (idx, line) in lines.iter().enumerate() {
+        if idx + 1 < lines.len() {
+            let _ = writeln!(out, "  {line} \\\\");
+        } else {
+            let _ = writeln!(out, "  {line}");
+        }
+    }
+    let _ = writeln!(out, "\\end{{align*}}");
+}
+
+fn push_wrapped_align_eq(lines: &mut Vec<String>, lhs: &str, rhs: &str) {
+    // Use 0-width left column (`&lhs` / `&\quad = rhs`) so `align*` width is
+    // `max(single_line_width)` instead of `max(lhs) + max(rhs)`, preventing
+    // `Overfull \hbox` in default-geometry `article` (`\textwidth = 345 pt`).
+    push_wrapped_math_chain(lines, "&", "&\\quad ", lhs, 68);
+
+    // Split top-level ` = ` and ` \implies ` segments cleanly, and separate trailing parenthesized
+    // interpolation metadata (` \quad (...)` or ` \;(...)`) onto its own indented line.
+    for (idx, part) in rhs.split(" \\implies ").enumerate() {
+        let prefix = if idx == 0 {
+            "&\\quad = "
+        } else {
+            "&\\quad \\implies "
+        };
+        let eq_parts: Vec<&str> = part.split(" = ").collect();
+        for (j, eq_p) in eq_parts.into_iter().enumerate() {
+            let pfx = if j == 0 { prefix } else { "&\\quad = " };
+            if let Some(meta_pos) = eq_p.find(" \\quad (").or_else(|| eq_p.find(" \\;(")) {
+                let main_part = eq_p[..meta_pos].trim();
+                let meta_part = eq_p[meta_pos..].trim();
+                let meta_clean = meta_part
+                    .strip_prefix("\\quad ")
+                    .or_else(|| meta_part.strip_prefix("\\;"))
+                    .unwrap_or(meta_part);
+                push_wrapped_math_chain(lines, pfx, "&\\qquad ", main_part, 72);
+                push_wrapped_meta_line(lines, meta_clean);
+            } else {
+                push_wrapped_math_chain(lines, pfx, "&\\qquad ", eq_p.trim(), 72);
+            }
+        }
+    }
+}
+
+fn push_wrapped_math_chain(
+    lines: &mut Vec<String>,
+    prefix: &str,
+    cont_prefix: &str,
+    expr: &str,
+    max_len: usize,
+) {
+    // Wrap long `\times`-separated chains so wide products fit comfortably inside default `article`.
+    if expr.len() > max_len && expr.contains(" \\times ") && !expr.contains("\\left(") {
+        let mut current = String::from(prefix);
+        for (idx, tok) in expr.split(" \\times ").enumerate() {
+            if idx == 0 {
+                current.push_str(tok);
+            } else if current.len() + tok.len() + 8 > max_len {
+                lines.push(current);
+                current = format!("{cont_prefix}\\times {tok}");
+            } else {
+                current.push_str(" \\times ");
+                current.push_str(tok);
+            }
+        }
+        lines.push(current);
+    } else {
+        lines.push(format!("{prefix}{expr}"));
+    }
+}
+
+fn push_wrapped_meta_line(lines: &mut Vec<String>, meta: &str) {
+    // Split long PCHIP metadata tuples across lines while preserving `x_0=...,x_1=...,t=...,h=...,d_0=...`
+    // verbatim on a single line so both human readers and default-geometry `article` stay under 345 pt.
+    if meta.len() > 75 {
+        if let Some(semi) = meta.find(";\\;") {
+            let head = &meta[..semi + 3];
+            let tail = &meta[semi + 3..];
+            lines.push(format!("&\\qquad {head}"));
+            if let Some(d1_pos) = tail.find(",\\;d_1=") {
+                lines.push(format!("&\\qquad\\quad {}", &tail[..d1_pos + 3]));
+                lines.push(format!("&\\qquad\\quad {}", &tail[d1_pos + 3..]));
+            } else {
+                lines.push(format!("&\\qquad\\quad {tail}"));
+            }
+            return;
+        }
+    }
+    lines.push(format!("&\\qquad {meta}"));
+}
+
+fn write_var_tabular(out: &mut String, rows: &[VarRow]) {
+    let _ = writeln!(
+        out,
+        "\\noindent\\begin{{tabular}}{{@{{}}p{{0.29\\linewidth}}p{{0.20\\linewidth}}p{{0.41\\linewidth}}@{{}}}}"
+    );
+    let _ = writeln!(out, "\\toprule");
+    let _ = writeln!(out, "Variable & Value & Origin \\\\");
+    let _ = writeln!(out, "\\midrule");
+    for r in rows {
+        let _ = writeln!(
+            out,
+            "{{\\raggedright {}}} & {{\\raggedright {}}} & {{\\raggedright {}}} \\\\",
+            escape_latex_wrappable(&r.variable),
+            escape_latex_wrappable(&r.value),
+            escape_latex_wrappable(&r.origin)
+        );
+    }
+    let _ = writeln!(out, "\\bottomrule");
+    let _ = writeln!(out, "\\end{{tabular}}");
+}
+
+/// Escape LaTeX special characters AND insert `\allowbreak` break points inside long identifiers
+/// and 64-hex SHA digests so wrapped `p{...}` columns never produce `Overfull \hbox` warnings.
+fn escape_latex_wrappable(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 32);
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Detect contiguous lowercase hex runs of length >= 32 (e.g. 64-hex SHA-256 digests) and
+        // emit them in 16-char `\texttt{...}` chunks separated by `\allowbreak`.
+        if bytes[i].is_ascii_hexdigit() && !bytes[i].is_ascii_uppercase() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_hexdigit() && !bytes[i].is_ascii_uppercase()
+            {
+                i += 1;
+            }
+            let run = &raw[start..i];
+            if run.len() >= 32 {
+                for (c_idx, chunk) in run.as_bytes().chunks(16).enumerate() {
+                    if c_idx > 0 {
+                        out.push_str("\\allowbreak{}");
+                    }
+                    let chunk_str = std::str::from_utf8(chunk).unwrap_or("");
+                    out.push_str("\\texttt{");
+                    out.push_str(chunk_str);
+                    out.push('}');
+                }
+            } else {
+                out.push_str(run);
+            }
+            continue;
+        }
+        // Take next UTF-8 character.
+        let ch = raw[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        out.push_str(&escape_latex(s));
+        if matches!(ch, '_' | ':' | '@' | '/' | '(') {
+            out.push_str("\\allowbreak{}");
+        }
+    }
+    out
+}
+
+fn matching_scheme_str(m: MatchingScheme) -> &'static str {
+    match m {
+        MatchingScheme::None => "none",
+        MatchingScheme::Mlm => "mlm",
+        MatchingScheme::Fxfx => "fxfx",
+        MatchingScheme::Ckkw => "ckkw",
+        MatchingScheme::Unknown => "unknown",
+    }
 }
 
 fn missing_locator_note(pack_id: &str) -> String {
@@ -2108,7 +2324,8 @@ source = "AN 2026-001"
             let block = rep.render_latex_appendix_block();
             assert!(block.contains("\\subsubsection*{"));
             assert!(block.contains("\\begin{align*}"));
-            assert!(block.contains("\\begin{tabular}{lll}"));
+            assert!(block.contains("\\begin{tabular}{"));
+            assert!(block.contains("p{0.41\\linewidth}"));
             assert!(block.contains("\\toprule"));
             assert!(block.contains("\\midrule"));
             assert!(block.contains("\\bottomrule"));

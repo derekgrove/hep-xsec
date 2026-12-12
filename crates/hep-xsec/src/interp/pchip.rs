@@ -14,7 +14,7 @@ use crate::units::{CrossSection, XsecUnit};
 /// Guarantees:
 /// - Exact node hit returns the tabulated cross section and uncertainty **bit-for-bit**.
 /// - Strict `OutOfBounds` refusal (no silent extrapolation).
-/// - Free `|pchip - linear|` error estimate on off-node PCHIP queries (`>= 4` nodes).
+/// - Free `|pchip - linear|` error estimate on off-node PCHIP queries (`>= 3` nodes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grid1D {
     pub axis: AxisSpec,
@@ -97,7 +97,7 @@ impl Grid1D {
             ys.push(y);
         }
 
-        let pchip_slopes = if !signed && interp == InterpMethod::Pchip && xs.len() >= 4 {
+        let pchip_slopes = if !signed && interp == InterpMethod::Pchip && xs.len() >= 3 {
             Some(compute_pchip_slopes(&us, &ys))
         } else {
             None
@@ -125,7 +125,7 @@ impl Grid1D {
     }
 
     /// Computed Fritsch–Carlson monotone cubic Hermite slopes in `d(ln sigma)/du` when
-    /// `interp == InterpMethod::Pchip` on `>= 4` positive nodes.
+    /// `interp == InterpMethod::Pchip` on `>= 3` positive nodes.
     pub fn pchip_slopes(&self) -> Option<&[f64]> {
         self.pchip_slopes.as_deref()
     }
@@ -308,7 +308,7 @@ impl Grid1D {
 /// Fritsch–Carlson shape-preserving monotone cubic Hermite slopes (SciPy/MATLAB convention).
 fn compute_pchip_slopes(u: &[f64], y: &[f64]) -> Vec<f64> {
     let n = u.len();
-    debug_assert!(n >= 4);
+    debug_assert!(n >= 3);
     let mut h = Vec::with_capacity(n - 1);
     let mut delta = Vec::with_capacity(n - 1);
     for k in 0..(n - 1) {

@@ -84,7 +84,32 @@ generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
     // Pinned cross-build golden digest: proves byte-identity both with and without `serde_json/preserve_order`.
     assert_eq!(
         res_a.lock.lock_sha256,
-        "a04a682641efa617e4c3484b35022c720f3dc73a3b6fdd0ce9e6094b0384449a"
+        "39c2d29ac75b02b98972a0f54eb33038c6dd0ff7a062ee80111d332a7388d129"
+    );
+
+    // Verify B1 labelled factor decomposition on both locked samples.
+    let u_2l = res_a.lock.payload.samples["TTto2L2Nu_22EE"]
+        .unc
+        .as_ref()
+        .unwrap();
+    assert_eq!(u_2l.total_rule, TotalRule::Quadrature);
+    assert!(u_2l.given_total.is_none());
+    assert_eq!(
+        u_2l.components["br_w_to_lnu"].correlation.as_deref(),
+        Some("pdg-br:w_to_lnu")
+    );
+    let u_lj = res_a.lock.payload.samples["TTtoLNu2Q_22EE"]
+        .unc
+        .as_ref()
+        .unwrap();
+    assert_eq!(u_lj.total_rule, TotalRule::Quadrature);
+    assert_eq!(
+        u_lj.components["br_w_to_lnu"].correlation.as_deref(),
+        Some("pdg-br:w_to_lnu")
+    );
+    assert_eq!(
+        u_lj.components["br_w_to_qq"].correlation.as_deref(),
+        Some("pdg-br:w_to_qq")
     );
 
     // Round-trip SHA-256 verification & tamper detection.
@@ -905,4 +930,287 @@ x-note  = "custom extension allowed"
 "#;
     let parsed = Pack::from_toml_str(with_extension, no_tables).unwrap();
     assert!(parsed.extensions.contains_key("x-note"));
+}
+
+// ============================================================================
+// Pre-Tag v0.2.0 Hardening Regression Tests (B1, M4, 3-node PCHIP, M11, M1 lock)
+// ============================================================================
+
+#[test]
+fn b1_product_factors_variance_invariant_across_all_bundled_processes_and_brs() {
+    use hep_xsec::{ProcessGrid, UncFactor, UncFactorRole};
+
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let mut proc_samples: Vec<(String, TheoryUnc)> = Vec::new();
+    let mut br_samples: Vec<(String, TheoryUnc)> = Vec::new();
+
+    for pack in reg.mounted_packs() {
+        for proc in &pack.processes {
+            let params = match &proc.grid {
+                ProcessGrid::Scalar(_) => BTreeMap::new(),
+                ProcessGrid::Grid1D(g) => BTreeMap::from([(g.axis.name.clone(), g.nodes_x()[0])]),
+                _ => continue,
+            };
+            let eval = proc.evaluate(&params).unwrap();
+            let entry_ref = format!("{}@{}:{}", pack.id, pack.edition, proc.id.slug);
+            proc_samples.push((entry_ref, eval.unc));
+        }
+        for br in &pack.branching_ratios {
+            let params = match &br.value {
+                hep_xsec::process::BranchingRatioGrid::Scalar { .. } => BTreeMap::new(),
+                hep_xsec::process::BranchingRatioGrid::Grid1D { axis, nodes_x, .. } => {
+                    BTreeMap::from([(axis.name.clone(), nodes_x[0])])
+                }
+                _ => BTreeMap::new(),
+            };
+            let (_, unc) = br.evaluate(&params).unwrap();
+            let entry_ref = format!("{}@{}:{}", pack.id, pack.edition, br.id.slug);
+            br_samples.push((entry_ref, unc));
+        }
+    }
+
+    assert!(!proc_samples.is_empty() && !br_samples.is_empty());
+
+    let mut pairs_checked = 0usize;
+    for (p_ref, p_unc) in &proc_samples {
+        let p_tot = p_unc.total().unwrap();
+        for (b_ref, b_unc) in &br_samples {
+            let b_tot = b_unc.total().unwrap();
+            let prod = TheoryUnc::product_factors(&[
+                UncFactor::new(UncFactorRole::Anchor, Some(p_ref.as_str()), p_unc),
+                UncFactor::new(UncFactorRole::Br, Some(b_ref.as_str()), b_unc),
+            ])
+            .unwrap_or_else(|e| panic!("product_factors failed for {p_ref} x {b_ref}: {e}"));
+
+            assert_eq!(prod.total_rule, TotalRule::Quadrature);
+            assert!(prod.given_total.is_none());
+
+            let exp_dn = libm::sqrt(p_tot.down * p_tot.down + b_tot.down * b_tot.down);
+            let exp_up = libm::sqrt(p_tot.up * p_tot.up + b_tot.up * b_tot.up);
+            let got = prod.total().unwrap();
+            assert!(
+                (got.down - exp_dn).abs() <= 1e-12,
+                "{p_ref} x {b_ref}: down mismatch {} vs {exp_dn}",
+                got.down
+            );
+            assert!(
+                (got.up - exp_up).abs() <= 1e-12,
+                "{p_ref} x {b_ref}: up mismatch {} vs {exp_up}",
+                got.up
+            );
+            pairs_checked += 1;
+        }
+    }
+    assert!(pairs_checked > 500);
+
+    // Residual key collision MUST return InvalidUncertainty (never silently merge).
+    let u = TheoryUnc::new(
+        TotalRule::Quadrature,
+        None,
+        BTreeMap::from([("scale".into(), UncComponent::new(0.05, 0.04, None).unwrap())]),
+    )
+    .unwrap();
+    let err = TheoryUnc::product_factors(&[
+        UncFactor::anchor(Some("pack-a:p1"), &u),
+        UncFactor::anchor(Some("pack-b:p2"), &u),
+    ])
+    .unwrap_err();
+    assert!(matches!(err, XsecError::InvalidUncertainty(_)));
+
+    // Empty / whitespace-only sample name MUST be rejected by `build_lock` (never writes unreadable lock).
+    let empty_name_toml = r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "   "
+process = "lhc-top:ttbar"
+"#;
+    let m_empty = AnalysisManifest::from_toml_str(empty_name_toml).unwrap();
+    assert!(matches!(
+        build_lock(&m_empty, &reg, LockOptions::default()),
+        Err(XsecError::InvalidAnalysis(_))
+    ));
+}
+
+#[test]
+fn m4_signed_linear_grid_and_3node_pchip_and_m11_resealed_lock_rejection() {
+    use hep_xsec::{ExplainReport, PackRegistry};
+
+    // 1. M4: Signed linear grid `[-0.5, 2.0, 5.0, 3.0]` at `m = [100, 200, 300, 400]`, query `m = 250`.
+    let signed_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "m4-signed"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "M4Signed:2026"
+arxiv = "2601.00044"
+[[process]]
+id = "signed_curve"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "M4Signed:2026"
+origin = { kind = "transcribed", locator = "Table 1", printed = "grid" }
+unit = "pb"
+signed = true
+axes = [{ name = "m", unit = "GeV", scale = "linear" }]
+interp = "linear"
+columns = ["m", "xsec"]
+points = [
+  [100.0, -0.5],
+  [200.0,  2.0],
+  [300.0,  5.0],
+  [400.0,  3.0],
+]
+"#,
+        no_tables,
+    )
+    .unwrap();
+    let mut reg = PackRegistry::new();
+    reg.mount(signed_pack).unwrap();
+
+    let params = BTreeMap::from([("m".to_string(), 250.0)]);
+    let out = reg
+        .lookup(
+            "m4-signed:signed_curve",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &params,
+        )
+        .unwrap();
+    assert!((out.eval.xsec.pb() - 3.5).abs() < 1e-12);
+    assert!(out.eval.xsec.is_signed());
+
+    let rep = reg
+        .explain_process(
+            "m4-signed:signed_curve",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &params,
+        )
+        .unwrap();
+    assert_eq!(rep.value.to_bits(), 3.5_f64.to_bits());
+    assert_eq!(rep.check_recomputed.to_bits(), 3.5_f64.to_bits());
+    assert!(rep.check_exact);
+    let txt = rep.render_text();
+    assert!(
+        txt.contains("(1 - 0.500000) * 2 + 0.500000 * 5"),
+        "expected linear signed formula in explain text:\n{txt}"
+    );
+    assert!(txt.contains("(EXACT, rel_diff=0.00e0)"));
+
+    // Also verify offline lockfile explain on the same signed linear deferred sample!
+    let m_signed = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Signed250"
+process = "m4-signed:signed_curve"
+params = { m = 250.0 }
+"#,
+    )
+    .unwrap();
+    let lock_signed = build_lock(&m_signed, &reg, LockOptions::default())
+        .unwrap()
+        .lock;
+    let rep_off = lock_signed.payload.samples["Signed250"]
+        .explain(&lock_signed, None)
+        .unwrap();
+    assert_eq!(rep_off.value.to_bits(), 3.5_f64.to_bits());
+    assert!(rep_off
+        .render_text()
+        .contains("(1 - 0.500000) * 2 + 0.500000 * 5"));
+
+    // 2. 3-node PCHIP computes true Fritsch-Carlson cubic Hermite slopes (threshold lowered to n >= 3).
+    let axis = AxisSpec {
+        name: "m_x".into(),
+        unit: Some("GeV".into()),
+        scale: AxisScale::Linear,
+    };
+    let mk_d = |v: f64| GridDatum {
+        xsec: CrossSection::from_pb(v).unwrap(),
+        unc: TheoryUnc::zero(),
+    };
+    let grid3 = Grid1D::new(
+        axis.clone(),
+        InterpMethod::Pchip,
+        vec![100.0, 200.0, 300.0],
+        vec![mk_d(10.0), mk_d(4.0), mk_d(1.0)],
+    )
+    .unwrap();
+    let slopes3 = grid3
+        .pchip_slopes()
+        .expect("3-node PCHIP must compute Fritsch-Carlson slopes");
+    assert_eq!(slopes3.len(), 3);
+    assert!(slopes3.iter().all(|s| s.is_finite() && *s < 0.0));
+    let ev3 = grid3.eval("pchip3", 150.0).unwrap();
+    assert!(!ev3.exact_node);
+    assert!(ev3.interp_err_pb.is_some());
+    let rep3 = ExplainReport::from_derivation(
+        "pchip3",
+        Some(13.6),
+        ev3.provenance,
+        None,
+        BTreeMap::new(),
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(rep3.check_exact);
+    assert!(rep3.render_text().contains("[pchip, linear;"));
+
+    // 2-node PCHIP falls back to log-linear with `<3-node` label.
+    let grid2 = Grid1D::new(
+        axis,
+        InterpMethod::Pchip,
+        vec![100.0, 200.0],
+        vec![mk_d(10.0), mk_d(4.0)],
+    )
+    .unwrap();
+    assert!(grid2.pchip_slopes().is_none());
+    let ev2 = grid2.eval("pchip2", 150.0).unwrap();
+    assert_eq!(ev2.interp_err_pb, None);
+    let rep2 = ExplainReport::from_derivation(
+        "pchip2",
+        Some(13.6),
+        ev2.provenance,
+        None,
+        BTreeMap::new(),
+        None,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert!(rep2
+        .render_text()
+        .contains("linear (pchip <3-node fallback)"));
+
+    // 3. M11: Resealed inconsistent lockfile (`xsec_pb != prod(terms)`) rejected at `from_json_str`!
+    let bundled = hep_xsec::bundled_registry().unwrap();
+    let m_ok = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_2L"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+"#,
+    )
+    .unwrap();
+    let lock_ok = build_lock(&m_ok, &bundled, LockOptions::default())
+        .unwrap()
+        .lock;
+    let mut bad_payload = lock_ok.payload.clone();
+    bad_payload.samples.get_mut("TT_2L").unwrap().xsec_pb = Some(999.0);
+    let resealed_bad = LockFile::from_payload(bad_payload).unwrap();
+    let resealed_json = resealed_bad.to_canonical_json().unwrap();
+    let err_m11 = LockFile::from_json_str(&resealed_json).unwrap_err();
+    assert!(
+        matches!(err_m11, XsecError::InvalidLock(_)),
+        "resealed inconsistent lock must fail with InvalidLock, got {err_m11:?}"
+    );
 }

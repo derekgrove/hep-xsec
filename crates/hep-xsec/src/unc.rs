@@ -719,82 +719,24 @@ impl TheoryUnc {
     /// Combine relative uncertainties of independent multiplicative factors in quadrature
     /// (separately up and down — the standard HEP convention for `sigma * BR * eps`).
     ///
-    /// Returns `TotalRule::Quadrature` when every non-zero factor is strictly
-    /// `TotalRule::Quadrature` with non-empty components; otherwise returns `TotalRule::Given`
-    /// carrying the exact quadrature-combined total alongside all merged components so
-    /// `TotalRule::Given`, `Linear`, and `Envelope` factors are never dropped or degraded.
+    /// Thin wrapper over [`Self::product_factors`] for unlabelled factor slices (assigning the
+    /// first factor [`UncFactorRole::Anchor`] and subsequent factors [`UncFactorRole::Br`] with
+    /// `entry_ref: None` so distinct factors never collide or merge under a single key).
     pub fn product_independent(factors: &[&TheoryUnc]) -> Result<TheoryUnc> {
-        let mut dn2 = 0.0;
-        let mut up2 = 0.0;
-        let mut components: BTreeMap<String, UncComponent> = BTreeMap::new();
-        let mut all_pure_quadrature = true;
-
-        for unc in factors {
-            let tot = unc.total()?;
-            dn2 += tot.down * tot.down;
-            up2 += tot.up * tot.up;
-
-            let is_zero_empty = tot.down == 0.0 && tot.up == 0.0 && unc.components.is_empty();
-            let is_pure_quad =
-                unc.total_rule == TotalRule::Quadrature && !unc.components.is_empty();
-            if !is_pure_quad && !is_zero_empty {
-                all_pure_quadrature = false;
-            }
-
-            if unc.components.is_empty() {
-                if tot.down > 0.0 || tot.up > 0.0 {
-                    let folded = UncComponent::new(tot.down, tot.up, None)?;
-                    components
-                        .entry("total".to_string())
-                        .and_modify(|existing| {
-                            existing.down = libm::sqrt(
-                                existing.down * existing.down + folded.down * folded.down,
-                            );
-                            existing.up =
-                                libm::sqrt(existing.up * existing.up + folded.up * folded.up);
-                            existing.correlation = None;
-                        })
-                        .or_insert(folded);
-                }
-                continue;
-            }
-
-            for (k, v) in &unc.components {
-                components
-                    .entry(k.clone())
-                    .and_modify(|existing| {
-                        existing.down = libm::sqrt(existing.down * existing.down + v.down * v.down);
-                        existing.up = libm::sqrt(existing.up * existing.up + v.up * v.up);
-                        if existing.correlation != v.correlation {
-                            existing.correlation = None;
-                        }
-                    })
-                    .or_insert_with(|| v.clone());
-            }
-        }
-
-        if components.contains_key("pdf_alphas")
-            && (components.contains_key("pdf") || components.contains_key("alphas"))
-        {
-            let pdf = components.remove("pdf");
-            let alphas = components.remove("alphas");
-            if let Some(entry) = components.get_mut("pdf_alphas") {
-                for extra in [pdf, alphas].into_iter().flatten() {
-                    entry.down = libm::sqrt(entry.down * entry.down + extra.down * extra.down);
-                    entry.up = libm::sqrt(entry.up * entry.up + extra.up * extra.up);
-                    if entry.correlation != extra.correlation {
-                        entry.correlation = None;
-                    }
-                }
-            }
-        }
-
-        let given = AsymRel::new(libm::sqrt(dn2), libm::sqrt(up2))?;
-        if all_pure_quadrature && !components.is_empty() {
-            TheoryUnc::new(TotalRule::Quadrature, None, components)
-        } else {
-            TheoryUnc::new(TotalRule::Given, Some(given), components)
-        }
+        let labelled: Vec<UncFactor<'_>> = factors
+            .iter()
+            .enumerate()
+            .map(|(idx, &unc)| UncFactor {
+                role: if idx == 0 {
+                    UncFactorRole::Anchor
+                } else {
+                    UncFactorRole::Br
+                },
+                entry_ref: None,
+                unc,
+            })
+            .collect();
+        Self::product_factors(&labelled)
     }
 }
 
@@ -842,10 +784,29 @@ pub enum UncFactorRole {
 
 /// Labelled factor input for [`TheoryUnc::product_factors`].
 #[non_exhaustive]
+#[derive(Debug, Clone, Copy)]
 pub struct UncFactor<'a> {
     pub role: UncFactorRole,
     pub entry_ref: Option<&'a str>,
     pub unc: &'a TheoryUnc,
+}
+
+impl<'a> UncFactor<'a> {
+    pub fn new(role: UncFactorRole, entry_ref: Option<&'a str>, unc: &'a TheoryUnc) -> Self {
+        Self {
+            role,
+            entry_ref,
+            unc,
+        }
+    }
+
+    pub fn anchor(entry_ref: Option<&'a str>, unc: &'a TheoryUnc) -> Self {
+        Self::new(UncFactorRole::Anchor, entry_ref, unc)
+    }
+
+    pub fn br(entry_ref: Option<&'a str>, unc: &'a TheoryUnc) -> Self {
+        Self::new(UncFactorRole::Br, entry_ref, unc)
+    }
 }
 
 /// Sanitize an arbitrary correlation key or identifier into a Combine / `correctionlib`-safe ASCII token.
@@ -1110,9 +1071,100 @@ impl TheoryUnc {
     /// Combine uncertainties of labelled independent multiplicative factors (anchor + branching ratios)
     /// without merging distinct factors under colliding component keys, attaching implicit pack-derived
     /// correlation tags when `entry_ref` is provided.
+    ///
+    /// - Decomposable factors (`TotalRule::Quadrature` with non-empty components, or `TotalRule::Given`
+    ///   with non-empty components whose component quadrature matches `given_total` within `1e-9`)
+    ///   preserve their per-component breakdown (anchor keeps `comp_name`; BR keys are namespaced
+    ///   `br_<slug>_<comp_name>`), preserving explicit correlation tags and attaching implicit
+    ///   `<pack>:<slug>/<comp_name>` tags when `entry_ref` yields `(pack, slug)`.
+    /// - Non-decomposable factors (empty `Given`, mismatched `Given` such as YR4 `br_h_to_bb` or `bbh`,
+    ///   `Linear`, `Envelope`) fold into a single component equal to `factor.unc.total()?`:
+    ///   `"anchor"` (tag `<pack>:<slug>/anchor`) for anchors, or `"br_<slug>"` (tag `<pack>:<slug>`)
+    ///   for branching ratios.
+    /// - Distinct factors are never merged under a single key; any residual key collision returns
+    ///   `Err(XsecError::InvalidUncertainty(...))`.
     pub fn product_factors(factors: &[UncFactor<'_>]) -> Result<TheoryUnc> {
-        let plain: Vec<&TheoryUnc> = factors.iter().map(|f| f.unc).collect();
-        Self::product_independent(&plain)
+        let mut components: BTreeMap<String, UncComponent> = BTreeMap::new();
+
+        for (idx, factor) in factors.iter().enumerate() {
+            let tot = factor.unc.total()?;
+            if tot.down == 0.0 && tot.up == 0.0 && factor.unc.components.is_empty() {
+                continue;
+            }
+
+            let canonical_ref = factor.entry_ref.and_then(canonical_pack_slug);
+            let br_key_slug = canonical_ref
+                .map(|(_, slug)| {
+                    slug.strip_prefix("br_")
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(slug)
+                        .to_string()
+                })
+                .unwrap_or_else(|| format!("factor{idx}"));
+
+            let is_decomposable = match factor.unc.total_rule {
+                TotalRule::Quadrature => !factor.unc.components.is_empty(),
+                TotalRule::Given if !factor.unc.components.is_empty() => {
+                    let mut sum_dn2 = 0.0_f64;
+                    let mut sum_up2 = 0.0_f64;
+                    for c in factor.unc.components.values() {
+                        sum_dn2 += c.down * c.down;
+                        sum_up2 += c.up * c.up;
+                    }
+                    let q_dn = libm::sqrt(sum_dn2);
+                    let q_up = libm::sqrt(sum_up2);
+                    (q_dn - tot.down).abs() <= 1e-9 && (q_up - tot.up).abs() <= 1e-9
+                }
+                _ => false,
+            };
+
+            if is_decomposable {
+                for (comp_name, comp) in &factor.unc.components {
+                    let key = match factor.role {
+                        UncFactorRole::Anchor => comp_name.clone(),
+                        UncFactorRole::Br => format!("br_{br_key_slug}_{comp_name}"),
+                    };
+                    let has_explicit_tag = comp
+                        .correlation
+                        .as_deref()
+                        .map(str::trim)
+                        .is_some_and(|t| !t.is_empty());
+                    let corr = if has_explicit_tag {
+                        comp.correlation.clone()
+                    } else {
+                        canonical_ref.map(|(pack, slug)| format!("{pack}:{slug}/{comp_name}"))
+                    };
+                    if components.contains_key(&key) {
+                        return Err(XsecError::InvalidUncertainty(format!(
+                            "duplicate uncertainty component key '{key}' across product factors"
+                        )));
+                    }
+                    components.insert(key, UncComponent::new(comp.down, comp.up, corr)?);
+                }
+            } else {
+                if tot.down == 0.0 && tot.up == 0.0 {
+                    continue;
+                }
+                let (key, corr) = match factor.role {
+                    UncFactorRole::Anchor => (
+                        "anchor".to_string(),
+                        canonical_ref.map(|(pack, slug)| format!("{pack}:{slug}/anchor")),
+                    ),
+                    UncFactorRole::Br => (
+                        format!("br_{br_key_slug}"),
+                        canonical_ref.map(|(pack, slug)| format!("{pack}:{slug}")),
+                    ),
+                };
+                if components.contains_key(&key) {
+                    return Err(XsecError::InvalidUncertainty(format!(
+                        "duplicate uncertainty component key '{key}' across product factors"
+                    )));
+                }
+                components.insert(key, UncComponent::new(tot.down, tot.up, corr)?);
+            }
+        }
+
+        TheoryUnc::new(TotalRule::Quadrature, None, components)
     }
 }
 
