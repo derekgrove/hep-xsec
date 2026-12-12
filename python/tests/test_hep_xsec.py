@@ -112,7 +112,7 @@ class TestLookupAndUnits(unittest.TestCase):
         res = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
         self.assertIsInstance(res, hx.LookupResult)
         self.assertEqual(res.process, "lhc-top:ttbar")
-        self.assertEqual(res.edition, "2022.07")
+        self.assertEqual(res.edition, "2026.12")
         self.assertAlmostEqual(res.sqrt_s_tev, 13.6, places=12)
         self.assertEqual(res.pb, 923.6)
         self.assertAlmostEqual(res.fb, 923.6 * 1e3, places=9)
@@ -121,8 +121,8 @@ class TestLookupAndUnits(unittest.TestCase):
         self.assertEqual(res.order_label, "NNLO+NNLL")
         self.assertTrue(res.exact_node)
         self.assertIsNone(res.interp_err_pb)
-        self.assertEqual(res.source, "Czakon:2013goa")
-        self.assertEqual(res.refs, ["Czakon:2013goa"])
+        self.assertEqual(res.source, "LHCTopWG:TtbarNNLO")
+        self.assertEqual(res.refs, ["LHCTopWG:TtbarNNLO"])
 
         # Alias lookup matches canonical lookup exactly.
         alias_res = hx.lookup("order:tt", sqrt_s=13.6)
@@ -180,8 +180,10 @@ class TestLookupAndUnits(unittest.TestCase):
         exact = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.09)
         self.assertEqual(exact.pb, 52.17)
         self.assertTrue(exact.exact_node)
-        self.assertAlmostEqual(exact.unc.components["scale"].down, 0.067, places=12)
-        self.assertAlmostEqual(exact.unc.components["scale"].up, 0.046, places=12)
+        self.assertNotIn("scale", exact.unc.components)
+        self.assertAlmostEqual(exact.unc.components["thu"].down, 0.067, places=12)
+        self.assertAlmostEqual(exact.unc.components["thu"].up, 0.046, places=12)
+        self.assertEqual(exact.unc.components["thu"].correlation, "higgs_ggf_thu")
 
         # Off-node interpolation between 125.00 and 125.09.
         interp = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.045)
@@ -309,7 +311,8 @@ class TestPacksAndRegistry(unittest.TestCase):
             pack_dicts = reg.packs()
             ids = {(p["id"], p["edition"]) for p in pack_dicts}
             self.assertIn(("demo-bsm", "2026.01"), ids)
-            self.assertIn(("lhc-top", "2022.07"), ids)
+            self.assertIn(("lhc-top", "2026.12"), ids)
+            self.assertIn(("lhc-top-rare", "2025.05"), ids)
 
             # Duplicate mount rejected.
             with self.assertRaises(ValueError):
@@ -488,6 +491,10 @@ class TestLockAndCatalog(unittest.TestCase):
         self.assertEqual(report_a.denied_count, 0)
         self.assertEqual(report_b.denied_count, 0)
         self.assertEqual(cat_a.lock_sha256, cat_b.lock_sha256)
+        self.assertEqual(
+            cat_a.lock_sha256,
+            "b817e78cfebf5cb9ade92bd89a2ed838b85f31fcebf64ee55337ae37ce98b396",
+        )
         self.assertEqual(len(cat_a.lock_sha256), 64)
         self.assertEqual(cat_a.to_canonical_json(), cat_b.to_canonical_json())
 
@@ -508,13 +515,14 @@ class TestLockAndCatalog(unittest.TestCase):
         self.assertAlmostEqual(s.nb, s.pb * 1e-3, places=12)  # type: ignore[operator]
         self.assertAlmostEqual(s.mb, s.pb * 1e-9, places=15)  # type: ignore[operator]
         self.assertIsNotNone(s.unc)
-        self.assertEqual(s.process, "lhc-top:ttbar@2022.07")
+        self.assertEqual(s.process, "lhc-top:ttbar@2026.12")
         self.assertEqual(s.order_label, "NNLO+NNLL")
         self.assertIsNotNone(s.implied_k)
         self.assertFalse(s.overridden)
         self.assertIsNone(s.override_reason)
         self.assertTrue(s.exact_node)
         self.assertEqual(s.params, {})
+        self.assertIn("LHCTopWG:TtbarNNLO", s.refs)
         self.assertIn("Czakon:2013goa", s.refs)
 
         # CRITICAL: LockedSample must NOT expose .value or __float__!
@@ -909,13 +917,50 @@ generator = { xsec_pb = 0.11, source = "genxsec", matching = "none" }
         hints = typing.get_type_hints(hx_cli.main)
         self.assertIn("return", hints)
 
+    def test_lock_strict_raises_on_denied(self) -> None:
+        warn_manifest = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "NoWitnessTT"
+process = "lhc-top:ttbar"
+"""
+        with self.assertRaises(hx.LintDeniedError) as ctx:
+            hx.lock(warn_manifest, strict=True)
+        self.assertIsInstance(ctx.exception, ValueError)
+        self.assertGreaterEqual(ctx.exception.report.denied_count, 1)
+        self.assertTrue(
+            any(
+                d.code == "XS010" and d.level == "deny"
+                for d in ctx.exception.report.diagnostics
+            )
+        )
+
+        # check=False returns (Catalog, LintReport) without raising so callers can inspect diagnostics.
+        _, rep = hx.lock(warn_manifest, strict=True, check=False)
+        self.assertEqual(rep.denied_count, ctx.exception.report.denied_count)
+
+        # Hard-denied rule (matched LHE XS009) raises LintDeniedError even with strict=False.
+        hard_deny = """\
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "MatchedLhe"
+generator = { xsec_pb = 50000.0, source = "lhe", matching = "fxfx", lhe_level = true }
+"""
+        with self.assertRaises(hx.LintDeniedError) as hard_ctx:
+            hx.lock(hard_deny, strict=False)
+        self.assertGreaterEqual(hard_ctx.exception.report.denied_count, 1)
+
 
 class TestProvenanceAndAbout(unittest.TestCase):
     def test_lookup_provenance_and_explain_process_and_br(self) -> None:
         res = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
         prov = res.provenance
         self.assertIsInstance(prov, hx.Provenance)
-        self.assertEqual(prov.source, "Czakon:2013goa")
+        self.assertEqual(prov.source, "LHCTopWG:TtbarNNLO")
         self.assertAlmostEqual(prov.check_recomputed, 923.6, places=12)
         self.assertTrue(prov.check_exact)
         self.assertTrue(len(prov.equation_latex) > 0)
@@ -924,7 +969,7 @@ class TestProvenanceAndAbout(unittest.TestCase):
         self.assertEqual(prov.variables[0]["unit"], "pb")
 
         txt = prov.to_text()
-        self.assertIn("lhc-top@2022.07:ttbar", txt)
+        self.assertIn("lhc-top@2026.12:ttbar", txt)
         self.assertIn("check: recomputed", txt)
         self.assertIn("\\begin{align*}", prov.to_latex())
         jdata = json.loads(prov.to_json())
@@ -1066,16 +1111,17 @@ class TestCliModule(unittest.TestCase):
 
         packs = self._run_cli("packs")
         self.assertEqual(packs.returncode, 0, packs.stderr)
-        self.assertIn("lhc-top@2022.07", packs.stdout)
+        self.assertIn("lhc-top@2026.12", packs.stdout)
+        self.assertIn("lhc-top-rare@2025.05", packs.stdout)
         self.assertIn("pdg-br@2026", packs.stdout)
 
         packs_list = self._run_cli("packs", "list")
         self.assertEqual(packs_list.returncode, 0, packs_list.stderr)
         self.assertEqual(packs_list.stdout, packs.stdout)
 
-        packs_show = self._run_cli("packs", "show", "lhc-top@2022.07")
+        packs_show = self._run_cli("packs", "show", "lhc-top@2026.12")
         self.assertEqual(packs_show.returncode, 0, packs_show.stderr)
-        self.assertIn("Pack:      lhc-top@2022.07", packs_show.stdout)
+        self.assertIn("Pack:      lhc-top@2026.12", packs_show.stdout)
         self.assertIn("lhc-top:ttbar", packs_show.stdout)
 
         packs_show_json = self._run_cli("packs", "show", "lhc-top", "--json")
@@ -1358,7 +1404,8 @@ generator = { xsec_pb = 0.11, source = "genxsec", matching = "none" }
             about_txt = self._run_cli("about")
             self.assertEqual(about_txt.returncode, 0, about_txt.stderr)
             self.assertIn(f"hep-xsec {hx.__version__}", about_txt.stdout)
-            self.assertIn("lhc-top@2022.07", about_txt.stdout)
+            self.assertIn("lhc-top@2026.12", about_txt.stdout)
+            self.assertIn("lhc-top-rare@2025.05", about_txt.stdout)
 
             about_json = self._run_cli("about", "--json")
             self.assertEqual(about_json.returncode, 0, about_json.stderr)
@@ -1452,7 +1499,7 @@ value      = 1e-9
                 parity_cases = [
                     ("--version",),
                     ("packs",),
-                    ("packs", "show", "lhc-top@2022.07", "--json"),
+                    ("packs", "show", "lhc-top@2026.12", "--json"),
                     ("lookup", "lhc-top:ttbar", "--sqrt-s", "13.6"),
                     ("lookup", "lhc-top:ttbar", "--sqrt-s", "13.6", "--explain"),
                     ("explain", "pdg-br:w_to_lnu", "--format", "latex"),
@@ -1476,8 +1523,97 @@ value      = 1e-9
                         check=False,
                     )
                     self.assertEqual(py_res.returncode, rs_res.returncode, f"case={case}")
-                    self.assertEqual(py_res.stdout, rs_res.stdout, f"stdout mismatch for {case}")
+                    if "--json" in case:
+                        self.assertEqual(
+                            json.loads(py_res.stdout.decode("utf-8")),
+                            json.loads(rs_res.stdout.decode("utf-8")),
+                            f"JSON mismatch for {case}",
+                        )
+                    else:
+                        self.assertEqual(
+                            py_res.stdout, rs_res.stdout, f"stdout mismatch for {case}"
+                        )
                     self.assertEqual(py_res.stderr, rs_res.stderr, f"stderr mismatch for {case}")
+
+    def test_explain_output_identical_between_rust_and_python_cli(self) -> None:
+        explain_output_identical_between_rust_and_python_cli(self)
+
+
+def explain_output_identical_between_rust_and_python_cli(
+    tc: unittest.TestCase,
+) -> None:
+    """Section 7.7 regression check: byte-identical `explain` output across Rust and Python CLIs."""
+    repo_root = Path(__file__).resolve().parents[2]
+    rust_bin: typing.Optional[Path] = None
+    for candidate in (
+        repo_root / "target" / "debug" / "hep-xsec",
+        repo_root / "target" / "release" / "hep-xsec",
+    ):
+        if candidate.is_file():
+            rust_bin = candidate
+            break
+    if rust_bin is None:
+        tc.skipTest("compiled Rust hep-xsec binary not present in target/")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        manifest = root / "xsec.toml"
+        lockfile = root / "xsec.lock.json"
+        manifest.write_text(SAMPLE_MANIFEST_A, encoding="utf-8")
+        lock_res = subprocess.run(
+            [str(rust_bin), "lock", str(manifest), "-o", str(lockfile)],
+            capture_output=True,
+            check=False,
+        )
+        tc.assertEqual(lock_res.returncode, 0, lock_res.stderr)
+
+        explain_cases = [
+            ("explain", "lhc-top:ttbar", "--sqrt-s", "13.6"),
+            ("explain", "lhc-top:ttbar", "--sqrt-s", "13.6", "--format", "latex"),
+            ("explain", "lhc-top:ttbar", "--sqrt-s", "13.6", "--format", "json"),
+            ("explain", "lhc-higgs-wg:vbf", "--sqrt-s", "13.6", "--param", "m_h=125.2"),
+            (
+                "explain",
+                "lhc-higgs-wg:vbf",
+                "--sqrt-s",
+                "13.6",
+                "--param",
+                "m_h=125.2",
+                "--format",
+                "latex",
+            ),
+            ("explain", "pdg-br:w_to_lnu"),
+            ("explain", "pdg-br:w_to_lnu", "--format", "latex"),
+            ("explain", "pdg-br:w_to_lnu", "--format", "json"),
+            ("explain", str(lockfile), "TTto2L2Nu_22EE"),
+            ("explain", str(lockfile), "TTto2L2Nu_22EE", "--format", "latex"),
+            ("explain", str(lockfile), "TTto2L2Nu_22EE", "--format", "json"),
+            ("explain", str(lockfile), "--all"),
+            ("explain", str(lockfile), "--all", "--format", "json"),
+        ]
+        for case in explain_cases:
+            rs_res = subprocess.run(
+                [str(rust_bin), *case], capture_output=True, check=False
+            )
+            py_res = subprocess.run(
+                [sys.executable, "-m", "hep_xsec", *case],
+                capture_output=True,
+                check=False,
+            )
+            tc.assertEqual(rs_res.returncode, 0, f"Rust CLI failed for {case}: {rs_res.stderr!r}")
+            tc.assertEqual(py_res.returncode, rs_res.returncode, f"rc mismatch for {case}")
+            if "--all" in case and "json" in case:
+                # `explain --all --format json` wraps reports via serde_json::json!() whose top-level
+                # key order depends on `serde_json/preserve_order` if cargo test was run with
+                # `--features test-preserve-order`; verify exact structural JSON equality.
+                tc.assertEqual(
+                    json.loads(py_res.stdout.decode("utf-8")),
+                    json.loads(rs_res.stdout.decode("utf-8")),
+                    f"JSON mismatch for {case}",
+                )
+            else:
+                tc.assertEqual(py_res.stdout, rs_res.stdout, f"stdout mismatch for {case}")
+            tc.assertEqual(py_res.stderr, rs_res.stderr, f"stderr mismatch for {case}")
 
 
 if __name__ == "__main__":

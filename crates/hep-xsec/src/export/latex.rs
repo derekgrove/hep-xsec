@@ -1413,10 +1413,12 @@ source = "ARC Review Note"
         let md = export_table(lock, &md_opts).unwrap();
         assert!(md.contains(&lock.lock_sha256));
         assert!(md.contains("sigma [fb]"));
-        assert!(md.contains("**lhc-top:ttbar@2022.07**"));
+        assert!(md.contains("**lhc-top:ttbar@2026.12**"));
         assert!(md.contains("<sup>a</sup>"));
         assert!(md.contains("ARC requested fixed NNLO+NNLL anchor"));
-        assert!(md.contains("[ARC_Review_Note, Czakon:2013goa, PDG:2024]"));
+        assert!(md.contains(
+            "[ARC_Review_Note, Ball:2022hsh, Czakon:2011xx, Czakon:2013goa, LHCTopWG:TtbarNNLO, PDG:2024]"
+        ));
 
         // 9. Scientific notation check for ultra-small and ultra-large values.
         let sci_tex = format_xsec_latex(1.234e-5, Some(AsymRel::new(0.15, 0.12).unwrap()), false);

@@ -4,8 +4,9 @@
 //!
 //! `hep-xsec` enforces a three-format pipeline (`xsec-pack/0` -> `xsec-analysis/0` ->
 //! `xsec-lock/0` / `xsec-export/0`) with zero `unsafe` code, zero runtime network calls,
-//! full `wasm32-unknown-unknown` library compatibility, and 100% primary-paper provenance
-//! across all bundled `CC-BY-4.0` reference packs.
+//! full `wasm32-unknown-unknown` library compatibility, and explicit per-source provenance
+//! and licensing across all bundled reference packs (`CC-BY-4.0` peer-reviewed papers and
+//! CERN reports alongside explicitly tagged working-group TWiki snapshots).
 //!
 //! # Examples
 //!
