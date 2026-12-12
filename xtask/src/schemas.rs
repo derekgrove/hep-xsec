@@ -767,6 +767,19 @@ fn build_export_schema() -> Value {
             }
         },
         "$defs": {
+            "ExportFactors": {
+                "type": "object",
+                "required": ["sigma_pb", "br", "filter_eff", "multiplicity", "k_factor", "k_ew"],
+                "additionalProperties": false,
+                "properties": {
+                    "sigma_pb": { "type": "number" },
+                    "br": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                    "filter_eff": { "type": "number", "exclusiveMinimum": 0 },
+                    "multiplicity": { "type": "number", "exclusiveMinimum": 0 },
+                    "k_factor": { "type": "number", "exclusiveMinimum": 0 },
+                    "k_ew": { "type": "number", "exclusiveMinimum": 0 }
+                }
+            },
             "ExportRow": {
                 "type": "object",
                 "required": ["name", "sqrt_s_tev", "xsec_pb", "refs"],
@@ -774,8 +787,10 @@ fn build_export_schema() -> Value {
                 "properties": {
                     "name": { "type": "string", "minLength": 1 },
                     "dataset": { "type": "string" },
+                    "campaign": { "type": "string" },
                     "sqrt_s_tev": { "type": "number", "minimum": 1.0, "maximum": 200.0 },
                     "xsec_pb": { "type": "number" },
+                    "factors": { "$ref": "#/$defs/ExportFactors" },
                     "unc_down_rel": { "type": "number", "minimum": 0 },
                     "unc_up_rel": { "type": "number", "minimum": 0 },
                     "process": { "type": "string" },

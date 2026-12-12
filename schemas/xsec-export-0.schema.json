@@ -1,10 +1,54 @@
 {
   "$defs": {
+    "ExportFactors": {
+      "additionalProperties": false,
+      "properties": {
+        "br": {
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number"
+        },
+        "filter_eff": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "k_ew": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "k_factor": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "multiplicity": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "sigma_pb": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "sigma_pb",
+        "br",
+        "filter_eff",
+        "multiplicity",
+        "k_factor",
+        "k_ew"
+      ],
+      "type": "object"
+    },
     "ExportRow": {
       "additionalProperties": false,
       "properties": {
+        "campaign": {
+          "type": "string"
+        },
         "dataset": {
           "type": "string"
+        },
+        "factors": {
+          "$ref": "#/$defs/ExportFactors"
         },
         "implied_k": {
           "type": "number"
