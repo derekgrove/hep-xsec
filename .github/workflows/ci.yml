@@ -127,6 +127,83 @@ jobs:
           .sdist-venv/bin/hep-xsec about --json > /dev/null
           .sdist-venv/bin/hep-xsec explain lhc-top:ttbar --sqrt-s 13.6 > /dev/null
           rm -rf .sdist-venv dist-sdist
+      - name: Real-consumer validation (correctionlib v2 & mypy stubtest)
+        if: matrix.os == 'ubuntu-24.04' && (matrix.python == '3.11' || matrix.python == '3.13')
+        working-directory: python
+        run: |
+          python -m pip install correctionlib mypy
+          python -c "import tests.test_real_consumers as rc; assert rc.HAS_CORRECTIONLIB, 'correctionlib not available'"
+          rc_out="$(python -m unittest -v tests.test_real_consumers 2>&1)"
+          printf '%s\n' "$rc_out"
+          if printf '%s\n' "$rc_out" | grep -qi "skipped"; then
+            echo "Error: real-consumer test was skipped unexpectedly!" >&2
+            exit 1
+          fi
+          printf '%s\n' "$rc_out" | grep -q "test_real_correctionlib_consumer"
+          python -m mypy.stubtest hep_xsec._hep_xsec
+          cat <<'PY' > /tmp/hep_xsec_typed_consumer.py
+          from __future__ import annotations
+
+          from typing import Dict, List, Optional, Tuple
+          import hep_xsec as hx
+
+
+          def check_typed_api(manifest_toml: str, ledger_toml: str) -> Tuple[str, str]:
+              res: hx.LookupResult = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
+              pb: float = res.pb
+              auto: List[str] = res.auto_resolved_from
+              _ = (pb, auto)
+
+              digest: str = hx.compute_input_digest(["a.root", "b.root"])
+              pack: hx.Pack = hx.Pack.from_toml_str(manifest_toml)
+              pack.set_supersession("other@2026", scope="processes_only")
+              scope: Optional[str] = pack.supersession_scope
+
+              reg: hx.PackRegistry = hx.PackRegistry.bundled()
+              reg.set_supersession("lhc-higgs-wg", "yr4", "r5-2026", scope="processes_only")
+
+              cat, report = hx.lock(manifest_toml, packs=reg, strict=True)
+              led, _ = hx.ledger(ledger_toml, cat, strict=True)
+              sample: hx.LedgerSample = led["TT_2L"]
+              mc_rel: Optional[float] = sample.mc_stat_rel
+              tot_stat: Optional[float] = led.total_mc_stat_yield
+              prov: hx.Provenance = led.explain_mc_stat("TT_2L", cat)
+              _ = (digest, scope, report.denied_count, mc_rel, tot_stat, prov.check_exact)
+
+              diff_text, changed = hx.diff(
+                  cat,
+                  cat,
+                  return_changed=True,
+                  match_by="dataset",
+                  old_registry=reg,
+                  new_registry=reg,
+              )
+              plan: hx.ReweightPlan = hx.reweight(cat, cat, match_by="dataset")
+              old_name: Optional[str] = plan["TT_2L"].old_name
+              rw_prov: hx.Provenance = plan.explain_sample(
+                  "TT_2L",
+                  old_lock=cat,
+                  new_lock=cat,
+                  old_registry=reg,
+                  new_registry=reg,
+              )
+              _ = (changed, old_name, rw_prov.to_text())
+
+              pmap: Dict[str, str] = {"TT_2L": "ttbar"}
+              renames: Dict[str, str] = {"xsec_top_ttbar_scale": "QCDscale_ttbar"}
+              card: str = hx.export_combine_datacard(
+                  led,
+                  bin_name="sr",
+                  era_bins=True,
+                  process_map=pmap,
+                  nuisance_only=True,
+                  nuisance_preset="cms-run3",
+                  nuisance_rename=renames,
+              )
+              return diff_text, card
+          PY
+          python -m mypy --strict /tmp/hep_xsec_typed_consumer.py
+          rm -f /tmp/hep_xsec_typed_consumer.py
 
   # Free-threaded CPython (PEP 703) builds verifying `#[pymodule(gil_used = false)]` keeps the GIL
   # disabled at runtime on CPython 3.14t. Note: PyO3 0.30.1 sets `MIN_FREE_THREADED_VERSION = PY_3_14`

@@ -60,6 +60,7 @@ from ._hep_xsec import (
     about as _rust_about,
     build_ledger_manifest as _build_ledger_manifest,
     check_table_with_status as _rust_check_table_with_status,
+    compute_input_digest,
     diff as _rust_diff,
     explain_br as _rust_explain_br,
     explain_process as _rust_explain_process,
@@ -71,7 +72,7 @@ from ._hep_xsec import (
     sum_lookup_results as _sum_lookup_results,
 )
 
-PathOrStr = Union[str, os.PathLike]
+PathOrStr = Union[str, os.PathLike[str]]
 PacksArg = Union[PackRegistry, Pack, PathOrStr, Iterable[Union[Pack, PathOrStr]], None]
 SumTermSpec = Union[
     LookupResult,
@@ -338,6 +339,7 @@ def reweight(
     allow_anchor_change: Optional[Iterable[str]] = None,
     trust_sample_names: bool = False,
     allow_sumw_change: bool = False,
+    match_by: str = "name",
 ) -> ReweightPlan:
     """Plan safe reweighting between two pinned `Catalog` lockfiles or two `NormLedger` snapshots."""
     if registry is not None and packs is not None:
@@ -357,6 +359,7 @@ def reweight(
             allow_anchor_change=anchor_list,
             trust_sample_names=trust_sample_names,
             allow_sumw_change=allow_sumw_change,
+            match_by=match_by,
         )
     if isinstance(old, NormLedger) and isinstance(new, NormLedger):
         return _plan_reweight_ledgers(
@@ -365,6 +368,7 @@ def reweight(
             allow_anchor_change=anchor_list,
             trust_sample_names=trust_sample_names,
             allow_sumw_change=allow_sumw_change,
+            match_by=match_by,
         )
     if isinstance(old, (Catalog, NormLedger)) and isinstance(
         new, (Catalog, NormLedger)
@@ -420,6 +424,7 @@ def reweight(
             allow_anchor_change=anchor_list,
             trust_sample_names=trust_sample_names,
             allow_sumw_change=allow_sumw_change,
+            match_by=match_by,
         )
     if isinstance(old_obj, NormLedger) and isinstance(new_obj, NormLedger):
         return _plan_reweight_ledgers(
@@ -428,6 +433,7 @@ def reweight(
             allow_anchor_change=anchor_list,
             trust_sample_names=trust_sample_names,
             allow_sumw_change=allow_sumw_change,
+            match_by=match_by,
         )
     raise InvalidValueError(
         "cannot reweight across mismatched schemas (both inputs must be 'xsec-lock/0' or both 'xsec-ledger/0')"
@@ -445,6 +451,7 @@ def plan_reweight(
     allow_anchor_change: Optional[Iterable[str]] = None,
     trust_sample_names: bool = False,
     allow_sumw_change: bool = False,
+    match_by: str = "name",
 ) -> ReweightPlan:
     """Alias for :func:`reweight`."""
     return reweight(
@@ -457,6 +464,7 @@ def plan_reweight(
         allow_anchor_change=allow_anchor_change,
         trust_sample_names=trust_sample_names,
         allow_sumw_change=allow_sumw_change,
+        match_by=match_by,
     )
 
 
@@ -467,6 +475,7 @@ def plan_ledger_reweight(
     allow_anchor_change: Optional[Iterable[str]] = None,
     trust_sample_names: bool = False,
     allow_sumw_change: bool = False,
+    match_by: str = "name",
 ) -> ReweightPlan:
     """Plan safe event-weight reweighting between two pinned `NormLedger` snapshots."""
     old_led = old if isinstance(old, NormLedger) else NormLedger.from_file(Path(old))
@@ -480,6 +489,7 @@ def plan_ledger_reweight(
         allow_anchor_change=anchor_list,
         trust_sample_names=trust_sample_names,
         allow_sumw_change=allow_sumw_change,
+        match_by=match_by,
     )
 
 
@@ -518,22 +528,39 @@ def export_combine(
     datacard: bool = False,
     bin_name: str = "ch1",
     signal_processes: Optional[Sequence[str]] = None,
+    process_map: Optional[Mapping[str, str]] = None,
+    era_bins: bool = False,
+    nuisance_only: bool = False,
+    nuisance_preset: str = "default",
+    nuisance_rename: Optional[Mapping[str, str]] = None,
 ) -> str:
     """Export a `Catalog`, `NormLedger`, or JSON file path to Combine / `pyhf` JSON or datacard text."""
     registry = _resolve_registry(packs)
     signals = list(signal_processes) if signal_processes is not None else None
+    proc_map = dict(process_map) if process_map is not None else None
+    renames = dict(nuisance_rename) if nuisance_rename is not None else None
     if isinstance(target, Catalog):
         return target.export_combine(
             registry=registry,
             datacard=datacard,
             bin_name=bin_name,
             signal_processes=signals,
+            process_map=proc_map,
+            era_bins=era_bins,
+            nuisance_only=nuisance_only,
+            nuisance_preset=nuisance_preset,
+            nuisance_rename=renames,
         )
     if isinstance(target, NormLedger):
         return target.export_combine(
             datacard=datacard,
             bin_name=bin_name,
             signal_processes=signals,
+            process_map=proc_map,
+            era_bins=era_bins,
+            nuisance_only=nuisance_only,
+            nuisance_preset=nuisance_preset,
+            nuisance_rename=renames,
         )
     if isinstance(target, (str, os.PathLike)):
         schema, text = _peek_json_file(Path(target))
@@ -542,12 +569,22 @@ def export_combine(
                 datacard=datacard,
                 bin_name=bin_name,
                 signal_processes=signals,
+                process_map=proc_map,
+                era_bins=era_bins,
+                nuisance_only=nuisance_only,
+                nuisance_preset=nuisance_preset,
+                nuisance_rename=renames,
             )
         return Catalog.from_lock_json(text).export_combine(
             registry=registry,
             datacard=datacard,
             bin_name=bin_name,
             signal_processes=signals,
+            process_map=proc_map,
+            era_bins=era_bins,
+            nuisance_only=nuisance_only,
+            nuisance_preset=nuisance_preset,
+            nuisance_rename=renames,
         )
     raise TypeError(
         f"target must be Catalog, NormLedger, or path, got {type(target).__name__}"
@@ -560,10 +597,16 @@ def export_combine_datacard(
     packs: PacksArg = None,
     bin_name: str = "ch1",
     signal_processes: Optional[Sequence[str]] = None,
+    process_map: Optional[Mapping[str, str]] = None,
+    era_bins: bool = False,
+    nuisance_only: bool = False,
+    nuisance_preset: str = "default",
+    nuisance_rename: Optional[Mapping[str, str]] = None,
 ) -> str:
     """Export a `Catalog`, `NormLedger`, or JSON file path to a CMS Combine datacard.
 
-    Requires non-empty ``signal_processes`` (raises :class:`ExportError` if omitted or empty).
+    Requires non-empty ``signal_processes`` unless ``nuisance_only=True`` (raises
+    :class:`ExportError` otherwise).
     """
     return export_combine(
         target,
@@ -571,6 +614,11 @@ def export_combine_datacard(
         datacard=True,
         bin_name=bin_name,
         signal_processes=signal_processes,
+        process_map=process_map,
+        era_bins=era_bins,
+        nuisance_only=nuisance_only,
+        nuisance_preset=nuisance_preset,
+        nuisance_rename=nuisance_rename,
     )
 
 
@@ -828,6 +876,11 @@ def diff(
     *,
     format: str = "text",
     return_changed: Literal[False] = False,
+    match_by: str = "name",
+    old_packs: PacksArg = None,
+    new_packs: PacksArg = None,
+    old_registry: Optional[PackRegistry] = None,
+    new_registry: Optional[PackRegistry] = None,
 ) -> str: ...
 
 
@@ -838,6 +891,11 @@ def diff(
     *,
     format: str = "text",
     return_changed: Literal[True],
+    match_by: str = "name",
+    old_packs: PacksArg = None,
+    new_packs: PacksArg = None,
+    old_registry: Optional[PackRegistry] = None,
+    new_registry: Optional[PackRegistry] = None,
 ) -> Tuple[str, bool]: ...
 
 
@@ -847,17 +905,46 @@ def diff(
     *,
     format: str = "text",
     return_changed: bool = False,
+    match_by: str = "name",
+    old_packs: PacksArg = None,
+    new_packs: PacksArg = None,
+    old_registry: Optional[PackRegistry] = None,
+    new_registry: Optional[PackRegistry] = None,
 ) -> Union[str, Tuple[str, bool]]:
     """Diff two `xsec-lock/0` catalogs or lockfile paths (`text`, `markdown`, or `json`).
 
     When ``return_changed=True``, returns ``(rendered_diff, changed)`` where ``changed`` is
-    ``True`` whenever the two lockfiles differ.
+    ``True`` whenever the two lockfiles differ. Pass ``match_by="dataset"`` to pair renamed
+    samples by ``(dataset, campaign)`` identity, and ``old_packs``/``new_packs`` (or
+    ``old_registry``/``new_registry``) to verify each lockfile's pinned pack digests.
     """
+    if old_packs is not None and old_registry is not None:
+        raise InvalidValueError("cannot specify both 'old_packs' and 'old_registry' in diff()")
+    if new_packs is not None and new_registry is not None:
+        raise InvalidValueError("cannot specify both 'new_packs' and 'new_registry' in diff()")
+    eff_old_reg = old_registry if old_registry is not None else _resolve_registry(old_packs)
+    eff_new_reg = new_registry if new_registry is not None else _resolve_registry(new_packs)
     old_cat = old if isinstance(old, Catalog) else Catalog.from_lock(Path(old))
     new_cat = new if isinstance(new, Catalog) else Catalog.from_lock(Path(new))
     if return_changed:
-        return _rust_diff(old_cat, new_cat, format=format, return_changed=True)
-    return _rust_diff(old_cat, new_cat, format=format, return_changed=False)
+        return _rust_diff(
+            old_cat,
+            new_cat,
+            format=format,
+            return_changed=True,
+            match_by=match_by,
+            old_registry=eff_old_reg,
+            new_registry=eff_new_reg,
+        )
+    return _rust_diff(
+        old_cat,
+        new_cat,
+        format=format,
+        return_changed=False,
+        match_by=match_by,
+        old_registry=eff_old_reg,
+        new_registry=eff_new_reg,
+    )
 
 
 def _check_table_with_status(
@@ -987,6 +1074,7 @@ __all__ = [
     "audit_table",
     "build_ledger",
     "check_table",
+    "compute_input_digest",
     "diff",
     "explain_br",
     "explain_process",

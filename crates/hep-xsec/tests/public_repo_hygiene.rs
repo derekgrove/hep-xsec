@@ -169,6 +169,10 @@ fn licenses_and_notice_exist_and_attribute_primary_working_groups() {
         "NOTICE must attribute LHC Higgs Working Group (LHCHWG)"
     );
     assert!(
+        notice.contains("Report 5") && notice.contains("arXiv:2611.26281"),
+        "NOTICE must attribute LHCHWG Report 5 (arXiv:2611.26281)"
+    );
+    assert!(
         notice.contains("LHC Top") && notice.contains("LHCTopWG"),
         "NOTICE must attribute LHC Top Working Group (LHCTopWG)"
     );
@@ -233,7 +237,13 @@ fn public_fixtures_packs_provenance_and_docs_contain_zero_internal_strings_or_pr
             &["internal", "target"],
         ));
     }
-    for rel_file in ["README.md", "NOTICE", "CHANGELOG.md", "CITATION.cff"] {
+    for rel_file in [
+        "README.md",
+        "NOTICE",
+        "CHANGELOG.md",
+        "CITATION.cff",
+        "python/README.md",
+    ] {
         let p = root.join(rel_file);
         if p.is_file() {
             files_to_scan.push(p);
@@ -425,19 +435,48 @@ fn v02_release_metadata_and_ledger_schema_exist_and_pass_hygiene() {
         concat!("cms-", "internal"),
     ];
 
-    for rel in [
-        "CHANGELOG.md",
-        "CITATION.cff",
-        "schemas/xsec-ledger-0.schema.json",
-        "schemas/xsec-reweight-0.schema.json",
+    for (rel, expected_schema) in [
+        ("schemas/xsec-pack-0.schema.json", "xsec-pack/0"),
+        ("schemas/xsec-analysis-0.schema.json", "xsec-analysis/0"),
+        ("schemas/xsec-lock-0.schema.json", "xsec-lock/0"),
+        ("schemas/xsec-export-0.schema.json", "xsec-export/0"),
+        ("schemas/xsec-ledger-0.schema.json", "xsec-ledger/0"),
+        ("schemas/xsec-reweight-0.schema.json", "xsec-reweight/0"),
     ] {
         let path = root.join(rel);
-        assert!(path.is_file(), "required v0.2 release asset missing: {rel}");
+        assert!(path.is_file(), "required schema asset missing: {rel}");
         let content =
             fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
         assert!(
             !content.trim().is_empty(),
-            "required v0.2 release asset is empty: {rel}"
+            "required schema asset is empty: {rel}"
+        );
+        let lower = content.to_ascii_lowercase();
+        for needle in forbidden_literals {
+            assert!(
+                !lower.contains(needle),
+                "forbidden internal string '{needle}' found in {rel}"
+            );
+        }
+        if let Some(email) = find_email_like_token(&content) {
+            panic!("unexpected email address '{email}' found in {rel}");
+        }
+        let val: serde_json::Value = serde_json::from_str(&content)
+            .unwrap_or_else(|e| panic!("{rel} must be valid JSON: {e}"));
+        assert!(
+            val.is_object() && content.contains(expected_schema),
+            "{rel} must define the {expected_schema} schema"
+        );
+    }
+
+    for rel in ["CHANGELOG.md", "CITATION.cff"] {
+        let path = root.join(rel);
+        assert!(path.is_file(), "required release asset missing: {rel}");
+        let content =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+        assert!(
+            !content.trim().is_empty(),
+            "required release asset is empty: {rel}"
         );
 
         let lower = content.to_ascii_lowercase();
@@ -459,25 +498,16 @@ fn v02_release_metadata_and_ledger_schema_exist_and_pass_hygiene() {
     );
 
     let citation = fs::read_to_string(root.join("CITATION.cff")).unwrap();
+    let has_expected_ver = citation.lines().any(|line| {
+        let t = line.trim();
+        matches!(
+            t,
+            "version: 0.2.0" | "version: \"0.2.0\"" | "version: 0.3.0" | "version: \"0.3.0\""
+        )
+    });
     assert!(
-        citation.contains("cff-version: 1.2.0") && citation.contains("version: 0.2.0"),
-        "CITATION.cff must declare CFF 1.2.0 and version 0.2.0"
-    );
-
-    let schema_raw = fs::read_to_string(root.join("schemas/xsec-ledger-0.schema.json")).unwrap();
-    let schema_val: serde_json::Value = serde_json::from_str(&schema_raw)
-        .expect("schemas/xsec-ledger-0.schema.json must be valid JSON");
-    assert!(
-        schema_val.is_object() && schema_raw.contains("xsec-ledger/0"),
-        "schemas/xsec-ledger-0.schema.json must define the xsec-ledger/0 schema"
-    );
-    let rw_schema_raw =
-        fs::read_to_string(root.join("schemas/xsec-reweight-0.schema.json")).unwrap();
-    let rw_schema_val: serde_json::Value = serde_json::from_str(&rw_schema_raw)
-        .expect("schemas/xsec-reweight-0.schema.json must be valid JSON");
-    assert!(
-        rw_schema_val.is_object() && rw_schema_raw.contains("xsec-reweight/0"),
-        "schemas/xsec-reweight-0.schema.json must define the xsec-reweight/0 schema"
+        citation.contains("cff-version: 1.2.0") && has_expected_ver,
+        "CITATION.cff must declare CFF 1.2.0 and a valid release version"
     );
 }
 
@@ -505,5 +535,12 @@ fn workflows_and_python_packaging_exclude_unsupported_313t_and_315_classifier() 
     assert!(
         !pyproject.contains("Programming Language :: Python :: 3.15"),
         "python/pyproject.toml must not claim untested Python 3.15 classifier"
+    );
+
+    let release_yml = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+    let release_lower = release_yml.to_ascii_lowercase();
+    assert!(
+        !release_lower.contains("testpypi") && !release_lower.contains("test.pypi.org"),
+        ".github/workflows/release.yml must publish directly without TestPyPI references"
     );
 }
