@@ -729,6 +729,28 @@
             "new_sum_gen_weights"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "input_digest_changed"
+            },
+            "new": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "old": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "old",
+            "new"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -769,6 +791,11 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "old_name": {
+          "description": "Original sample name in the old snapshot when paired by `MatchMode::Dataset` across a local sample alias rename.",
+          "minLength": 1,
+          "type": "string"
         },
         "old_refs": {
           "items": {

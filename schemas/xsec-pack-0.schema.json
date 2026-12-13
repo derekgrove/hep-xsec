@@ -712,7 +712,7 @@
       "type": "array"
     },
     "superseded_by": {
-      "description": "Optional newer pack/report reference (triggers XS017 STALE_PACK_EDITION info lint for production cross-section use).",
+      "description": "Optional newer pack/report reference (triggers XS017 STALE_PACK_EDITION info lint according to SupersessionScope).",
       "minLength": 1,
       "type": "string"
     }

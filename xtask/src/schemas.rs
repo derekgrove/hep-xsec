@@ -497,7 +497,7 @@ fn build_pack_schema() -> Value {
             "superseded_by": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Optional newer pack/report reference (triggers XS017 STALE_PACK_EDITION info lint for production cross-section use)."
+                "description": "Optional newer pack/report reference (triggers XS017 STALE_PACK_EDITION info lint according to SupersessionScope)."
             },
             "source": {
                 "type": "array",
@@ -810,7 +810,7 @@ fn build_analysis_schema() -> Value {
             "defaults": { "$ref": "#/$defs/AnalysisDefaults" },
             "lint": {
                 "type": "object",
-                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS024`) or rule name.",
+                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS025`, including `XS025` / `EDITION_AUTO_RESOLVED`) or rule name.",
                 "additionalProperties": { "$ref": "#/$defs/LintLevel" }
             },
             "route": {
@@ -1148,6 +1148,16 @@ fn def_ledger_sample_input() -> Value {
                 "exclusiveMinimum": 0,
                 "description": "Optional effective statistics `(sum w_i)^2 / (sum w_i^2)` satisfying `0 < n_eff <= n_events_raw`."
             },
+            "sum_gen_weights_sq": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Optional sum of squared generator event weights (`sum w_i^2`, strictly positive finite when present); used to derive `n_eff` and exact MC-statistical uncertainties."
+            },
+            "input_digest": {
+                "type": "string",
+                "pattern": SHA256_HEX_PATTERN,
+                "description": "Optional 64-character lowercase hex SHA-256 digest of the sorted input file or lumi-section list (`compute_input_digest`)."
+            },
             "signed_norm_policy": { "$ref": "#/$defs/SignedNormPolicy" }
         }
     })
@@ -1179,7 +1189,7 @@ fn def_ledger_manifest() -> Value {
             },
             "lints": {
                 "type": "object",
-                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS024`) or rule name (e.g. `XS020`..`XS024`).",
+                "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS025`) or rule name (e.g. `XS020`..`XS024`).",
                 "additionalProperties": { "$ref": "#/$defs/LintLevel" }
             },
             "suppress": {
@@ -1291,6 +1301,10 @@ fn def_ledger_sample() -> Value {
             "n_events_raw": { "type": "integer", "minimum": 1 },
             "f_neg": { "type": "number", "minimum": 0, "maximum": 1 },
             "n_eff": { "type": "number", "exclusiveMinimum": 0 },
+            "sum_gen_weights_sq": { "type": "number", "exclusiveMinimum": 0 },
+            "mc_stat_yield": { "type": "number", "minimum": 0 },
+            "mc_stat_rel": { "type": "number", "minimum": 0 },
+            "input_digest": { "type": "string", "pattern": SHA256_HEX_PATTERN },
             "lumi_weight": { "$ref": "#/$defs/LumiWeight" },
             "expected_yield": { "type": "number" },
             "signed": { "type": "boolean" },
@@ -1336,6 +1350,11 @@ fn def_norm_ledger_payload() -> Value {
                 "additionalProperties": { "$ref": "#/$defs/LedgerSample" }
             },
             "total_expected_yield": { "type": "number" },
+            "total_mc_stat_yield": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Optional quadrature-combined MC-statistical uncertainty on `total_expected_yield` (present when every sample provides `sum_gen_weights_sq`)."
+            },
             "correlated_yield_shifts": {
                 "type": "object",
                 "additionalProperties": { "$ref": "#/$defs/CorrelatedYieldShift" }
@@ -1714,6 +1733,16 @@ fn def_reskim_reason() -> Value {
                     "old_sum_gen_weights": { "type": "number" },
                     "new_sum_gen_weights": { "type": "number" }
                 }
+            },
+            {
+                "type": "object",
+                "required": ["kind", "old", "new"],
+                "additionalProperties": false,
+                "properties": {
+                    "kind": { "const": "input_digest_changed" },
+                    "old": { "type": "string", "pattern": SHA256_HEX_PATTERN },
+                    "new": { "type": "string", "pattern": SHA256_HEX_PATTERN }
+                }
             }
         ]
     })
@@ -1727,6 +1756,11 @@ fn def_reweight_entry() -> Value {
         "additionalProperties": false,
         "properties": {
             "name": { "type": "string", "minLength": 1 },
+            "old_name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Original sample name in the old snapshot when paired by `MatchMode::Dataset` across a local sample alias rename."
+            },
             "status": { "$ref": "#/$defs/ReweightStatus" },
             "old_value": { "type": "number" },
             "new_value": { "type": "number" },

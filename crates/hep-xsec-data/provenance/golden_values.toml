@@ -1688,6 +1688,2051 @@ arxiv            = "2402.09955"
 table_ref        = "arXiv:2402.09955 Table 9 (bbH Santander)"
 
 # ============================================================================
+# LHCHWG Report 5 (LHCHWG-2026-005 / arXiv:2611.26281, CC-BY-4.0)
+# 30 inclusive production processes (10 modes x {13.0, 13.6, 14.0} TeV)
+# ============================================================================
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 51.61
+printed_native   = 51.61
+native_unit      = "pb"
+printed_unc_down = 7.49
+printed_unc_up   = 4.72
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 14 (ggH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 47.98
+printed_native   = 47.98
+native_unit      = "pb"
+printed_unc_down = 7.40
+printed_unc_up   = 4.65
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 14 (ggH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 47.78
+printed_native   = 47.78
+native_unit      = "pb"
+printed_unc_down = 7.40
+printed_unc_up   = 4.65
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 14 (ggH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 44.81
+printed_native   = 44.81
+native_unit      = "pb"
+printed_unc_down = 7.33
+printed_unc_up   = 4.59
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 14 (ggH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 55.48
+printed_native   = 55.48
+native_unit      = "pb"
+printed_unc_down = 7.51
+printed_unc_up   = 4.77
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 15 (ggH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 51.60
+printed_native   = 51.60
+native_unit      = "pb"
+printed_unc_down = 7.42
+printed_unc_up   = 4.70
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 15 (ggH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 51.39
+printed_native   = 51.39
+native_unit      = "pb"
+printed_unc_down = 7.42
+printed_unc_up   = 4.70
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 15 (ggH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 48.23
+printed_native   = 48.23
+native_unit      = "pb"
+printed_unc_down = 7.34
+printed_unc_up   = 4.64
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 15 (ggH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 58.06
+printed_native   = 58.06
+native_unit      = "pb"
+printed_unc_down = 7.52
+printed_unc_up   = 4.80
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 16 (ggH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 54.03
+printed_native   = 54.03
+native_unit      = "pb"
+printed_unc_down = 7.43
+printed_unc_up   = 4.74
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 16 (ggH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 53.81
+printed_native   = 53.81
+native_unit      = "pb"
+printed_unc_down = 7.43
+printed_unc_up   = 4.73
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 16 (ggH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:ggf"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 50.52
+printed_native   = 50.52
+native_unit      = "pb"
+printed_unc_down = 7.36
+printed_unc_up   = 4.67
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 16 (ggH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 3.967
+printed_native   = 3967.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 19 (VBF 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 3.811
+printed_native   = 3811.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 19 (VBF 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 3.802
+printed_native   = 3802.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 19 (VBF 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 3.6670000000000003
+printed_native   = 3667.0
+native_unit      = "fb"
+printed_unc_down = 2.4352
+printed_unc_up   = 2.4779
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 19 (VBF 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 4.276
+printed_native   = 4276.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 20 (VBF 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 4.109
+printed_native   = 4109.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 20 (VBF 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 4.1
+printed_native   = 4100.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 20 (VBF 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 3.956
+printed_native   = 3956.0
+native_unit      = "fb"
+printed_unc_down = 2.3601
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 20 (VBF 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 4.486
+printed_native   = 4486.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 21 (VBF 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 4.312
+printed_native   = 4312.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 21 (VBF 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 4.3020000000000005
+printed_native   = 4302.0
+native_unit      = "fb"
+printed_unc_down = 2.4042
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 21 (VBF 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:vbf"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 4.152
+printed_native   = 4152.0
+native_unit      = "fb"
+printed_unc_down = 2.3601
+printed_unc_up   = 2.4042
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 21 (VBF 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.9676
+printed_native   = 967.6
+native_unit      = "fb"
+printed_unc_down = 2.0439
+printed_unc_up   = 1.9596
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 24 (W+H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.8484
+printed_native   = 848.4
+native_unit      = "fb"
+printed_unc_down = 2.0514
+printed_unc_up   = 1.9673
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 24 (W+H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.842
+printed_native   = 842.0
+native_unit      = "fb"
+printed_unc_down = 2.0477
+printed_unc_up   = 1.9673
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 24 (W+H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.7496
+printed_native   = 749.6
+native_unit      = "fb"
+printed_unc_down = 2.0553
+printed_unc_up   = 1.9700
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 24 (W+H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 1.0232999999999999
+printed_native   = 1023.3
+native_unit      = "fb"
+printed_unc_down = 1.9526
+printed_unc_up   = 1.8682
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 25 (W+H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.8975
+printed_native   = 897.5
+native_unit      = "fb"
+printed_unc_down = 2.0477
+printed_unc_up   = 1.9647
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 25 (W+H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.891
+printed_native   = 891.0
+native_unit      = "fb"
+printed_unc_down = 2.0477
+printed_unc_up   = 1.9647
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 25 (W+H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.7934
+printed_native   = 793.4
+native_unit      = "fb"
+printed_unc_down = 2.0514
+printed_unc_up   = 1.9727
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 25 (W+H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 1.0606
+printed_native   = 1060.6
+native_unit      = "fb"
+printed_unc_down = 1.9487
+printed_unc_up   = 1.8656
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 26 (W+H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.9304
+printed_native   = 930.4
+native_unit      = "fb"
+printed_unc_down = 1.9564
+printed_unc_up   = 1.8682
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 26 (W+H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.9236000000000001
+printed_native   = 923.6
+native_unit      = "fb"
+printed_unc_down = 1.9564
+printed_unc_up   = 1.8708
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 26 (W+H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wph"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.8226
+printed_native   = 822.6
+native_unit      = "fb"
+printed_unc_down = 2.0477
+printed_unc_up   = 1.9700
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 26 (W+H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.6093999999999999
+printed_native   = 609.4
+native_unit      = "fb"
+printed_unc_down = 2.0224
+printed_unc_up   = 1.9433
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 29 (W-H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.5315
+printed_native   = 531.5
+native_unit      = "fb"
+printed_unc_down = 2.0224
+printed_unc_up   = 1.9500
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 29 (W-H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.5275
+printed_native   = 527.5
+native_unit      = "fb"
+printed_unc_down = 2.0259
+printed_unc_up   = 1.9500
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 29 (W-H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.4674
+printed_native   = 467.4
+native_unit      = "fb"
+printed_unc_down = 2.1186
+printed_unc_up   = 2.0472
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 29 (W-H 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.6496000000000001
+printed_native   = 649.6
+native_unit      = "fb"
+printed_unc_down = 2.0155
+printed_unc_up   = 1.9412
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 30 (W-H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.5668
+printed_native   = 566.8
+native_unit      = "fb"
+printed_unc_down = 2.0189
+printed_unc_up   = 1.9455
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 30 (W-H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.5625
+printed_native   = 562.5
+native_unit      = "fb"
+printed_unc_down = 2.0189
+printed_unc_up   = 1.9477
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 30 (W-H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.4988
+printed_native   = 498.8
+native_unit      = "fb"
+printed_unc_down = 2.1152
+printed_unc_up   = 2.0449
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 30 (W-H 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.6765
+printed_native   = 676.5
+native_unit      = "fb"
+printed_unc_down = 2.0155
+printed_unc_up   = 1.9412
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 31 (W-H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.5906
+printed_native   = 590.6
+native_unit      = "fb"
+printed_unc_down = 2.0189
+printed_unc_up   = 1.9433
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 31 (W-H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.586
+printed_native   = 586.0
+native_unit      = "fb"
+printed_unc_down = 2.0189
+printed_unc_up   = 1.9455
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 31 (W-H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:wmh"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.5197
+printed_native   = 519.7
+native_unit      = "fb"
+printed_unc_down = 2.0224
+printed_unc_up   = 1.9523
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 31 (W-H 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.9988
+printed_native   = 998.8
+native_unit      = "fb"
+printed_unc_down = 3.0100
+printed_unc_up   = 3.2634
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 34 (ZH inclusive 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.8863
+printed_native   = 886.3
+native_unit      = "fb"
+printed_unc_down = 3.0935
+printed_unc_up   = 3.4366
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 34 (ZH inclusive 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.8803
+printed_native   = 880.3
+native_unit      = "fb"
+printed_unc_down = 3.0935
+printed_unc_up   = 3.4366
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 34 (ZH inclusive 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.7919
+printed_native   = 791.9
+native_unit      = "fb"
+printed_unc_down = 3.2634
+printed_unc_up   = 3.6125
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 34 (ZH inclusive 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 1.0659
+printed_native   = 1065.9
+native_unit      = "fb"
+printed_unc_down = 3.0430
+printed_unc_up   = 3.2156
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 35 (ZH inclusive 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.9468
+printed_native   = 946.8
+native_unit      = "fb"
+printed_unc_down = 3.1289
+printed_unc_up   = 3.3030
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 35 (ZH inclusive 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.9406
+printed_native   = 940.6
+native_unit      = "fb"
+printed_unc_down = 3.1289
+printed_unc_up   = 3.3030
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 35 (ZH inclusive 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.8469
+printed_native   = 846.9
+native_unit      = "fb"
+printed_unc_down = 3.2156
+printed_unc_up   = 3.4799
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 35 (ZH inclusive 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 1.1118
+printed_native   = 1111.8
+native_unit      = "fb"
+printed_unc_down = 3.0610
+printed_unc_up   = 3.2326
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 36 (ZH inclusive 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.9875
+printed_native   = 987.5
+native_unit      = "fb"
+printed_unc_down = 3.2634
+printed_unc_up   = 3.4366
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 36 (ZH inclusive 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.9811000000000001
+printed_native   = 981.1
+native_unit      = "fb"
+printed_unc_down = 3.2156
+printed_unc_up   = 3.3912
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 36 (ZH inclusive 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:zh"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.8836
+printed_native   = 883.6
+native_unit      = "fb"
+printed_unc_down = 3.3030
+printed_unc_up   = 3.4799
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 36 (ZH inclusive 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.5887000000000001
+printed_native   = 588.7
+native_unit      = "fb"
+printed_unc_down = 3.7987
+printed_unc_up   = 3.4900
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 57 (ttH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.5287999999999999
+printed_native   = 528.8
+native_unit      = "fb"
+printed_unc_down = 3.7336
+printed_unc_up   = 3.3793
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 57 (ttH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.5249
+printed_native   = 524.9
+native_unit      = "fb"
+printed_unc_down = 3.7336
+printed_unc_up   = 3.3793
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 57 (ttH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.4702
+printed_native   = 470.2
+native_unit      = "fb"
+printed_unc_down = 3.6701
+printed_unc_up   = 3.3272
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 57 (ttH 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.6611
+printed_native   = 661.1
+native_unit      = "fb"
+printed_unc_down = 3.5454
+printed_unc_up   = 3.1129
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 58 (ttH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.5921000000000001
+printed_native   = 592.1
+native_unit      = "fb"
+printed_unc_down = 3.6729
+printed_unc_up   = 3.2588
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 58 (ttH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.5888
+printed_native   = 588.8
+native_unit      = "fb"
+printed_unc_down = 3.6729
+printed_unc_up   = 3.2588
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 58 (ttH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.5267999999999999
+printed_native   = 526.8
+native_unit      = "fb"
+printed_unc_down = 3.8066
+printed_unc_up   = 3.4843
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 58 (ttH 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.7034
+printed_native   = 703.4
+native_unit      = "fb"
+printed_unc_down = 3.3764
+printed_unc_up   = 2.9732
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 59 (ttH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.6361
+printed_native   = 636.1
+native_unit      = "fb"
+printed_unc_down = 3.5623
+printed_unc_up   = 3.2078
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 59 (ttH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.6351
+printed_native   = 635.1
+native_unit      = "fb"
+printed_unc_down = 3.6277
+printed_unc_up   = 3.2619
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 59 (ttH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:tth"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.5712
+printed_native   = 571.2
+native_unit      = "fb"
+printed_unc_down = 3.8328
+printed_unc_up   = 3.4986
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 59 (ttH 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.07826999999999999
+printed_native   = 78.27
+native_unit      = "fb"
+printed_unc_down = 16.1456
+printed_unc_up   = 6.7557
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 60 (tH t-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.07599
+printed_native   = 75.99
+native_unit      = "fb"
+printed_unc_down = 16.1456
+printed_unc_up   = 6.7557
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 60 (tH t-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.07579000000000001
+printed_native   = 75.79
+native_unit      = "fb"
+printed_unc_down = 16.1456
+printed_unc_up   = 6.7557
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 60 (tH t-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.0737
+printed_native   = 73.70
+native_unit      = "fb"
+printed_unc_down = 16.1456
+printed_unc_up   = 6.7557
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 60 (tH t-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.08885
+printed_native   = 88.85
+native_unit      = "fb"
+printed_unc_down = 15.6391
+printed_unc_up   = 6.7298
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 61 (tH t-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.08534
+printed_native   = 85.34
+native_unit      = "fb"
+printed_unc_down = 15.6391
+printed_unc_up   = 6.7298
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 61 (tH t-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.0851
+printed_native   = 85.10
+native_unit      = "fb"
+printed_unc_down = 15.6391
+printed_unc_up   = 6.7298
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 61 (tH t-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.08220000000000001
+printed_native   = 82.20
+native_unit      = "fb"
+printed_unc_down = 15.6391
+printed_unc_up   = 6.7298
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 61 (tH t-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.09518000000000001
+printed_native   = 95.18
+native_unit      = "fb"
+printed_unc_down = 15.1436
+printed_unc_up   = 6.6348
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 62 (tH t-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.09189
+printed_native   = 91.89
+native_unit      = "fb"
+printed_unc_down = 15.1436
+printed_unc_up   = 6.6348
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 62 (tH t-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.09172
+printed_native   = 91.72
+native_unit      = "fb"
+printed_unc_down = 15.1436
+printed_unc_up   = 6.6348
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 62 (tH t-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_tchan"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.08875
+printed_native   = 88.75
+native_unit      = "fb"
+printed_unc_down = 15.1436
+printed_unc_up   = 6.6348
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 62 (tH t-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.00321
+printed_native   = 3.21
+native_unit      = "fb"
+printed_unc_down = 3.0676
+printed_unc_up   = 3.4000
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 69 (tH s-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.00292
+printed_native   = 2.92
+native_unit      = "fb"
+printed_unc_down = 3.0676
+printed_unc_up   = 3.4000
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 69 (tH s-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.0029
+printed_native   = 2.90
+native_unit      = "fb"
+printed_unc_down = 3.0676
+printed_unc_up   = 3.4000
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 69 (tH s-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.00264
+printed_native   = 2.64
+native_unit      = "fb"
+printed_unc_down = 3.0676
+printed_unc_up   = 3.4000
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 69 (tH s-channel 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.00344
+printed_native   = 3.44
+native_unit      = "fb"
+printed_unc_down = 2.9275
+printed_unc_up   = 3.3302
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 70 (tH s-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.00314
+printed_native   = 3.14
+native_unit      = "fb"
+printed_unc_down = 2.9275
+printed_unc_up   = 3.3302
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 70 (tH s-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.00313
+printed_native   = 3.13
+native_unit      = "fb"
+printed_unc_down = 2.9275
+printed_unc_up   = 3.3302
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 70 (tH s-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.00287
+printed_native   = 2.87
+native_unit      = "fb"
+printed_unc_down = 2.9275
+printed_unc_up   = 3.3302
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 70 (tH s-channel 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.00363
+printed_native   = 3.63
+native_unit      = "fb"
+printed_unc_down = 2.9360
+printed_unc_up   = 3.3377
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 71 (tH s-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.0033
+printed_native   = 3.30
+native_unit      = "fb"
+printed_unc_down = 2.9360
+printed_unc_up   = 3.3377
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 71 (tH s-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.00329
+printed_native   = 3.29
+native_unit      = "fb"
+printed_unc_down = 2.9360
+printed_unc_up   = 3.3377
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 71 (tH s-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:th_schan"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.00298
+printed_native   = 2.98
+native_unit      = "fb"
+printed_unc_down = 2.9360
+printed_unc_up   = 3.3377
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 71 (tH s-channel 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.01703
+printed_native   = 17.03
+native_unit      = "fb"
+printed_unc_down = 7.3885
+printed_unc_up   = 6.0050
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 78 (tWH DR2 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.01541
+printed_native   = 15.41
+native_unit      = "fb"
+printed_unc_down = 7.3885
+printed_unc_up   = 6.0050
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 78 (tWH DR2 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.01529
+printed_native   = 15.29
+native_unit      = "fb"
+printed_unc_down = 7.3885
+printed_unc_up   = 6.0050
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 78 (tWH DR2 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.01375
+printed_native   = 13.75
+native_unit      = "fb"
+printed_unc_down = 7.3885
+printed_unc_up   = 6.0050
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 78 (tWH DR2 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.01908
+printed_native   = 19.08
+native_unit      = "fb"
+printed_unc_down = 7.4027
+printed_unc_up   = 5.9942
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 79 (tWH DR2 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.01737
+printed_native   = 17.37
+native_unit      = "fb"
+printed_unc_down = 7.4027
+printed_unc_up   = 5.9942
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 79 (tWH DR2 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.017329999999999998
+printed_native   = 17.33
+native_unit      = "fb"
+printed_unc_down = 7.4027
+printed_unc_up   = 5.9942
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 79 (tWH DR2 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.01573
+printed_native   = 15.73
+native_unit      = "fb"
+printed_unc_down = 7.4027
+printed_unc_up   = 5.9942
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 79 (tWH DR2 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.02072
+printed_native   = 20.72
+native_unit      = "fb"
+printed_unc_down = 7.3627
+printed_unc_up   = 6.0241
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 80 (tWH DR2 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.018760000000000002
+printed_native   = 18.76
+native_unit      = "fb"
+printed_unc_down = 7.3627
+printed_unc_up   = 6.0241
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 80 (tWH DR2 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.01863
+printed_native   = 18.63
+native_unit      = "fb"
+printed_unc_down = 7.3627
+printed_unc_up   = 6.0241
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 80 (tWH DR2 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:twh"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.01694
+printed_native   = 16.94
+native_unit      = "fb"
+printed_unc_down = 7.3627
+printed_unc_up   = 6.0241
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 80 (tWH DR2 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.601
+printed_native   = 0.601
+native_unit      = "pb"
+printed_unc_down = 10.2402
+printed_unc_up   = 10.2034
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 83 (bbH matched 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.526
+printed_native   = 0.526
+native_unit      = "pb"
+printed_unc_down = 9.9563
+printed_unc_up   = 9.8916
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 83 (bbH matched 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.522
+printed_native   = 0.522
+native_unit      = "pb"
+printed_unc_down = 9.9406
+printed_unc_up   = 9.8711
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 83 (bbH matched 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.465
+printed_native   = 0.465
+native_unit      = "pb"
+printed_unc_down = 9.6825
+printed_unc_up   = 9.5967
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 83 (bbH matched 13 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.6
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.648
+printed_native   = 0.648
+native_unit      = "pb"
+printed_unc_down = 9.4330
+printed_unc_up   = 9.4210
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 85 (bbH matched 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.6
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.568
+printed_native   = 0.568
+native_unit      = "pb"
+printed_unc_down = 9.2894
+printed_unc_up   = 9.2602
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 85 (bbH matched 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.6
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.563
+printed_native   = 0.563
+native_unit      = "pb"
+printed_unc_down = 9.2832
+printed_unc_up   = 9.2508
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 85 (bbH matched 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 13.6
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.502
+printed_native   = 0.502
+native_unit      = "pb"
+printed_unc_down = 9.1629
+printed_unc_up   = 9.0795
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 85 (bbH matched 13.6 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 14.0
+m_h              = 120.0
+unit             = "pb"
+printed          = 0.679
+printed_native   = 0.679
+native_unit      = "pb"
+printed_unc_down = 8.9515
+printed_unc_up   = 8.9554
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 84 (bbH matched 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 14.0
+m_h              = 125.09
+unit             = "pb"
+printed          = 0.596
+printed_native   = 0.596
+native_unit      = "pb"
+printed_unc_down = 8.8892
+printed_unc_up   = 8.8842
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 84 (bbH matched 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 14.0
+m_h              = 125.38
+unit             = "pb"
+printed          = 0.591
+printed_native   = 0.591
+native_unit      = "pb"
+printed_unc_down = 8.8923
+printed_unc_up   = 8.8842
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 84 (bbH matched 14 TeV)"
+
+[[golden]]
+pack             = "lhc-higgs-wg"
+edition          = "r5-2026"
+process          = "lhc-higgs-wg:bbh"
+sqrt_s_tev       = 14.0
+m_h              = 130.0
+unit             = "pb"
+printed          = 0.527
+printed_native   = 0.527
+native_unit      = "pb"
+printed_unc_down = 8.8632
+printed_unc_up   = 8.7791
+unc_unit         = "rel_percent"
+source_ref       = "LHCHWG Report 5 LHCHWG-2026-005 (arXiv:2611.26281)"
+arxiv            = "2611.26281"
+table_ref        = "arXiv:2611.26281 Table 84 (bbH matched 14 TeV)"
+
+# ============================================================================
 # Non-m_h parameterized process grids (ttZ m_top scan) — checked by xtask
 # ============================================================================
 

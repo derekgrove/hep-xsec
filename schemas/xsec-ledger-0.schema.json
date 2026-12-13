@@ -110,7 +110,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/LintLevel"
           },
-          "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS024`) or rule name (e.g. `XS020`..`XS024`).",
+          "description": "Per-rule lint severity overrides keyed by rule code (`XS001`..`XS025`) or rule name (e.g. `XS020`..`XS024`).",
           "type": "object"
         },
         "lock_sha256": {
@@ -178,12 +178,24 @@
           "minimum": 0,
           "type": "number"
         },
+        "input_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "lumi_inv_pb": {
           "exclusiveMinimum": 0,
           "type": "number"
         },
         "lumi_weight": {
           "$ref": "#/$defs/LumiWeight"
+        },
+        "mc_stat_rel": {
+          "minimum": 0,
+          "type": "number"
+        },
+        "mc_stat_yield": {
+          "minimum": 0,
+          "type": "number"
         },
         "n_eff": {
           "exclusiveMinimum": 0,
@@ -227,6 +239,10 @@
         "sum_gen_weights": {
           "type": "number"
         },
+        "sum_gen_weights_sq": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
         "total_yield_shift": {
           "$ref": "#/$defs/YieldShift"
         },
@@ -265,6 +281,11 @@
           "minimum": 0,
           "type": "number"
         },
+        "input_digest": {
+          "description": "Optional 64-character lowercase hex SHA-256 digest of the sorted input file or lumi-section list (`compute_input_digest`).",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
         "n_eff": {
           "description": "Optional effective statistics `(sum w_i)^2 / (sum w_i^2)` satisfying `0 < n_eff <= n_events_raw`.",
           "exclusiveMinimum": 0,
@@ -284,6 +305,11 @@
         },
         "sum_gen_weights": {
           "description": "Sum of generator event weights (`sum(w_i)`), strictly separated from raw event count.",
+          "type": "number"
+        },
+        "sum_gen_weights_sq": {
+          "description": "Optional sum of squared generator event weights (`sum w_i^2`, strictly positive finite when present); used to derive `n_eff` and exact MC-statistical uncertainties.",
+          "exclusiveMinimum": 0,
           "type": "number"
         }
       },
@@ -448,6 +474,11 @@
           "$ref": "#/$defs/YieldShift"
         },
         "total_expected_yield": {
+          "type": "number"
+        },
+        "total_mc_stat_yield": {
+          "description": "Optional quadrature-combined MC-statistical uncertainty on `total_expected_yield` (present when every sample provides `sum_gen_weights_sq`).",
+          "minimum": 0,
           "type": "number"
         }
       },

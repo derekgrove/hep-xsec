@@ -5,6 +5,31 @@ All notable changes to `hep-xsec` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-12
+
+### Added
+- **LHC Higgs Working Group Report 5 Bundled Pack (`lhc-higgs-wg@r5-2026`, `CC-BY-4.0`):**
+  - Bundled all 10 primary inclusive Standard Model Higgs production modes (`ggf`, `vbf`, `wph`, `wmh`, `zh`, `tth`, `th_tchan`, `th_schan`, `twh`, `bbh`) at `13.0`, `13.6`, and `14.0` TeV (30 process tables across all 14 official mass nodes `120.00`–`130.00` GeV including `125.00`, `125.09`, and `125.38` GeV), transcribed 100% verbatim from the `CC-BY-4.0` `arXiv:2611.26281` (`LHCHWG-2026-005`) LaTeX tables with 120 bit-exact `[[golden]]` central + uncertainty provenance checks.
+  - Split Higgs PDF correlation tags into `pdf_Higgs_gg` (`ggf`, `bbh`), `pdf_Higgs_qqbar` (`vbf`, `wph`, `wmh`, `zh`), and `pdf_Higgs_ttH` (`tth`, `th_tchan`, `th_schan`, `twh`), with `ggf` preserving exact printed `delta(Total)` (`total_rule = "given"`) while pairing `thu` + `pdf_th` under shared `higgs_ggf_thu` (handled cleanly without spurious residuals in `effective_nuisance_components`).
+- **Scoped Edition Supersession & `XS025` (`EDITION_AUTO_RESOLVED`):**
+  - Added `SupersessionScope` (`All`, `ProcessesOnly`, `BranchingRatiosOnly`, `Scoped`) strictly outside `Pack.content_sha256` so attaching supersession metadata never mutates immutable pack digests.
+  - Unpinned lookups across multiple mounted editions (e.g. `lhc-higgs-wg:ggf` at `13.0` or `13.6` TeV) automatically filter superseded editions and resolve cleanly to `lhc-higgs-wg@r5-2026` while `lhc-higgs-wg:br_h_to_4l` remains authoritative in `lhc-higgs-wg@yr4` with zero `XS017` warnings; explicit `pack@edition:slug` pins always resolve to the requested edition.
+  - Added lint rule `XS025` (`EDITION_AUTO_RESOLVED`, default `Info`, promoted to `Deny` under `--strict`, suppressible via `allow_lints`) whenever `build_lock` auto-resolves an unpinned process or BR across multiple mounted editions, plus a thread-safe one-time `XsecLintWarning` in Python (`LookupResult.auto_resolved_from`) and `Pack.set_supersession` / `PackRegistry.set_supersession`.
+  - Updated `XS017` (`STALE_PACK_EDITION`) to be scope-aware across `ProcessesOnly`, `BranchingRatiosOnly`, `All`, and `Scoped`.
+- **Normalization Ledger MC-Statistical Uncertainties (`sum_gen_weights_sq`) & `input_digest` Smart Reweighting:**
+  - Added optional `sum_gen_weights_sq` (`sum w_i^2`) to `LedgerSampleInput` / `LedgerSample`, enforcing Cauchy–Schwarz (`0 < n_eff <= n_events_raw`) and consistency with optional `n_eff` (`<= 1e-6` rel), automatically deriving `n_eff = (sum w_i)^2 / sum w_i^2`, exact per-sample `mc_stat_yield = |w_lumi| * sqrt(sum w_i^2)`, `mc_stat_rel = sqrt(sum w_i^2) / |sum w_i|`, ledger-wide quadrature `total_mc_stat_yield`, load-time tamper verification, and self-verifying `NormLedger::explain_mc_stat` (`hep-xsec explain <ledger> --mc-stat`).
+  - Extended ledger CSV (`sum_gen_weights_sq,mc_stat_yield,mc_stat_rel`), JSON, and `correctionlib` v2 exports (optional 5th `mc_stat_rel` correction when all samples provide `sum_gen_weights_sq`).
+  - Added deterministic, order-invariant, multiplicity-preserving `compute_input_digest` (`input_digest` on `LedgerSampleInput` / `LedgerSample`) and `ReskimReason::InputDigestChanged` (hard-blocked, cannot be overridden by `--allow-sumw-change`). When both snapshots carry identical `input_digest` and matching `n_events_raw`, `sum_gen_weights` bookkeeping fixes are automatically approved as safe with an audit note.
+- **Production Multi-Era Combine Datacards & Official Nuisance Naming Presets:**
+  - Extended `CombineOptions` and `hep-xsec export --format combine / combine-datacard` with `--era-bins` (multi-bin datacards with consistent integer process IDs across eras and shared correlated `lnN` rows), `--process-map <SAMPLE=PROC>` (mapping era-suffixed samples onto shared Combine process names with strict `(bin, process)` collision rejection), `--nuisance-only` (standalone aligned `lnN` + `group` block without requiring `--signal`), `--nuisance-preset <default|cms-run3|lhchwg>` (official `QCDscale_*`, `pdf_Higgs_*`, `BR_h*`, `alpha_s` naming with intentional row unification), and `--rename-nuisance <OLD=NEW>`.
+- **Dataset-Identity Pairing (`MatchMode::Dataset`) & Dual-Registry `explain` / `diff`:**
+  - Added `MatchMode::Dataset` (`--match-by dataset` / `match_by="dataset"`) to `diff_locks_with_options`, `plan_reweight_with_options`, and `plan_ledger_reweight_with_options`, pairing samples by `(dataset, campaign)` (with unambiguous unique-`dataset` fallback) across local sample alias renames (`ReweightEntry.old_name`).
+  - Added `ReweightPlan::explain_sample_with_registries` and CLI `--old-pack` / `--new-pack` support on `hep-xsec explain` and `hep-xsec diff` for full provenance auditing across pack-edition upgrades and alias renames.
+- **Real-Consumer Validation & Streamlined Direct Release Pipeline:**
+  - Added live sibling `hep-combine` (`summary`/`lint`/`validate`) and `hep-fig` (SVG render) consumer integration tests alongside CI real-consumer validation against upstream `correctionlib` v2 (`CorrectionSet.model_validate_json` + `.evaluate(...)`) and `mypy.stubtest` / `mypy --strict`.
+  - Streamlined `.github/workflows/release.yml` for direct crates.io and PyPI publishing (with `workflow_dispatch` dry-run mode and `3.14t` free-threaded wheel builds).
+  - Updated all 6 Draft 2020-12 JSON Schemas in `schemas/`, regenerated `docs/VERIFICATION.md`, updated `NOTICE` and `CITATION.cff`, and added transparent `Attribution, Data Sources & Acknowledgments` documentation in `README.md`.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn bundled_packs_and_provenance_verify_cleanly() {
         let summary = verify::run_verification().expect("verify-packs should pass");
-        assert_eq!(summary.packs.len(), 5);
+        assert_eq!(summary.packs.len(), 6);
         assert!(summary.total_data_bytes < verify::MAX_DATA_BYTES);
     }
 
@@ -232,6 +232,8 @@ mod tests {
                 "n_events_raw": 100_000_000u64,
                 "f_neg": 0.29,
                 "n_eff": 1.8e7,
+                "sum_gen_weights_sq": 9.8e7,
+                "input_digest": sha,
                 "signed_norm_policy": "algebraic_signed"
             }]
         });
@@ -268,6 +270,10 @@ mod tests {
                         "n_events_raw": 100_000_000u64,
                         "f_neg": 0.29,
                         "n_eff": 1.8e7,
+                        "sum_gen_weights_sq": 9.8e7,
+                        "mc_stat_yield": 613.5300,
+                        "mc_stat_rel": 0.0002357023,
+                        "input_digest": sha,
                         "lumi_weight": { "value": 0.0619759, "signed": false },
                         "expected_yield": 2602992.0,
                         "signed": false,
@@ -301,6 +307,7 @@ mod tests {
                     }
                 },
                 "total_expected_yield": 2602992.0,
+                "total_mc_stat_yield": 613.5300,
                 "correlated_yield_shifts": {
                     "ttbar_scale": {
                         "tag": "ttbar_scale",
@@ -339,24 +346,39 @@ mod tests {
             std::fs::read_to_string(schemas_dir.join("xsec-reweight-0.schema.json")).unwrap();
         let rw_schema: Value = serde_json::from_str(&rw_schema_text).unwrap();
         let rw_defs = rw_schema["$defs"].as_object().unwrap();
+        let sha_b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
         let rw_payload_val = json!({
             "schema": "xsec-reweight/0",
-            "kind": "lock_xsec",
+            "kind": "ledger_weight",
             "old_sha256": sha,
-            "new_sha256": sha,
+            "new_sha256": sha_b,
             "entries": {
-                "TTto2L2Nu": {
-                    "name": "TTto2L2Nu",
+                "TTto2L2Nu_renamed": {
+                    "name": "TTto2L2Nu_renamed",
+                    "old_name": "TTto2L2Nu",
                     "status": "safe",
                     "old_value": 100.0,
                     "new_value": 105.0,
                     "scale_factor": 1.05,
                     "must_reskim": false,
-                    "notes": ["anchor edition updated"],
+                    "notes": ["anchor edition updated", "renamed from TTto2L2Nu via dataset match"],
                     "acknowledged": ["trust_sample_names"]
+                },
+                "DYJets": {
+                    "name": "DYJets",
+                    "status": "must_reskim",
+                    "old_value": 10.0,
+                    "new_value": 10.2,
+                    "must_reskim": true,
+                    "reasons": [{
+                        "kind": "input_digest_changed",
+                        "old": sha,
+                        "new": sha_b
+                    }]
                 }
             },
-            "any_must_reskim": false,
+            "any_must_reskim": true,
+            "blocked_samples": ["DYJets"],
             "acknowledged": ["trust_sample_names"]
         });
         let rw_payload: hep_xsec::ReweightPayload =
@@ -527,37 +549,104 @@ allow_lints = [{ rule = "XS010", reason = "test" }]
         assert!((abs_unc - 0.00055).abs() < 1e-12);
         assert!(reg.resolve_br("pdg-br:t_to_wq").is_err());
 
-        // 7. XS017 cites arXiv:2611.26281 for production xsec use, NOT for YR4 BR-only use!
-        let br_only_manifest = AnalysisManifest::from_toml_str(
+        // 7. Scoped supersession: unpinned `lhc-higgs-wg:ggf` auto-resolves to `r5-2026` (CC-BY-4.0)
+        //    at 13.0, 13.6, and 14.0 TeV, while `lhc-higgs-wg:br_h_to_4l` resolves to `yr4` with zero
+        //    XS017; explicit `lhc-higgs-wg@interim-2024:ggf` pin triggers XS017 citing arXiv:2611.26281!
+        let mh12509 = BTreeMap::from([("m_h".to_string(), 125.09)]);
+        for (e_tev, expected_ggf_pb) in [(13.0, 47.98_f64), (13.6, 51.60), (14.0, 54.03)] {
+            let e = SqrtSGeV::from_tev(e_tev).unwrap();
+            let ggf_r5 = reg.lookup("lhc-higgs-wg:ggf", e, &mh12509).unwrap();
+            assert_eq!(ggf_r5.pack.edition, "r5-2026");
+            assert_eq!(ggf_r5.pack.license, "CC-BY-4.0");
+            assert_eq!(ggf_r5.eval.xsec.pb().to_bits(), expected_ggf_pb.to_bits());
+            assert_eq!(ggf_r5.eval.unc.total_rule, TotalRule::Given);
+            assert_eq!(
+                ggf_r5.eval.unc.components["thu"].correlation.as_deref(),
+                Some("higgs_ggf_thu")
+            );
+            assert_eq!(
+                ggf_r5.eval.unc.components["pdf_th"].correlation.as_deref(),
+                Some("higgs_ggf_thu")
+            );
+            assert_eq!(
+                ggf_r5.eval.unc.components["pdf"].correlation.as_deref(),
+                Some("pdf_Higgs_gg")
+            );
+            if e_tev != 14.0 {
+                assert!(
+                    !ggf_r5.auto_resolved_from.is_empty(),
+                    "unpinned ggf at {e_tev} TeV should report auto_resolved_from superseded edition"
+                );
+            }
+        }
+
+        let r5_with_br_manifest = AnalysisManifest::from_toml_str(
             r#"
 schema = "xsec-analysis/0"
 [defaults]
 sqrt_s_tev = 13.6
-params = { m_h = 125.0 }
+params = { m_h = 125.09 }
 
 [[sample]]
-name = "GenHZZ"
-br = ["lhc-higgs-wg:br_h_to_4e"]
-generator = { xsec_pb = 50.0, source = "genxsec", matching = "none" }
+name = "ggF_H4l_R5"
+process = "lhc-higgs-wg:ggf"
+br = ["lhc-higgs-wg:br_h_to_4l"]
+generator = { xsec_pb = 0.00646, source = "genxsec", matching = "none" }
 "#,
         )
         .unwrap();
-        let br_only_res = build_lock(&br_only_manifest, &reg, LockOptions::default()).unwrap();
+        let r5_res = build_lock(&r5_with_br_manifest, &reg, LockOptions::default()).unwrap();
+        assert_eq!(
+            r5_res.lock.payload.samples["ggF_H4l_R5"].process.as_deref(),
+            Some("lhc-higgs-wg:ggf@r5-2026")
+        );
         assert!(
-            !br_only_res
+            r5_res
+                .lock
+                .payload
+                .packs
+                .contains_key("lhc-higgs-wg@r5-2026")
+                && r5_res.lock.payload.packs.contains_key("lhc-higgs-wg@yr4"),
+            "ggF from r5-2026 + BR from yr4 must pin both packs"
+        );
+        assert!(
+            !r5_res
                 .lint_report
                 .diagnostics
                 .iter()
                 .any(|d| d.code == "XS017"),
-            "YR4 BR-only use must NOT trigger XS017"
+            "unpinned ggF (r5-2026) + YR4 BR must NOT trigger XS017"
+        );
+
+        let pinned_legacy_manifest = AnalysisManifest::from_toml_str(
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+params = { m_h = 125.09 }
+
+[[sample]]
+name = "ggF_interim"
+process = "lhc-higgs-wg@interim-2024:ggf"
+allow_lints = [{ rule = "XS010", reason = "test" }]
+"#,
+        )
+        .unwrap();
+        let pinned_legacy_res =
+            build_lock(&pinned_legacy_manifest, &reg, LockOptions::default()).unwrap();
+        assert_eq!(
+            pinned_legacy_res.lock.payload.samples["ggF_interim"]
+                .process
+                .as_deref(),
+            Some("lhc-higgs-wg:ggf@interim-2024")
         );
         assert!(
-            overlap_res
+            pinned_legacy_res
                 .lint_report
                 .diagnostics
                 .iter()
                 .any(|d| d.code == "XS017" && d.message.contains("arXiv:2611.26281")),
-            "Higgs production xsec use must trigger XS017 citing arXiv:2611.26281"
+            "pinned lhc-higgs-wg@interim-2024:ggf must trigger XS017 citing arXiv:2611.26281"
         );
     }
 }

@@ -138,6 +138,129 @@ const INTERIM_2024_TABLES: &[(&str, &str)] = &[(
     include_str!("../packs/lhc-higgs-wg/interim-2024/tables/ggf_13p6tev.csv"),
 )];
 
+const R5_2026_TABLES: &[(&str, &str)] = &[
+    (
+        "tables/ggf_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/ggf_13tev.csv"),
+    ),
+    (
+        "tables/ggf_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/ggf_13p6tev.csv"),
+    ),
+    (
+        "tables/ggf_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/ggf_14tev.csv"),
+    ),
+    (
+        "tables/vbf_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/vbf_13tev.csv"),
+    ),
+    (
+        "tables/vbf_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/vbf_13p6tev.csv"),
+    ),
+    (
+        "tables/vbf_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/vbf_14tev.csv"),
+    ),
+    (
+        "tables/wph_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/wph_13tev.csv"),
+    ),
+    (
+        "tables/wph_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/wph_13p6tev.csv"),
+    ),
+    (
+        "tables/wph_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/wph_14tev.csv"),
+    ),
+    (
+        "tables/wmh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/wmh_13tev.csv"),
+    ),
+    (
+        "tables/wmh_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/wmh_13p6tev.csv"),
+    ),
+    (
+        "tables/wmh_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/wmh_14tev.csv"),
+    ),
+    (
+        "tables/zh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/zh_13tev.csv"),
+    ),
+    (
+        "tables/zh_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/zh_13p6tev.csv"),
+    ),
+    (
+        "tables/zh_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/zh_14tev.csv"),
+    ),
+    (
+        "tables/tth_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/tth_13tev.csv"),
+    ),
+    (
+        "tables/tth_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/tth_13p6tev.csv"),
+    ),
+    (
+        "tables/tth_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/tth_14tev.csv"),
+    ),
+    (
+        "tables/th_tchan_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/th_tchan_13tev.csv"),
+    ),
+    (
+        "tables/th_tchan_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/th_tchan_13p6tev.csv"),
+    ),
+    (
+        "tables/th_tchan_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/th_tchan_14tev.csv"),
+    ),
+    (
+        "tables/th_schan_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/th_schan_13tev.csv"),
+    ),
+    (
+        "tables/th_schan_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/th_schan_13p6tev.csv"),
+    ),
+    (
+        "tables/th_schan_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/th_schan_14tev.csv"),
+    ),
+    (
+        "tables/twh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/twh_13tev.csv"),
+    ),
+    (
+        "tables/twh_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/twh_13p6tev.csv"),
+    ),
+    (
+        "tables/twh_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/twh_14tev.csv"),
+    ),
+    (
+        "tables/bbh_13tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/bbh_13tev.csv"),
+    ),
+    (
+        "tables/bbh_13p6tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/bbh_13p6tev.csv"),
+    ),
+    (
+        "tables/bbh_14tev.csv",
+        include_str!("../packs/lhc-higgs-wg/r5-2026/tables/bbh_14tev.csv"),
+    ),
+];
+
 /// All cumulative immutable pack editions embedded in this build.
 pub const ALL_PACKS: &[BundledPack] = &[
     BundledPack {
@@ -171,7 +294,9 @@ pub const ALL_PACKS: &[BundledPack] = &[
         id: "lhc-higgs-wg",
         edition: "yr4",
         license: "LicenseRef-LHCHWG-Mixed",
-        superseded_by: Some("LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)"),
+        superseded_by: Some(
+            "lhc-higgs-wg@r5-2026 (LHCHWG Report 5, arXiv:2611.26281, production cross sections only)",
+        ),
         supersession_scope: SupersessionScope::ProcessesOnly,
         content: include_str!("../packs/lhc-higgs-wg/yr4/pack.toml"),
         tables: YR4_TABLES,
@@ -180,10 +305,21 @@ pub const ALL_PACKS: &[BundledPack] = &[
         id: "lhc-higgs-wg",
         edition: "interim-2024",
         license: "LicenseRef-LHCHWG-Mixed",
-        superseded_by: Some("LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)"),
+        superseded_by: Some(
+            "lhc-higgs-wg@r5-2026 (LHCHWG Report 5, arXiv:2611.26281, production cross sections only)",
+        ),
         supersession_scope: SupersessionScope::ProcessesOnly,
         content: include_str!("../packs/lhc-higgs-wg/interim-2024/pack.toml"),
         tables: INTERIM_2024_TABLES,
+    },
+    BundledPack {
+        id: "lhc-higgs-wg",
+        edition: "r5-2026",
+        license: "CC-BY-4.0",
+        superseded_by: None,
+        supersession_scope: SupersessionScope::All,
+        content: include_str!("../packs/lhc-higgs-wg/r5-2026/pack.toml"),
+        tables: R5_2026_TABLES,
     },
 ];
 

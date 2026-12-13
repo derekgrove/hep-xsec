@@ -5,7 +5,7 @@ message: >-
   alongside the primary physics papers and working-group reports for the cross
   sections you use (generated automatically via `hep-xsec table <lock.json> --bib refs.bib`).
 type: software
-version: 0.2.0
+version: "0.3.0"
 date-released: "2026-12-12"
 authors:
   - given-names: Derek
