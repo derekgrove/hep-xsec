@@ -4497,3 +4497,789 @@ signed_norm_policy = "absolute_magnitude"
         Err(XsecError::InvalidLedger(_))
     ));
 }
+
+// ============================================================================
+// v0.3.0 Core Engine Tests: sum_gen_weights_sq, MC-stat, input_digest,
+// MatchMode::Dataset & Dual-Registry explain_sample_with_registries
+// ============================================================================
+
+#[test]
+fn v03_ledger_sum_w2_mc_stat_tamper_rejection_and_explain_mc_stat() {
+    use hep_xsec::compute_input_digest;
+
+    let (reg, lock) = build_run3_multi_era_lock();
+
+    let digest_tt22 = compute_input_digest(&["/store/mc/TT_22/a.root", "/store/mc/TT_22/b.root"]);
+    let digest_tt22ee = compute_input_digest(&["/store/mc/TT_22EE/a.root"]);
+
+    // 1. All samples provide `sum_gen_weights_sq`:
+    //    - `TT_22` omits explicit `n_eff` -> populated from `(sum_w)^2 / sum_w2`!
+    //    - `TT_22EE` provides matching explicit `n_eff` within `1e-6`!
+    //    - `total_mc_stat_yield` equals `sqrt(sum_s mc_stat_yield_s^2)`!
+    let sumw_a = 24_800_000.0_f64;
+    let sumw2_a = 30_000_000.0_f64; // N_eff = 24.8e6^2 / 30e6 = 20_501_333.333... <= 35e6
+    let neff_a = (sumw_a * sumw_a) / sumw2_a;
+
+    let sumw_b = 81_200_000.0_f64;
+    let sumw2_b = 100_000_000.0_f64; // N_eff = 65_934_400 <= 115e6
+    let neff_b = (sumw_b * sumw_b) / sumw2_b;
+
+    let m_all = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+
+[eras.Summer22]
+lumi = 7.9804
+unit = "inv_fb"
+
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+
+[[sample]]
+name = "TT_22"
+sum_gen_weights = {sumw_a}
+sum_gen_weights_sq = {sumw2_a}
+n_events_raw = 35000000
+f_neg = 0.145
+input_digest = "{digest_tt22}"
+
+[[sample]]
+name = "TT_22EE"
+sum_gen_weights = {sumw_b}
+sum_gen_weights_sq = {sumw2_b}
+n_eff = {neff_b}
+n_events_raw = 115000000
+f_neg = 0.147
+input_digest = "{digest_tt22ee}"
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+
+    let res_all = build_ledger(&m_all, &lock, Some(&reg), LedgerOptions::new()).unwrap();
+    assert_eq!(res_all.lint_report.denied_count(), 0);
+    let led_all = &res_all.ledger;
+
+    let sa = &led_all.payload.samples["TT_22"];
+    let sb = &led_all.payload.samples["TT_22EE"];
+    assert_rel_close("TT_22 auto n_eff", sa.n_eff.unwrap(), neff_a, 1e-12);
+    assert_rel_close(
+        "TT_22 mc_stat_yield vs |w|*sqrt(sum_w2)",
+        sa.mc_stat_yield.unwrap(),
+        sa.lumi_weight.weight().abs() * sumw2_a.sqrt(),
+        1e-12,
+    );
+    assert_rel_close(
+        "TT_22 mc_stat_yield vs |Y|/sqrt(N_eff)",
+        sa.mc_stat_yield.unwrap(),
+        sa.expected_yield.abs() / neff_a.sqrt(),
+        1e-12,
+    );
+    assert_rel_close(
+        "TT_22 mc_stat_rel",
+        sa.mc_stat_rel.unwrap(),
+        sumw2_a.sqrt() / sumw_a.abs(),
+        1e-12,
+    );
+    assert_eq!(sa.input_digest.as_deref(), Some(digest_tt22.as_str()));
+
+    let expected_tot_stat =
+        (sa.mc_stat_yield.unwrap().powi(2) + sb.mc_stat_yield.unwrap().powi(2)).sqrt();
+    assert_rel_close(
+        "total_mc_stat_yield",
+        led_all.payload.total_mc_stat_yield.unwrap(),
+        expected_tot_stat,
+        1e-12,
+    );
+
+    // JSON round-trip passes strict `validate_ledger_semantics`.
+    let canon = led_all.to_canonical_json().unwrap();
+    assert_eq!(NormLedger::from_json_str(&canon).unwrap(), *led_all);
+
+    // 2. Partial `sum_gen_weights_sq` -> `total_mc_stat_yield` MUST be `None`!
+    let m_partial = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Summer22]
+lumi = 7.9804
+[eras.Summer22EE]
+lumi = 26.6717
+[[sample]]
+name = "TT_22"
+sum_gen_weights = {sumw_a}
+sum_gen_weights_sq = {sumw2_a}
+n_events_raw = 35000000
+[[sample]]
+name = "TT_22EE"
+sum_gen_weights = {sumw_b}
+n_events_raw = 115000000
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+    let res_partial = build_ledger(&m_partial, &lock, Some(&reg), LedgerOptions::new()).unwrap();
+    assert!(res_partial.ledger.payload.samples["TT_22"]
+        .mc_stat_yield
+        .is_some());
+    assert!(res_partial.ledger.payload.samples["TT_22EE"]
+        .mc_stat_yield
+        .is_none());
+    assert!(res_partial.ledger.payload.total_mc_stat_yield.is_none());
+    assert!(NormLedger::from_json_str(&res_partial.ledger.to_canonical_json().unwrap()).is_ok());
+
+    // 3. Automatic `XS021` via derived `computed_n_eff` when `n_eff` wasn't explicitly passed!
+    //    `sum_gen_weights == n_events_raw == 10000`, `sum_gen_weights_sq = 20000` -> `N_eff = 5000 < 10000`!
+    let m_xs021_auto = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Summer22]
+lumi = 7.9804
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 10000.0
+sum_gen_weights_sq = 20000.0
+n_events_raw = 10000
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+    let res_xs021 = build_ledger(&m_xs021_auto, &lock, Some(&reg), LedgerOptions::new()).unwrap();
+    assert!(res_xs021
+        .lint_report
+        .has_rule(LintRule::NonUniformWeightSumEqualsRaw));
+    assert_rel_close(
+        "XS021 auto n_eff",
+        res_xs021.ledger.payload.samples["TT_22"].n_eff.unwrap(),
+        5000.0,
+        1e-12,
+    );
+
+    // 4. Hard manifest validation rejections:
+    //    - `sum_gen_weights_sq <= 0` / NaN
+    //    - Cauchy-Schwarz violation (`sum_w^2 / sum_w2 > n_events_raw * (1 + 1e-9)`)
+    //    - Inconsistent `n_eff` vs `sum_gen_weights_sq` (`rel_diff > 1e-6`)
+    //    - Malformed `input_digest`
+    for (label, bad_toml) in [
+        (
+            "zero sum_gen_weights_sq",
+            r#"
+schema = "xsec-ledger/0"
+lumi = 10.0
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 1000.0
+sum_gen_weights_sq = 0.0
+n_events_raw = 1000
+"#,
+        ),
+        (
+            "negative sum_gen_weights_sq",
+            r#"
+schema = "xsec-ledger/0"
+lumi = 10.0
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 1000.0
+sum_gen_weights_sq = -10.0
+n_events_raw = 1000
+"#,
+        ),
+        (
+            "Cauchy-Schwarz violation via sum_gen_weights_sq",
+            r#"
+schema = "xsec-ledger/0"
+lumi = 10.0
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 1000.0
+sum_gen_weights_sq = 500.0
+n_events_raw = 1000
+"#,
+        ),
+        (
+            "inconsistent n_eff vs sum_gen_weights_sq (> 1e-6)",
+            r#"
+schema = "xsec-ledger/0"
+lumi = 10.0
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 1000.0
+sum_gen_weights_sq = 2000.0
+n_eff = 500.01
+n_events_raw = 1000
+"#,
+        ),
+        (
+            "bad input_digest (short)",
+            r#"
+schema = "xsec-ledger/0"
+lumi = 10.0
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+input_digest = "deadbeef"
+"#,
+        ),
+        (
+            "bad input_digest (uppercase)",
+            r#"
+schema = "xsec-ledger/0"
+lumi = 10.0
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+input_digest = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+"#,
+        ),
+    ] {
+        let err = LedgerManifest::from_toml_str(bad_toml).unwrap_err();
+        assert!(
+            matches!(err, XsecError::InvalidLedger(_)),
+            "case '{label}' must fail with InvalidLedger, got {err:?}"
+        );
+    }
+
+    // 5. Resealed load-time tamper rejection in `NormLedger::from_json_str`:
+    let reseal_must_fail = |label: &str, payload: hep_xsec::NormLedgerPayload| {
+        let json = NormLedger::from_payload(payload)
+            .unwrap()
+            .to_canonical_json()
+            .unwrap();
+        let err = NormLedger::from_json_str(&json).unwrap_err();
+        assert!(
+            matches!(err, XsecError::InvalidLedger(_)),
+            "tamper '{label}' must fail with InvalidLedger, got {err:?}"
+        );
+    };
+
+    // (a) Forged `mc_stat_yield`
+    let mut p_bad_sy = led_all.payload.clone();
+    p_bad_sy.samples.get_mut("TT_22").unwrap().mc_stat_yield =
+        Some(sa.mc_stat_yield.unwrap() * 1.01);
+    reseal_must_fail("forged mc_stat_yield", p_bad_sy);
+
+    // (b) Forged `mc_stat_rel`
+    let mut p_bad_sr = led_all.payload.clone();
+    p_bad_sr.samples.get_mut("TT_22").unwrap().mc_stat_rel = Some(sa.mc_stat_rel.unwrap() * 1.01);
+    reseal_must_fail("forged mc_stat_rel", p_bad_sr);
+
+    // (c) Forged `total_mc_stat_yield` (wrong value)
+    let mut p_bad_tot = led_all.payload.clone();
+    p_bad_tot.total_mc_stat_yield = Some(expected_tot_stat * 1.05);
+    reseal_must_fail("forged total_mc_stat_yield", p_bad_tot);
+
+    // (d) Missing `total_mc_stat_yield` when all samples have it
+    let mut p_miss_tot = led_all.payload.clone();
+    p_miss_tot.total_mc_stat_yield = None;
+    reseal_must_fail("missing total_mc_stat_yield", p_miss_tot);
+
+    // (e) Spurious `total_mc_stat_yield` when a sample lacks `sum_gen_weights_sq`
+    let mut p_spur_tot = res_partial.ledger.payload.clone();
+    p_spur_tot.total_mc_stat_yield = Some(123.45);
+    reseal_must_fail("spurious total_mc_stat_yield on partial ledger", p_spur_tot);
+
+    // (f) Fabricated `mc_stat_yield` when `sum_gen_weights_sq` is `None`
+    let mut p_fab_sy = res_partial.ledger.payload.clone();
+    p_fab_sy.samples.get_mut("TT_22EE").unwrap().mc_stat_yield = Some(42.0);
+    reseal_must_fail("fabricated mc_stat_yield without sum_w2", p_fab_sy);
+
+    // (g) Forged invalid `input_digest`
+    let mut p_bad_dig = led_all.payload.clone();
+    p_bad_dig.samples.get_mut("TT_22").unwrap().input_digest = Some("not-a-sha256".to_string());
+    reseal_must_fail("forged invalid input_digest", p_bad_dig);
+
+    // 6. `explain_mc_stat` traces primary papers with `lock` + `registry` and recomputes bit-closely!
+    let rep_full = led_all
+        .explain_mc_stat("TT_22", Some(&lock), Some(&reg))
+        .unwrap();
+    assert_recomputes_exact("explain_mc_stat with lock+reg", &rep_full);
+    assert_rel_close(
+        "explain_mc_stat value",
+        rep_full.value,
+        sa.mc_stat_yield.unwrap(),
+        1e-12,
+    );
+    let txt_full = rep_full.render_text();
+    assert!(txt_full.contains("Czakon:2013goa"));
+    assert!(txt_full.contains("PDG:2024"));
+    assert!(txt_full.contains("N_eff = (sum_w)^2 / sum_w2"));
+    assert_latex_clean(
+        "explain_mc_stat with lock+reg LaTeX",
+        &rep_full.render_latex(),
+    );
+
+    // Without lock: still recomputes exact `|w_lumi| * sqrt(sum_w2)` with `N_eff` note.
+    let rep_offline = led_all.explain_mc_stat("TT_22", None, None).unwrap();
+    assert_recomputes_exact("explain_mc_stat offline", &rep_offline);
+    assert!(rep_offline
+        .render_text()
+        .contains("N_eff = (sum_w)^2 / sum_w2"));
+    assert_latex_clean("explain_mc_stat offline LaTeX", &rep_offline.render_latex());
+
+    // Sample lacking `sum_gen_weights_sq` fails cleanly.
+    assert!(matches!(
+        res_partial.ledger.explain_mc_stat("TT_22EE", None, None),
+        Err(XsecError::InvalidLedger(_))
+    ));
+}
+
+#[test]
+fn v03_input_digest_smart_reweighting_match_mode_dataset_and_dual_registry_explain() {
+    use hep_xsec::{compute_input_digest, diff_locks_with_options, MatchMode, PackRegistry};
+
+    // 1. `compute_input_digest`: 64 lowercase hex, order-invariant, multiplicity-sensitive, framing-safe!
+    let d1 = compute_input_digest(&["file_b.root", "file_a.root"]);
+    let d2 = compute_input_digest(&["file_a.root", "file_b.root"]);
+    let d_dup = compute_input_digest(&["file_a.root", "file_a.root", "file_b.root"]);
+    let d_frame1 = compute_input_digest(&["ab", "c"]);
+    let d_frame2 = compute_input_digest(&["a", "bc"]);
+    assert_eq!(d1.len(), 64);
+    assert!(d1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    assert_eq!(d1, d2, "compute_input_digest must be order-invariant");
+    assert_ne!(d1, d_dup, "compute_input_digest must preserve multiplicity");
+    assert_ne!(
+        d_frame1, d_frame2,
+        "compute_input_digest must length-frame items against concatenation collisions"
+    );
+
+    // 2. Dual registries (`old_reg` has `demo@v1`, `new_reg` has `demo@v2` — neither has the other!)
+    //    with off-node linear 1D grids + dataset-matched alias rename!
+    let pack_v1 = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "dual-demo"
+edition = "v1"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "DualOld:2024"
+doi = "10.1000/dual.v1"
+kind = "paper"
+
+[[process]]
+id = "sig"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "DualOld:2024"
+origin = { kind = "transcribed", locator = "Table 1 (v1)", printed = "grid" }
+symbol = '\sigma_{\mathrm{v1}}'
+unit = "pb"
+axes = [{ name = "m_x", unit = "GeV", scale = "linear" }]
+interp = "linear"
+columns = ["m_x", "xsec"]
+points = [[100.0, 10.0], [200.0, 4.0]]
+
+[[process]]
+id = "alt"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "DualOld:2024"
+origin = { kind = "transcribed", locator = "Table 2 (v1)", printed = "20.0 pb" }
+symbol = '\sigma_{\mathrm{alt,v1}}'
+unit = "pb"
+value = 20.0
+"#,
+        |_| None,
+    )
+    .unwrap();
+
+    let pack_v2 = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "dual-demo"
+edition = "v2"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "DualNew:2026"
+doi = "10.1000/dual.v2"
+kind = "paper"
+
+[[process]]
+id = "sig"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "n3lo", label = "N3LO" }
+source = "DualNew:2026"
+origin = { kind = "transcribed", locator = "Table 1 (v2)", printed = "grid" }
+symbol = '\sigma_{\mathrm{v2}}'
+unit = "pb"
+axes = [{ name = "m_x", unit = "GeV", scale = "linear" }]
+interp = "linear"
+columns = ["m_x", "xsec"]
+points = [[100.0, 12.0], [200.0, 4.8]]
+
+[[process]]
+id = "alt2"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "n3lo", label = "N3LO" }
+source = "DualNew:2026"
+origin = { kind = "transcribed", locator = "Table 2 (v2)", printed = "25.0 pb" }
+symbol = '\sigma_{\mathrm{alt2,v2}}'
+unit = "pb"
+value = 25.0
+"#,
+        |_| None,
+    )
+    .unwrap();
+
+    let mut old_reg = PackRegistry::new();
+    old_reg.mount(pack_v1).unwrap();
+    let mut new_reg = PackRegistry::new();
+    new_reg.mount(pack_v2).unwrap();
+
+    let m_old = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "Sig_22_Old"
+dataset = "/Sig_M150/NANOAODSIM"
+campaign = "Summer22"
+process = "dual-demo:sig"
+params = { m_x = 150.0 }
+generator = { xsec_pb = 6.3, source = "gen", matching = "none" }
+
+[[sample]]
+name = "Sig_22EE_Old"
+dataset = "/Sig_M150/NANOAODSIM"
+campaign = "Summer22EE"
+process = "dual-demo:sig"
+params = { m_x = 150.0 }
+generator = { xsec_pb = 6.3, source = "gen", matching = "none" }
+
+[[sample]]
+name = "Alt_Old"
+dataset = "/Alt/NANOAODSIM"
+campaign = "Summer22"
+process = "dual-demo:alt"
+generator = { xsec_pb = 20.0, source = "gen", matching = "none" }
+"#,
+    )
+    .unwrap();
+
+    let m_new = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "Sig_22_New"
+dataset = "/Sig_M150/NANOAODSIM"
+campaign = "Summer22"
+process = "dual-demo:sig"
+params = { m_x = 150.0 }
+generator = { xsec_pb = 7.6, source = "gen", matching = "none" }
+
+[[sample]]
+name = "Sig_22EE_New"
+dataset = "/Sig_M150/NANOAODSIM"
+campaign = "Summer22EE"
+process = "dual-demo:sig"
+params = { m_x = 150.0 }
+generator = { xsec_pb = 7.6, source = "gen", matching = "none" }
+
+[[sample]]
+name = "Alt_New"
+dataset = "/Alt/NANOAODSIM"
+campaign = "Summer22"
+process = "dual-demo:alt2"
+generator = { xsec_pb = 25.0, source = "gen", matching = "none" }
+"#,
+    )
+    .unwrap();
+
+    let old_lock = build_lock(&m_old, &old_reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    let new_lock = build_lock(&m_new, &new_reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    // Diff with `MatchMode::Dataset` pairs multi-campaign renamed samples cleanly!
+    let diff = diff_locks_with_options(&old_lock, &new_lock, MatchMode::Dataset).unwrap();
+    assert_eq!(diff.samples.len(), 3);
+    assert!(diff
+        .format(hep_xsec::diff::DiffFormat::Text)
+        .unwrap()
+        .contains("Sig_22_Old -> Sig_22_New"));
+    assert!(diff
+        .format(hep_xsec::diff::DiffFormat::Markdown)
+        .unwrap()
+        .contains("`Sig_22EE_Old -> Sig_22EE_New`"));
+
+    // Lock reweight with `MatchMode::Dataset` + `allow_anchor_change` matching `Alt_Old` (the OLD alias!):
+    let rw_opts = ReweightOptions::new()
+        .with_match_by(MatchMode::Dataset)
+        .with_allow_anchor_change(BTreeSet::from(["Alt_Old".to_string()]));
+    let plan = plan_reweight_with_options(
+        &old_lock,
+        &new_lock,
+        Some(&old_reg),
+        Some(&new_reg),
+        &rw_opts,
+    )
+    .unwrap();
+    assert!(!plan.payload.any_must_reskim);
+
+    let e_sig22 = &plan.payload.entries["Sig_22_New"];
+    assert_eq!(e_sig22.status, ReweightStatus::Safe);
+    assert_eq!(e_sig22.old_name.as_deref(), Some("Sig_22_Old"));
+    assert_rel_close(
+        "Sig_22 ratio (1.2x)",
+        e_sig22.scale_factor.unwrap(),
+        1.2,
+        1e-12,
+    );
+    assert!(e_sig22
+        .notes
+        .iter()
+        .any(|n| n.contains("Sig_22_Old") && n.contains("Sig_22_New")));
+
+    let e_alt = &plan.payload.entries["Alt_New"];
+    assert_eq!(e_alt.status, ReweightStatus::Safe);
+    assert_eq!(e_alt.old_name.as_deref(), Some("Alt_Old"));
+    assert_rel_close(
+        "Alt ratio (25/20 = 1.25)",
+        e_alt.scale_factor.unwrap(),
+        1.25,
+        1e-12,
+    );
+
+    let txt = plan.format_text();
+    assert!(txt.contains("Sig_22_New (renamed from Sig_22_Old)"));
+    assert!(txt.contains("Alt_New (renamed from Alt_Old)"));
+
+    // JSON round-trip verifies `old_name`, and forged blank `old_name` is rejected!
+    let json = plan.to_canonical_json().unwrap();
+    assert_eq!(ReweightPlan::from_json_str(&json).unwrap(), plan);
+    let mut bad_old_name = plan.payload.clone();
+    bad_old_name.entries.get_mut("Alt_New").unwrap().old_name = Some("   ".to_string());
+    assert!(matches!(
+        ReweightPlan::from_payload(bad_old_name),
+        Err(XsecError::InvalidReweightPlan(_))
+    ));
+
+    // Dual-registry `explain_sample_with_registries` handles BOTH separate registries AND alias rename!
+    let rep_dual = plan
+        .explain_sample_with_registries(
+            "Sig_22_New",
+            Some(&old_lock),
+            Some(&new_lock),
+            Some(&old_reg),
+            Some(&new_reg),
+        )
+        .unwrap();
+    assert_recomputes_exact("dual-registry off-node renamed explain", &rep_dual);
+    assert_rel_close("dual-registry explain value", rep_dual.value, 1.2, 1e-12);
+    let rep_txt = rep_dual.render_text();
+    assert!(rep_txt.contains("DualOld:2024"));
+    assert!(rep_txt.contains("DualNew:2026"));
+    assert!(rep_txt.contains("dual-demo@v1"));
+    assert!(rep_txt.contains("dual-demo@v2"));
+    assert_latex_clean("dual-registry explain LaTeX", &rep_dual.render_latex());
+
+    // Passing wrong `old_registry` (new_reg instead of old_reg) MUST fail pack verification!
+    assert!(matches!(
+        plan.explain_sample_with_registries(
+            "Sig_22_New",
+            Some(&old_lock),
+            Some(&new_lock),
+            Some(&new_reg),
+            Some(&new_reg),
+        ),
+        Err(XsecError::InvalidLock(_))
+    ));
+
+    // 3. `input_digest` smart ledger reweighting + `MatchMode::Dataset` on ledgers!
+    let dig_same = compute_input_digest(&["part1.root", "part2.root"]);
+    let dig_diff = compute_input_digest(&["part1.root", "part2.root", "part3.root"]);
+
+    let led_m_old = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Summer22]
+lumi = 8.0
+[eras.Summer22EE]
+lumi = 26.0
+
+[[sample]]
+name = "Sig_22_Old"
+sum_gen_weights = 1000000.0
+n_events_raw = 1000000
+input_digest = "{dig_same}"
+
+[[sample]]
+name = "Sig_22EE_Old"
+sum_gen_weights = 2000000.0
+n_events_raw = 2000000
+input_digest = "{dig_same}"
+
+[[sample]]
+name = "Alt_Old"
+sum_gen_weights = 500000.0
+n_events_raw = 1000000
+"#
+    ))
+    .unwrap();
+
+    let led_m_new = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+[eras.Summer22]
+lumi = 8.0
+[eras.Summer22EE]
+lumi = 26.0
+
+[[sample]]
+name = "Sig_22_New"
+sum_gen_weights = 500000.0
+n_events_raw = 1000000
+input_digest = "{dig_same}"
+
+[[sample]]
+name = "Sig_22EE_New"
+sum_gen_weights = 2000000.0
+n_events_raw = 2000000
+input_digest = "{dig_diff}"
+
+[[sample]]
+name = "Alt_New"
+sum_gen_weights = 600000.0
+n_events_raw = 1000000
+"#
+    ))
+    .unwrap();
+
+    let led_old = build_ledger(&led_m_old, &old_lock, Some(&old_reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let led_new = build_ledger(&led_m_new, &new_lock, Some(&new_reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+
+    // Without `allow_sumw_change`:
+    // - `Sig_22_New`: matching `input_digest` + same `n_events_raw` + changed `sum_gen_weights` -> SAFE automatically!
+    //   Expected ratio = (sigma_new / sigma_old) * (sumw_old / sumw_new) = 1.2 * 2.0 = 2.4!
+    // - `Sig_22EE_New`: differing `input_digest` -> HARD BLOCKED (`InputDigestChanged`)!
+    // - `Alt_New`: no `input_digest` + changed `sum_gen_weights` -> BLOCKED (`SumGenWeightsChanged`)!
+    let lplan_default = plan_ledger_reweight_with_options(
+        &led_old,
+        &led_new,
+        &ReweightOptions::new()
+            .with_match_by(MatchMode::Dataset)
+            .with_allow_anchor_change(BTreeSet::from(["Alt_New".to_string()])),
+    )
+    .unwrap();
+
+    let le_sig22 = &lplan_default.payload.entries["Sig_22_New"];
+    assert_eq!(le_sig22.status, ReweightStatus::Safe);
+    assert_eq!(le_sig22.old_name.as_deref(), Some("Sig_22_Old"));
+    assert_rel_close(
+        "Sig_22 ledger ratio (1.2 * 2.0 = 2.4)",
+        le_sig22.scale_factor.unwrap(),
+        2.4,
+        1e-12,
+    );
+    assert!(le_sig22
+        .notes
+        .iter()
+        .any(|n| n == "sum_gen_weights updated with matching input_digest"));
+    assert!(!le_sig22
+        .acknowledged
+        .contains(&"allow_sumw_change".to_string()));
+
+    let le_sig22ee = &lplan_default.payload.entries["Sig_22EE_New"];
+    assert!(le_sig22ee.must_reskim);
+    assert_eq!(le_sig22ee.old_name.as_deref(), Some("Sig_22EE_Old"));
+    assert!(le_sig22ee.reasons.iter().any(|r| matches!(
+        r,
+        ReskimReason::InputDigestChanged { old, new } if old == &dig_same && new == &dig_diff
+    )));
+
+    let le_alt_blocked = &lplan_default.payload.entries["Alt_New"];
+    assert!(le_alt_blocked.must_reskim);
+    assert!(le_alt_blocked
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::SumGenWeightsChanged { .. })));
+
+    // Even WITH `allow_sumw_change = true`, `InputDigestChanged` stays HARD-BLOCKED,
+    // while `Alt_New` (no digest) becomes Safe!
+    let lplan_allow = plan_ledger_reweight_with_options(
+        &led_old,
+        &led_new,
+        &ReweightOptions::new()
+            .with_match_by(MatchMode::Dataset)
+            .with_allow_sumw_change(true)
+            .with_allow_anchor_change(BTreeSet::from(["Alt_New".to_string()])),
+    )
+    .unwrap();
+    assert!(lplan_allow.payload.entries["Sig_22EE_New"].must_reskim);
+    assert!(lplan_allow.payload.entries["Sig_22EE_New"]
+        .reasons
+        .iter()
+        .any(|r| matches!(r, ReskimReason::InputDigestChanged { .. })));
+    assert_eq!(
+        lplan_allow.payload.entries["Alt_New"].status,
+        ReweightStatus::Safe
+    );
+
+    // 4. Name-reuse collision under `MatchMode::Dataset` (old `X` has `/DS_old`, new `X` has `/DS_new`):
+    //    Neither Removed nor Added is dropped, and `ReweightPlan::verify_hash()` passes!
+    let m_reuse_old = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "X"
+dataset = "/DS_old/SIM"
+campaign = "Summer22"
+process = "dual-demo:alt"
+"#,
+    )
+    .unwrap();
+    let m_reuse_new = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "X"
+dataset = "/DS_new/SIM"
+campaign = "Summer22"
+process = "dual-demo:alt2"
+"#,
+    )
+    .unwrap();
+    let lock_r_old = build_lock(&m_reuse_old, &old_reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    let lock_r_new = build_lock(&m_reuse_new, &new_reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    let plan_reuse = plan_reweight_with_options(
+        &lock_r_old,
+        &lock_r_new,
+        Some(&old_reg),
+        Some(&new_reg),
+        &ReweightOptions::new().with_match_by(MatchMode::Dataset),
+    )
+    .unwrap();
+    assert_eq!(plan_reuse.payload.entries.len(), 2);
+    assert!(plan_reuse.payload.any_must_reskim);
+    assert!(plan_reuse.verify_hash().is_ok());
+}

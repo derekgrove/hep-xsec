@@ -388,6 +388,45 @@ impl LedgerManifest {
                     )));
                 }
             }
+            if let Some(s2) = s.sum_gen_weights_sq {
+                if !s2.is_finite() || s2 <= 0.0 {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' has invalid sum_gen_weights_sq={s2} (must be finite and strictly positive)",
+                        s.name
+                    )));
+                }
+                let computed_n_eff = (s.sum_gen_weights * s.sum_gen_weights) / s2;
+                let n_raw_f = s.n_events_raw as f64;
+                if !computed_n_eff.is_finite() || computed_n_eff <= 0.0 {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' derived n_eff=(sum_gen_weights)^2/sum_gen_weights_sq={computed_n_eff} must be finite and strictly positive",
+                        s.name
+                    )));
+                }
+                if computed_n_eff > n_raw_f * (1.0 + 1e-9) {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' violates Cauchy-Schwarz bound: (sum_gen_weights)^2 / sum_gen_weights_sq = {computed_n_eff} > n_events_raw ({})",
+                        s.name, s.n_events_raw
+                    )));
+                }
+                if let Some(n_eff) = s.n_eff {
+                    let rel_diff = (n_eff - computed_n_eff).abs() / computed_n_eff.max(1e-30);
+                    if rel_diff > 1e-6 {
+                        return Err(XsecError::InvalidLedger(format!(
+                            "sample '{}' declared n_eff={n_eff} disagrees with (sum_gen_weights)^2 / sum_gen_weights_sq = {computed_n_eff} (rel_diff={rel_diff:.3e} > 1e-6)",
+                            s.name
+                        )));
+                    }
+                }
+            }
+            if let Some(d) = &s.input_digest {
+                if !is_valid_sha256(d) {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' has invalid input_digest '{d}' (must be a 64-character lowercase hex SHA-256 digest)",
+                        s.name
+                    )));
+                }
+            }
         }
 
         Ok(())
@@ -658,7 +697,8 @@ impl NormLedger {
     }
 
     /// Build a self-verifying [`ExplainReport`] tracing a sample's exact MC statistical uncertainty
-    /// `sigma_stat(Y) = |w_lumi| * sqrt(sum_gen_weights_sq)` and effective statistics
+    /// `sigma_stat(Y) = |w_lumi| * sqrt(sum_gen_weights_sq)` (expanding `w_lumi` back to the
+    /// primary paper when `lock` is provided) and effective statistics
     /// `N_eff = (sum_gen_weights)^2 / sum_gen_weights_sq`.
     pub fn explain_mc_stat(
         &self,
@@ -667,12 +707,7 @@ impl NormLedger {
         registry: Option<&PackRegistry>,
     ) -> Result<ExplainReport> {
         self.verify_hash()?;
-        if let Some(lf) = lock {
-            self.verify_against_lock(lf)?;
-            if let Some(reg) = registry {
-                lf.verify_lock_packs(reg)?;
-            }
-        }
+        validate_ledger_semantics(self)?;
         let sample = self.payload.samples.get(sample_name).ok_or_else(|| {
             XsecError::InvalidLedger(format!(
                 "sample '{sample_name}' not found in normalization ledger"
@@ -683,9 +718,15 @@ impl NormLedger {
                 "sample '{sample_name}' has no sum_gen_weights_sq; MC statistical uncertainty derivation unavailable"
             )));
         };
+        let sqrt_s2 = libm::sqrt(sum_w2);
+        let computed_n_eff = (sample.sum_gen_weights * sample.sum_gen_weights) / sum_w2;
         let mc_stat_yield = sample
             .mc_stat_yield
-            .unwrap_or_else(|| sample.lumi_weight.weight().abs() * libm::sqrt(sum_w2));
+            .unwrap_or_else(|| norm_zero(sample.lumi_weight.weight().abs() * sqrt_s2));
+        let mc_stat_rel = sample
+            .mc_stat_rel
+            .unwrap_or_else(|| norm_zero(sqrt_s2 / sample.sum_gen_weights.abs()));
+
         let sqrt_node = Derivation::Derived {
             pack_id: "ledger".to_string(),
             edition: "mc_stat".to_string(),
@@ -696,15 +737,53 @@ impl NormLedger {
                 label: "sum_gen_weights_sq".to_string(),
                 unit_label: None,
                 value: sum_w2,
-                note: Some(format!("sum(w_i^2) for {sample_name}")),
+                note: Some(format!(
+                    "sum(w_i^2) for {sample_name}; N_eff = (sum_w)^2 / sum_w2 = {computed_n_eff:.6} (N_raw={}, rel MC stat = {:.4}%)",
+                    sample.n_events_raw,
+                    mc_stat_rel * 100.0
+                )),
             }],
-            note: Some("sqrt(sum w_i^2)".to_string()),
+            note: Some(format!(
+                "sqrt(sum w_i^2); N_eff = (sum_w)^2 / sum_w2 = {computed_n_eff:.6}"
+            )),
             unit: None,
-            value: libm::sqrt(sum_w2),
+            value: sqrt_s2,
             symbol: Some("\\sqrt{\\sum w_i^2}".to_string()),
         };
-        let deriv = Derivation::Product {
-            factors: vec![
+
+        let (factors, sources) = if let Some(lf) = lock {
+            let w_rep = self.explain_sample(sample_name, lf, registry)?;
+            let mut fs = vec![ProductFactor::new(
+                "lumi_weight",
+                format!("w_lumi({sample_name})"),
+                1,
+                w_rep.derivation,
+            )];
+            if sample.lumi_weight.weight() < 0.0 {
+                fs.push(ProductFactor::new(
+                    "abs_sign",
+                    "sgn(w_lumi)",
+                    1,
+                    Derivation::Literal {
+                        label: "sgn(w_lumi)".to_string(),
+                        unit_label: None,
+                        value: -1.0,
+                        note: Some(
+                            "|w_lumi| = -1 * w_lumi for signed negative luminosity weight"
+                                .to_string(),
+                        ),
+                    },
+                ));
+            }
+            fs.push(ProductFactor::new(
+                "sqrt_sum_w2",
+                "sqrt(sum_w2)",
+                1,
+                sqrt_node,
+            ));
+            (fs, w_rep.sources)
+        } else {
+            let fs = vec![
                 ProductFactor::new(
                     "lumi_weight",
                     "|w_lumi|",
@@ -713,11 +792,19 @@ impl NormLedger {
                         label: "|w_lumi|".to_string(),
                         unit_label: Some("events/weight".to_string()),
                         value: sample.lumi_weight.weight().abs(),
-                        note: None,
+                        note: Some(format!(
+                            "|w_lumi| = |sigma_eff * L / sum_w| (sigma_eff={} pb, L={} pb^-1, sum_w={})",
+                            sample.xsec_pb, sample.lumi_inv_pb, sample.sum_gen_weights
+                        )),
                     },
                 ),
                 ProductFactor::new("sqrt_sum_w2", "sqrt(sum_w2)", 1, sqrt_node),
-            ],
+            ];
+            (fs, BTreeMap::new())
+        };
+
+        let deriv = Derivation::Product {
+            factors,
             unit: None,
             value: mc_stat_yield,
         };
@@ -726,7 +813,7 @@ impl NormLedger {
             Some(f64::from(sample.sqrt_s_gev) / 1000.0),
             deriv,
             None,
-            BTreeMap::new(),
+            sources,
             Some(self.ledger_sha256.clone()),
             self.payload.packs.clone(),
         )
@@ -1035,8 +1122,50 @@ pub fn build_ledger(
             (y, w, None)
         };
 
-        // Negative-weight trap lint checks (`XS020`, `XS021`, `XS024`).
+        // Derive effective statistics and exact MC statistical error when `sum_gen_weights_sq` is given.
         let raw_f = input.n_events_raw as f64;
+        let (effective_n_eff, mc_stat_yield, mc_stat_rel) = if let Some(s2) =
+            input.sum_gen_weights_sq
+        {
+            let computed_n_eff = (input.sum_gen_weights * input.sum_gen_weights) / s2;
+            if !computed_n_eff.is_finite() || computed_n_eff <= 0.0 {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' derived n_eff={computed_n_eff} is invalid",
+                    input.name
+                )));
+            }
+            let sqrt_s2 = libm::sqrt(s2);
+            let stat_y = norm_zero(lumi_weight.weight().abs() * sqrt_s2);
+            let stat_rel = norm_zero(sqrt_s2 / input.sum_gen_weights.abs());
+            if !stat_y.is_finite() || stat_y <= 0.0 {
+                return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' computed mc_stat_yield={stat_y} must be finite and strictly positive",
+                        input.name
+                    )));
+            }
+            if !stat_rel.is_finite() || stat_rel <= 0.0 {
+                return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' computed mc_stat_rel={stat_rel} must be finite and strictly positive",
+                        input.name
+                    )));
+            }
+            let alt_stat_y = expected_yield.abs() / libm::sqrt(computed_n_eff);
+            let stat_denom = stat_y.abs().max(alt_stat_y.abs()).max(1e-30);
+            if !alt_stat_y.is_finite() || (stat_y - alt_stat_y).abs() / stat_denom > 1e-9 {
+                return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' mc_stat_yield ({stat_y}) disagrees with |expected_yield|/sqrt(n_eff) ({alt_stat_y})",
+                        input.name
+                    )));
+            }
+            let n_eff_val = input
+                .n_eff
+                .unwrap_or_else(|| norm_zero(computed_n_eff.min(raw_f)));
+            (Some(n_eff_val), Some(stat_y), Some(stat_rel))
+        } else {
+            (input.n_eff, None, None)
+        };
+
+        // Negative-weight trap lint checks (`XS020`, `XS021`, `XS024`).
         let sum_equals_raw = (input.sum_gen_weights - raw_f).abs() <= 1e-9 * raw_f.max(1.0);
         if let Some(f_neg) = input.f_neg.filter(|&f| f > 0.0) {
             if sum_equals_raw {
@@ -1054,7 +1183,7 @@ pub fn build_ledger(
                     ),
                 );
             }
-        } else if let Some(n_eff) = input.n_eff {
+        } else if let Some(n_eff) = effective_n_eff {
             if n_eff < raw_f * (1.0 - 1e-6) && sum_equals_raw {
                 emit_ledger_lint(
                     &mut lint_report,
@@ -1070,7 +1199,7 @@ pub fn build_ledger(
                     ),
                 );
             }
-        } else if sum_equals_raw && input.f_neg.is_none() && input.n_eff.is_none() {
+        } else if sum_equals_raw && input.f_neg.is_none() && effective_n_eff.is_none() {
             emit_ledger_lint(
                 &mut lint_report,
                 LintRule::RawSumWeightsFnegOmitted,
@@ -1118,10 +1247,10 @@ pub fn build_ledger(
                 sum_gen_weights: norm_zero(input.sum_gen_weights),
                 n_events_raw: input.n_events_raw,
                 f_neg: input.f_neg.map(norm_zero),
-                n_eff: input.n_eff,
+                n_eff: effective_n_eff,
                 sum_gen_weights_sq: input.sum_gen_weights_sq.map(norm_zero),
-                mc_stat_yield: None,
-                mc_stat_rel: None,
+                mc_stat_yield,
+                mc_stat_rel,
                 input_digest: input.input_digest.clone(),
                 lumi_weight,
                 expected_yield,
@@ -1186,6 +1315,29 @@ pub fn build_ledger(
         });
     }
 
+    // Total MC statistical uncertainty in quadrature iff ALL samples provide `mc_stat_yield`.
+    let total_mc_stat_yield =
+        if !samples.is_empty() && samples.values().all(|s| s.mc_stat_yield.is_some()) {
+            let sum_sq: f64 = samples
+                .values()
+                .map(|s| {
+                    let sy = s.mc_stat_yield.unwrap();
+                    sy * sy
+                })
+                .sum();
+            let tot = norm_zero(libm::sqrt(sum_sq));
+            if !tot.is_finite() || tot <= 0.0 {
+                return Err(XsecError::InvalidValue {
+                    field: "total_mc_stat_yield",
+                    value: tot,
+                    reason: "total MC statistical uncertainty must be finite and strictly positive",
+                });
+            }
+            Some(tot)
+        } else {
+            None
+        };
+
     // Propagate cross-sample correlated yield shifts grouped by explicit `correlation` tag.
     let (correlated_yield_shifts, total_correlated_yield_shift) =
         compute_correlated_yield_shifts(&samples, total_expected_yield)?;
@@ -1197,7 +1349,7 @@ pub fn build_ledger(
         eras_inv_pb,
         samples,
         total_expected_yield,
-        total_mc_stat_yield: None,
+        total_mc_stat_yield,
         correlated_yield_shifts,
         total_correlated_yield_shift,
         suppressed_lints: lint_report.suppressed.clone(),
@@ -1575,6 +1727,92 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
                 )));
             }
         }
+        if let Some(d) = &s.input_digest {
+            if !is_valid_sha256(d) {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' has invalid input_digest '{d}' (must be a 64-character lowercase hex SHA-256 digest)",
+                    s.name
+                )));
+            }
+        }
+        if let Some(s2) = s.sum_gen_weights_sq {
+            if !s2.is_finite() || s2 <= 0.0 {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' has invalid sum_gen_weights_sq={s2} (must be finite and strictly positive)",
+                    s.name
+                )));
+            }
+            let computed_n_eff = (s.sum_gen_weights * s.sum_gen_weights) / s2;
+            let n_raw_f = s.n_events_raw as f64;
+            if !computed_n_eff.is_finite()
+                || computed_n_eff <= 0.0
+                || computed_n_eff > n_raw_f * (1.0 + 1e-9)
+            {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' violates Cauchy-Schwarz bound: (sum_gen_weights)^2 / sum_gen_weights_sq = {computed_n_eff} > n_events_raw ({})",
+                    s.name, s.n_events_raw
+                )));
+            }
+            match s.n_eff {
+                Some(n_eff) => {
+                    let rel_diff = (n_eff - computed_n_eff).abs() / computed_n_eff.max(1e-30);
+                    if rel_diff > 1e-6 {
+                        return Err(XsecError::InvalidLedger(format!(
+                            "sample '{}' n_eff ({n_eff}) disagrees with (sum_gen_weights)^2 / sum_gen_weights_sq ({computed_n_eff})",
+                            s.name
+                        )));
+                    }
+                }
+                None => {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' has sum_gen_weights_sq but is missing n_eff",
+                        s.name
+                    )));
+                }
+            }
+            let sqrt_s2 = libm::sqrt(s2);
+            let exp_stat_y = norm_zero(s.lumi_weight.weight().abs() * sqrt_s2);
+            let exp_stat_rel = norm_zero(sqrt_s2 / s.sum_gen_weights.abs());
+            let Some(stat_y) = s.mc_stat_yield else {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' has sum_gen_weights_sq but is missing mc_stat_yield",
+                    s.name
+                )));
+            };
+            let sy_denom = exp_stat_y.abs().max(stat_y.abs()).max(1e-30);
+            if !stat_y.is_finite()
+                || stat_y <= 0.0
+                || !exp_stat_y.is_finite()
+                || (stat_y - exp_stat_y).abs() / sy_denom > 1e-9
+            {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' mc_stat_yield ({stat_y}) disagrees with |w_lumi|*sqrt(sum_gen_weights_sq) ({exp_stat_y})",
+                    s.name
+                )));
+            }
+            let Some(stat_rel) = s.mc_stat_rel else {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' has sum_gen_weights_sq but is missing mc_stat_rel",
+                    s.name
+                )));
+            };
+            let sr_denom = exp_stat_rel.abs().max(stat_rel.abs()).max(1e-30);
+            if !stat_rel.is_finite()
+                || stat_rel <= 0.0
+                || !exp_stat_rel.is_finite()
+                || (stat_rel - exp_stat_rel).abs() / sr_denom > 1e-9
+            {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' mc_stat_rel ({stat_rel}) disagrees with sqrt(sum_gen_weights_sq)/|sum_gen_weights| ({exp_stat_rel})",
+                    s.name
+                )));
+            }
+        } else if s.mc_stat_yield.is_some() || s.mc_stat_rel.is_some() {
+            return Err(XsecError::InvalidLedger(format!(
+                "sample '{}' declares mc_stat_yield or mc_stat_rel without sum_gen_weights_sq",
+                s.name
+            )));
+        }
         if let Some(u) = &s.unc {
             u.validate()
                 .map_err(|e| XsecError::InvalidLedger(format!("sample '{}': {e}", s.name)))?;
@@ -1606,6 +1844,48 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
             "total_expected_yield ({}) disagrees with sum of sample expected yields ({sum_expected_yield})",
             ledger.payload.total_expected_yield
         )));
+    }
+
+    let all_have_mc_stat = !ledger.payload.samples.is_empty()
+        && ledger
+            .payload
+            .samples
+            .values()
+            .all(|s| s.mc_stat_yield.is_some());
+    match (all_have_mc_stat, ledger.payload.total_mc_stat_yield) {
+        (true, Some(actual)) => {
+            let sum_sq: f64 = ledger
+                .payload
+                .samples
+                .values()
+                .map(|s| {
+                    let sy = s.mc_stat_yield.unwrap();
+                    sy * sy
+                })
+                .sum();
+            let expected = norm_zero(libm::sqrt(sum_sq));
+            let denom = expected.abs().max(actual.abs()).max(1e-30);
+            if !actual.is_finite()
+                || actual <= 0.0
+                || !expected.is_finite()
+                || (actual - expected).abs() / denom > 1e-9
+            {
+                return Err(XsecError::InvalidLedger(format!(
+                    "total_mc_stat_yield ({actual}) disagrees with quadrature sum of sample mc_stat_yield ({expected})"
+                )));
+            }
+        }
+        (true, None) => {
+            return Err(XsecError::InvalidLedger(
+                "all samples provide mc_stat_yield but total_mc_stat_yield is missing".to_string(),
+            ));
+        }
+        (false, Some(actual)) => {
+            return Err(XsecError::InvalidLedger(format!(
+                "total_mc_stat_yield ({actual}) must be absent when not all samples provide sum_gen_weights_sq"
+            )));
+        }
+        (false, None) => {}
     }
 
     Ok(())
@@ -2235,7 +2515,7 @@ generator = { xsec_pb = 97.5, source = "GenXSecAnalyzer", matching = "none" }
 [[sample]]
 name = "ggF_offnode"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 generator = { xsec_pb = 52.2, source = "GenXSecAnalyzer", matching = "none" }
 "#,

@@ -2005,10 +2005,10 @@ pub fn build_lock(
     }
 
     // Track packs and sources actually used by this analysis.
-    // Separate `used_process_packs` (production cross sections) from `used_packs` (processes + BRs)
-    // so `XS017 STALE_PACK_EDITION` only fires when a superseded pack is used for production xsecs.
+    // Track `used_superseded_packs` in a scope-aware manner (`pack.is_process_superseded` /
+    // `pack.is_br_superseded`) so `XS017 STALE_PACK_EDITION` respects `SupersessionScope`.
     let mut used_packs: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut used_process_packs: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut used_superseded_packs: BTreeSet<(String, String)> = BTreeSet::new();
     let mut all_pack_sources: BTreeMap<String, SourceEntry> = BTreeMap::new();
     for pack in registry.mounted_packs() {
         for (k, v) in &pack.sources {
@@ -2247,17 +2247,18 @@ pub fn build_lock(
 
         // Pre-resolve BR entries and theory process so we know the exact set of consumed axis
         // parameter names before evaluation (Fix 10: reject unknown sample/route `params`).
-        let mut resolved_br_entries: Vec<Option<(&Pack, &BranchingRatio)>> =
+        let mut resolved_br_entries: Vec<Option<(&Pack, &BranchingRatio, Vec<String>)>> =
             Vec::with_capacity(sample.br.len());
         let mut br_axis_names: BTreeSet<String> = BTreeSet::new();
         for term in &sample.br {
             match term {
                 BrTerm::Ref(br_id) => {
-                    let (br_pack, br_rec) = registry.resolve_br_scoped(br_id, pinned_scope)?;
+                    let (br_pack, br_rec, auto_from) =
+                        registry.resolve_br_detailed(br_id, pinned_scope)?;
                     if let Some(ax) = br_rec.axis_name() {
                         br_axis_names.insert(ax.to_string());
                     }
-                    resolved_br_entries.push(Some((br_pack, br_rec)));
+                    resolved_br_entries.push(Some((br_pack, br_rec, auto_from)));
                 }
                 BrTerm::Literal(_) => {
                     resolved_br_entries.push(None);
@@ -2265,10 +2266,10 @@ pub fn build_lock(
             }
         }
 
-        let resolved_proc_opt: Option<(&Pack, &Process)> = if let Some(proc_query) =
+        let resolved_proc_opt: Option<(&Pack, &Process, Vec<String>)> = if let Some(proc_query) =
             &effective_process
         {
-            match registry.resolve_process_scoped(proc_query, sqrt_s, pinned_scope) {
+            match registry.resolve_process_detailed(proc_query, sqrt_s, pinned_scope) {
                 Ok(found) => Some(found),
                 Err(XsecError::UnknownProcess { .. }) => {
                     // Check whether process exists at a different energy to emit XS005 ENERGY_MISMATCH cleanly.
@@ -2308,7 +2309,7 @@ pub fn build_lock(
         // Fix 10: Every key explicitly supplied in `sample.params` or `route.params` MUST be
         // consumed by the bound process or one of the bound BRs!
         let mut consumed_axes: BTreeSet<String> = br_axis_names.clone();
-        if let Some((_, proc)) = resolved_proc_opt {
+        if let Some((_, proc, _)) = &resolved_proc_opt {
             for ax in proc.axis_names() {
                 consumed_axes.insert(ax.to_string());
             }
@@ -2316,7 +2317,8 @@ pub fn build_lock(
         for key in &explicit_sample_params {
             if !consumed_axes.contains(key) {
                 let target = resolved_proc_opt
-                    .map(|(_, p)| p.id.to_string())
+                    .as_ref()
+                    .map(|(_, p, _)| p.id.to_string())
                     .or_else(|| effective_process.clone())
                     .unwrap_or_else(|| sample.name.clone());
                 return Err(XsecError::UnexpectedParameter {
@@ -2349,14 +2351,40 @@ pub fn build_lock(
         let mut br_term_acc: BTreeMap<String, BrTermAcc> = BTreeMap::new();
         let mut literal_br_terms: Vec<LockedTerm> = Vec::new();
         let mut warned_missing_origin_brs: BTreeSet<String> = BTreeSet::new();
+        let mut warned_auto_resolved_brs: BTreeSet<String> = BTreeSet::new();
 
         for (term, resolved) in sample.br.iter().zip(resolved_br_entries.into_iter()) {
             match (term, resolved) {
-                (BrTerm::Ref(_), Some((br_pack, br_rec))) => {
+                (BrTerm::Ref(br_id), Some((br_pack, br_rec, br_auto_from))) => {
                     used_packs.insert((br_pack.id.clone(), br_pack.edition.clone()));
+                    if br_pack.is_br_superseded(&br_rec.id.slug) {
+                        used_superseded_packs.insert((br_pack.id.clone(), br_pack.edition.clone()));
+                    }
                     let pinned_ref =
                         format!("{}@{}:{}", br_pack.id, br_pack.edition, br_rec.id.slug);
                     pinned_br_terms.push(BrTerm::Ref(pinned_ref.clone()));
+
+                    if !br_auto_from.is_empty()
+                        && warned_auto_resolved_brs.insert(pinned_ref.clone())
+                    {
+                        emit_lint_with_tracking(
+                            &mut report,
+                            LintRule::EditionAutoResolved,
+                            Some(&sample.name),
+                            &manifest.lint,
+                            &sample.allow_lints,
+                            &mut used_suppressions,
+                            options.strict,
+                            false,
+                            format!(
+                                "sample '{}' unpinned branching ratio '{}' auto-resolved to '{}' (filtered superseded editions: [{}]); pin explicitly or suppress XS025",
+                                sample.name,
+                                br_id,
+                                pinned_ref,
+                                br_auto_from.join(", ")
+                            ),
+                        );
+                    }
 
                     if br_rec.origin.is_none()
                         && warned_missing_origin_brs.insert(pinned_ref.clone())
@@ -2507,7 +2535,7 @@ pub fn build_lock(
             anchor_unc,
             baked_includes,
             proc_ew,
-        ) = if let Some((pack, proc)) = resolved_proc_opt {
+        ) = if let Some((pack, proc, proc_auto_from)) = resolved_proc_opt {
             let proc_query = effective_process.as_deref().unwrap_or("");
             // Theory-anchored binding: k_factor is NOT an independent input!
             if has_applied_k {
@@ -2528,7 +2556,9 @@ pub fn build_lock(
             }
 
             used_packs.insert((pack.id.clone(), pack.edition.clone()));
-            used_process_packs.insert((pack.id.clone(), pack.edition.clone()));
+            if pack.is_process_superseded(&proc.id.slug, proc.sqrt_s) {
+                used_superseded_packs.insert((pack.id.clone(), pack.edition.clone()));
+            }
             if let Some(pdf) = &proc.inputs.pdf {
                 pdf_schemes.insert(pdf.clone());
             }
@@ -2541,6 +2571,25 @@ pub fn build_lock(
             }
 
             let pinned_proc_ref = format!("{}@{}:{}", pack.id, pack.edition, proc.id.slug);
+            if !proc_auto_from.is_empty() {
+                emit_lint_with_tracking(
+                    &mut report,
+                    LintRule::EditionAutoResolved,
+                    Some(&sample.name),
+                    &manifest.lint,
+                    &sample.allow_lints,
+                    &mut used_suppressions,
+                    options.strict,
+                    false,
+                    format!(
+                        "sample '{}' unpinned process '{}' auto-resolved to '{}' (filtered superseded editions: [{}]); pin explicitly or suppress XS025",
+                        sample.name,
+                        proc_query,
+                        pinned_proc_ref,
+                        proc_auto_from.join(", ")
+                    ),
+                );
+            }
             if proc.origin.is_none() {
                 emit_lint_with_tracking(
                     &mut report,
@@ -3235,8 +3284,8 @@ pub fn build_lock(
         );
     }
 
-    // Record used packs (with content SHA-256 pinning) and emit `XS017` ONLY for superseded packs
-    // used for production cross sections (not BR-only use).
+    // Record used packs (with content SHA-256 pinning) and emit `XS017` ONLY for packs where
+    // an actually used process or branching ratio falls within the pack's `SupersessionScope`.
     let mut locked_packs = BTreeMap::new();
     for pack in registry.mounted_packs() {
         let key = (pack.id.clone(), pack.edition.clone());
@@ -3248,7 +3297,7 @@ pub fn build_lock(
                     sha256: pack.content_sha256.clone(),
                 },
             );
-            if used_process_packs.contains(&key) {
+            if used_superseded_packs.contains(&key) {
                 if let Some(newer) = &pack.superseded_by {
                     emit_lint(
                         &mut report,

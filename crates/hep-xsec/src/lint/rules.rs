@@ -256,3 +256,58 @@ impl LintReport {
         serde_json::to_string_pretty(self)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xs025_defaults_to_info_promotes_under_strict_and_honors_allow_override() {
+        assert_eq!(LintRule::EditionAutoResolved.code(), "XS025");
+        assert_eq!(
+            LintRule::EditionAutoResolved.name(),
+            "EDITION_AUTO_RESOLVED"
+        );
+        assert_eq!(
+            LintRule::from_token("XS025"),
+            Some(LintRule::EditionAutoResolved)
+        );
+        assert_eq!(
+            LintRule::from_token("edition_auto_resolved"),
+            Some(LintRule::EditionAutoResolved)
+        );
+        assert_eq!(
+            LintRule::EditionAutoResolved.default_level(),
+            LintLevel::Info
+        );
+
+        let empty = BTreeMap::new();
+        assert_eq!(
+            LintRule::EditionAutoResolved.effective_level(&empty, false, false),
+            LintLevel::Info
+        );
+        assert_eq!(
+            LintRule::EditionAutoResolved.effective_level(&empty, true, false),
+            LintLevel::Deny
+        );
+
+        let allow_by_code = BTreeMap::from([("XS025".to_string(), LintLevel::Allow)]);
+        assert_eq!(
+            LintRule::EditionAutoResolved.effective_level(&allow_by_code, true, false),
+            LintLevel::Allow
+        );
+
+        let allow_by_name =
+            BTreeMap::from([("EDITION_AUTO_RESOLVED".to_string(), LintLevel::Allow)]);
+        assert_eq!(
+            LintRule::EditionAutoResolved.effective_level(&allow_by_name, true, false),
+            LintLevel::Allow
+        );
+
+        // Other Info rules (e.g. XS017) stay Info under strict mode.
+        assert_eq!(
+            LintRule::StalePackEdition.effective_level(&empty, true, false),
+            LintLevel::Info
+        );
+    }
+}
