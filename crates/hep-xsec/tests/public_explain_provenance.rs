@@ -314,7 +314,7 @@ fn explain_equation_reevaluates_to_reported_value() {
     // 2. Exact-node ggF (13.6 TeV, m_h = 125.09)
     let rep_ggf = reg
         .explain_process(
-            "lhc-higgs-wg:ggf",
+            "lhc-higgs-wg@interim-2024:ggf",
             e13p6,
             &BTreeMap::from([("m_h".into(), 125.09)]),
         )
@@ -325,7 +325,7 @@ fn explain_equation_reevaluates_to_reported_value() {
     // 3. Off-node VBF at m_h = 125.2 GeV (13.6 TeV Interim-2024 off-node) and 13.0 TeV YR4 (125.15 GeV)
     let rep_vbf_13 = reg
         .explain_process(
-            "lhc-higgs-wg:vbf",
+            "lhc-higgs-wg@yr4:vbf",
             e13,
             &BTreeMap::from([("m_h".into(), 125.15)]),
         )
@@ -333,7 +333,7 @@ fn explain_equation_reevaluates_to_reported_value() {
     assert_recomputes_accurately("off-node VBF 13 TeV", &rep_vbf_13, 1e-12);
     let rep_vbf_13p6 = reg
         .explain_process(
-            "lhc-higgs-wg:vbf",
+            "lhc-higgs-wg@interim-2024:vbf",
             e13p6,
             &BTreeMap::from([("m_h".into(), 125.2)]),
         )
@@ -439,7 +439,7 @@ generator = { xsec_pb = 0.0055, source = "genxsec", matching = "none" }
 [[sample]]
 name = "VBF_125p2_offnode"
 sqrt_s_tev = 13.6
-process = "lhc-higgs-wg:vbf"
+process = "lhc-higgs-wg@interim-2024:vbf"
 params = { m_h = 125.2 }
 generator = { xsec_pb = 4.07, source = "genxsec", matching = "none" }
 "#,
@@ -669,7 +669,7 @@ fn explain_canonical_text_snapshots_five_modes() {
     // Snapshot 3: Off-node VBF at 13.6 TeV, m_h = 125.2 GeV
     let snap_vbf = reg
         .explain_process(
-            "lhc-higgs-wg:vbf",
+            "lhc-higgs-wg@interim-2024:vbf",
             e13p6,
             &BTreeMap::from([("m_h".into(), 125.2)]),
         )
@@ -2725,4 +2725,111 @@ f_neg = 0.145
             doc
         );
     }
+}
+
+#[test]
+fn v03_explain_mc_stat_traces_primary_papers_signed_weights_and_clean_latex() {
+    use hep_xsec::{build_ledger, LedgerManifest, LedgerOptions};
+
+    let mut reg = hep_xsec::bundled_registry().unwrap();
+    let signed_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "mcstat-signed"
+edition = "2026.01"
+license = "CC-BY-4.0"
+[[source]]
+key = "SignedMCStat:2026"
+doi = "10.1000/signed.mcstat"
+kind = "paper"
+[[process]]
+id = "int_neg"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "SignedMCStat:2026"
+origin = { kind = "transcribed", locator = "Table 1", printed = "-2.0 pb" }
+symbol = '\sigma_{\mathrm{int}}'
+unit = "pb"
+signed = true
+value = -2.0
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(signed_pack).unwrap();
+
+    let analysis = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_2L_MCStat"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
+generator = { xsec_pb = 97.5, source = "GenXSec", matching = "none" }
+[[sample]]
+name = "Int_Signed_MCStat"
+campaign = "Summer22EE"
+process = "mcstat-signed:int_neg"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&analysis, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    let l_manifest = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Summer22EE]
+lumi = 26.67
+unit = "inv_fb"
+[[sample]]
+name = "TT_2L_MCStat"
+sum_gen_weights = 5000000.0
+sum_gen_weights_sq = 6250000.0
+n_events_raw = 8000000
+f_neg = 0.18
+[[sample]]
+name = "Int_Signed_MCStat"
+sum_gen_weights = 40000.0
+sum_gen_weights_sq = 80000.0
+n_events_raw = 100000
+f_neg = 0.30
+signed_norm_policy = "algebraic_signed"
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+    let ledger = build_ledger(&l_manifest, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+
+    // 1. Positive sample with BR^2: traces back to Czakon:2013goa + PDG:2024 + N_eff note + exact recompute!
+    let rep_tt = ledger
+        .explain_mc_stat("TT_2L_MCStat", Some(&lock), Some(&reg))
+        .unwrap();
+    assert_recomputes_accurately("TT_2L_MCStat explain_mc_stat", &rep_tt, 1e-12);
+    let txt_tt = rep_tt.render_text();
+    assert!(txt_tt.contains("Czakon:2013goa"));
+    assert!(txt_tt.contains("PDG:2024"));
+    assert!(txt_tt.contains("N_eff = (sum_w)^2 / sum_w2 = 4000000"));
+    assert_latex_has_no_bare_specials("TT_2L_MCStat explain_mc_stat", &rep_tt.render_latex());
+
+    // 2. Signed negative-weight sample (`w_lumi < 0`): `explain_mc_stat` uses `|w_lumi|` and recomputes
+    //    positive `sigma_stat(Y)` bit-closely while still tracing back to `SignedMCStat:2026`!
+    let rep_int = ledger
+        .explain_mc_stat("Int_Signed_MCStat", Some(&lock), Some(&reg))
+        .unwrap();
+    assert!(rep_int.value > 0.0);
+    assert_recomputes_accurately("Int_Signed_MCStat explain_mc_stat", &rep_int, 1e-12);
+    let txt_int = rep_int.render_text();
+    assert!(txt_int.contains("SignedMCStat:2026"));
+    assert!(txt_int.contains("sgn(w_lumi)"));
+    assert!(txt_int.contains("N_eff = (sum_w)^2 / sum_w2 = 20000"));
+    assert_latex_has_no_bare_specials("Int_Signed_MCStat explain_mc_stat", &rep_int.render_latex());
 }

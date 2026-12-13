@@ -158,9 +158,15 @@ fn test_02_pack_golden_values_and_required_mh() {
         if let Some(mh) = g.m_h {
             params.insert("m_h".to_string(), mh);
         }
+        let slug = g
+            .process
+            .split_once(':')
+            .map(|(_, s)| s)
+            .unwrap_or(&g.process);
+        let pinned_query = format!("{}@{}:{slug}", g.pack, g.edition);
         let out = reg
             .lookup(
-                &g.process,
+                &pinned_query,
                 SqrtSGeV::from_tev(g.sqrt_s_tev).unwrap(),
                 &params,
             )
@@ -761,10 +767,18 @@ fn test_11_uncertainty_algebra() {
     let mut mh = BTreeMap::new();
     mh.insert("m_h".into(), 125.0);
     let wph = reg
-        .lookup("lhc-higgs-wg:wph", SqrtSGeV::from_tev(13.6).unwrap(), &mh)
+        .lookup(
+            "lhc-higgs-wg@interim-2024:wph",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &mh,
+        )
         .unwrap();
     let wmh = reg
-        .lookup("lhc-higgs-wg:wmh", SqrtSGeV::from_tev(13.6).unwrap(), &mh)
+        .lookup(
+            "lhc-higgs-wg@interim-2024:wmh",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &mh,
+        )
         .unwrap();
 
     // Shared WH scale correlation tag adds linearly -> identical relative 0.7% down / 0.4% up!
@@ -1213,4 +1227,528 @@ br = ["pdg-br:w_to_lnu", "pdg-br:w_to_lnu"]
         matches!(err_m11, XsecError::InvalidLock(_)),
         "resealed inconsistent lock must fail with InvalidLock, got {err_m11:?}"
     );
+}
+
+// ============================================================================
+// v0.3.0 Core Engine Tests: Scoped Supersession & XS025
+// ============================================================================
+
+#[test]
+fn v03_scoped_supersession_all_modes_xs025_xs017_and_digest_immutability() {
+    use hep_xsec::{PackRegistry, SupersessionScope};
+
+    let old_pack_toml = r#"
+schema = "xsec-pack/0"
+id = "synth-wg"
+edition = "ed1"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "Synth:2024"
+doi = "10.1000/synth.2024"
+kind = "paper"
+
+[[process]]
+id = "ggf"
+sqrt_s_tev = 13.0
+cc = "self"
+order = { qcd = "n3lo", label = "N3LO" }
+source = "Synth:2024"
+origin = { kind = "transcribed", locator = "Table 1", printed = "48.52 pb" }
+unit = "pb"
+value = 48.52
+
+[[process]]
+id = "ggf"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "n3lo", label = "N3LO" }
+source = "Synth:2024"
+origin = { kind = "transcribed", locator = "Table 2", printed = "52.17 pb" }
+unit = "pb"
+value = 52.17
+
+[[process]]
+id = "vbf"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "Synth:2024"
+origin = { kind = "transcribed", locator = "Table 3", printed = "4.075 pb" }
+unit = "pb"
+value = 4.075
+
+[[br]]
+id = "br_h_to_4l"
+source = "Synth:2024"
+origin = { kind = "transcribed", locator = "Table 4", printed = "0.000125" }
+value = 0.000125
+
+[[br]]
+id = "br_h_to_bb"
+source = "Synth:2024"
+origin = { kind = "transcribed", locator = "Table 5", printed = "0.5809" }
+value = 0.5809
+"#;
+
+    let new_pack_toml = r#"
+schema = "xsec-pack/0"
+id = "synth-wg"
+edition = "ed2"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "Synth:2026"
+doi = "10.1000/synth.2026"
+kind = "paper"
+
+[[process]]
+id = "ggf"
+sqrt_s_tev = 13.0
+cc = "self"
+order = { qcd = "n3lo", label = "N3LO" }
+source = "Synth:2026"
+origin = { kind = "transcribed", locator = "Table 1", printed = "49.10 pb" }
+unit = "pb"
+value = 49.10
+
+[[process]]
+id = "ggf"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "n3lo", label = "N3LO" }
+source = "Synth:2026"
+origin = { kind = "transcribed", locator = "Table 2", printed = "53.00 pb" }
+unit = "pb"
+value = 53.00
+
+[[process]]
+id = "vbf"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "n3lo", label = "N3LO" }
+source = "Synth:2026"
+origin = { kind = "transcribed", locator = "Table 3", printed = "4.120 pb" }
+unit = "pb"
+value = 4.120
+"#;
+
+    let new_br_pack_toml = r#"
+schema = "xsec-pack/0"
+id = "synth-wg"
+edition = "ed2-br"
+license = "CC-BY-4.0"
+
+[[source]]
+key = "SynthBR:2026"
+doi = "10.1000/synth.br.2026"
+kind = "paper"
+
+[[br]]
+id = "br_h_to_4l"
+source = "SynthBR:2026"
+origin = { kind = "transcribed", locator = "Table 4", printed = "0.000126" }
+value = 0.000126
+
+[[br]]
+id = "br_h_to_bb"
+source = "SynthBR:2026"
+origin = { kind = "transcribed", locator = "Table 5", printed = "0.5820" }
+value = 0.5820
+"#;
+
+    let e13 = SqrtSGeV::from_tev(13.0).unwrap();
+    let e13p6 = SqrtSGeV::from_tev(13.6).unwrap();
+
+    // 1. Zero pack content_sha256 mutation when attaching supersession!
+    let p_old_raw = Pack::from_toml_str(old_pack_toml, no_tables).unwrap();
+    let raw_sha = p_old_raw.content_sha256.clone();
+    let p_old_proc_only = p_old_raw
+        .clone()
+        .with_supersession("synth-wg@ed2", SupersessionScope::ProcessesOnly);
+    assert_eq!(p_old_proc_only.content_sha256, raw_sha);
+
+    let p_new = Pack::from_toml_str(new_pack_toml, no_tables).unwrap();
+
+    // 2. YR4-style `ProcessesOnly`:
+    //    - Process `synth-wg:ggf` auto-resolves to `ed2` with `auto_resolved_from = ["synth-wg@ed1:ggf"]`
+    //    - BR `synth-wg:br_h_to_4l` resolves unambiguously to `ed1` with ZERO `XS017` and ZERO `XS025`
+    //    - Explicit pin `synth-wg@ed1:ggf` NEVER filters superseded edition and fires `XS017` (no `XS025`)
+    let mut reg_po = PackRegistry::new();
+    reg_po.mount(p_old_raw.clone()).unwrap();
+    reg_po.mount(p_new.clone()).unwrap();
+    // Unmounted pack set_supersession errors cleanly.
+    assert!(matches!(
+        reg_po.set_supersession("synth-wg", "missing", "x", SupersessionScope::All),
+        Err(XsecError::InvalidPack { .. })
+    ));
+    // Attach via registry method and confirm content_sha256 stays bit-identical.
+    reg_po
+        .set_supersession(
+            "synth-wg",
+            "ed1",
+            "synth-wg@ed2",
+            SupersessionScope::ProcessesOnly,
+        )
+        .unwrap();
+    assert_eq!(
+        reg_po.get_pack("synth-wg", "ed1").unwrap().content_sha256,
+        raw_sha
+    );
+
+    let out_auto = reg_po
+        .lookup("synth-wg:ggf", e13p6, &BTreeMap::new())
+        .unwrap();
+    assert_eq!(out_auto.pack.edition, "ed2");
+    assert!((out_auto.eval.xsec.pb() - 53.0).abs() < 1e-12);
+    assert_eq!(out_auto.auto_resolved_from, vec!["synth-wg@ed1:ggf"]);
+
+    // Explicit pin NEVER filters superseded edition.
+    let out_pin = reg_po
+        .lookup("synth-wg@ed1:ggf", e13p6, &BTreeMap::new())
+        .unwrap();
+    assert_eq!(out_pin.pack.edition, "ed1");
+    assert!((out_pin.eval.xsec.pb() - 52.17).abs() < 1e-12);
+    assert!(out_pin.auto_resolved_from.is_empty());
+
+    // Single matching edition (even if superseded) resolves cleanly without auto_resolved_from!
+    let mut reg_single_sup = PackRegistry::new();
+    reg_single_sup.mount(p_old_proc_only.clone()).unwrap();
+    let out_single = reg_single_sup
+        .lookup("synth-wg:ggf", e13p6, &BTreeMap::new())
+        .unwrap();
+    assert_eq!(out_single.pack.edition, "ed1");
+    assert!(out_single.auto_resolved_from.is_empty());
+
+    // Build lock with unpinned process (`ed2` auto-resolved) + `ed1` BR (`ProcessesOnly`):
+    // - `XS025` fires as Info by default (mentioning `synth-wg@ed2:ggf` and `synth-wg@ed1:ggf`), `denied_count() == 0`
+    // - `XS017` does NOT fire (because `ed1` was used ONLY for BR, and scope is `ProcessesOnly`!)
+    // - Exact resolved edition pinned in LockFile (`synth-wg:ggf@ed2` and `synth-wg@ed1:br_h_to_4l`)
+    let manifest_auto = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_4l"
+process = "synth-wg:ggf"
+br = ["synth-wg:br_h_to_4l"]
+generator = { xsec_pb = 0.006625, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_info = build_lock(&manifest_auto, &reg_po, LockOptions::default()).unwrap();
+    assert_eq!(res_info.lint_report.denied_count(), 0);
+    assert!(res_info.lint_report.has_rule(LintRule::EditionAutoResolved));
+    assert!(!res_info.lint_report.has_rule(LintRule::StalePackEdition));
+    let d25 = res_info
+        .lint_report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "XS025")
+        .unwrap();
+    assert_eq!(d25.level, LintLevel::Info);
+    assert_eq!(d25.sample.as_deref(), Some("ggF_4l"));
+    assert!(d25.message.contains("synth-wg@ed2:ggf"));
+    assert!(d25.message.contains("synth-wg@ed1:ggf"));
+    assert_eq!(
+        res_info.lock.payload.samples["ggF_4l"].process.as_deref(),
+        Some("synth-wg:ggf@ed2")
+    );
+
+    // `--strict` promotes `XS025` from Info -> Deny!
+    let res_strict = build_lock(
+        &manifest_auto,
+        &reg_po,
+        LockOptions::new().with_strict(true),
+    )
+    .unwrap();
+    assert_eq!(res_strict.lint_report.denied_count(), 1);
+    assert_eq!(
+        res_strict
+            .lint_report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "XS025")
+            .unwrap()
+            .level,
+        LintLevel::Deny
+    );
+
+    // Inline suppression (`allow_lints`) silences `XS025` even under `--strict` and records it in `suppressed_lints`!
+    let manifest_sup = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_4l"
+process = "synth-wg:ggf"
+br = ["synth-wg:br_h_to_4l"]
+generator = { xsec_pb = 0.006625, source = "genxsec", matching = "none" }
+allow_lints = [{ rule = "XS025", reason = "Auto-resolve to active synth-wg edition is audited in CI" }]
+"#,
+    )
+    .unwrap();
+    let res_sup = build_lock(&manifest_sup, &reg_po, LockOptions::new().with_strict(true)).unwrap();
+    assert_eq!(res_sup.lint_report.denied_count(), 0);
+    assert!(!res_sup.lint_report.has_rule(LintRule::EditionAutoResolved));
+    assert_eq!(res_sup.lock.payload.suppressed_lints.len(), 1);
+    assert_eq!(res_sup.lock.payload.suppressed_lints[0].code, "XS025");
+
+    // `[lint] XS025 = "allow"` suppresses `XS025` cleanly even under `--strict`!
+    let manifest_allow = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[lint]
+XS025 = "allow"
+[[sample]]
+name = "ggF_4l"
+process = "synth-wg:ggf"
+br = ["synth-wg:br_h_to_4l"]
+generator = { xsec_pb = 0.006625, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_allow = build_lock(
+        &manifest_allow,
+        &reg_po,
+        LockOptions::new().with_strict(true),
+    )
+    .unwrap();
+    assert_eq!(res_allow.lint_report.denied_count(), 0);
+    assert!(!res_allow
+        .lint_report
+        .has_rule(LintRule::EditionAutoResolved));
+
+    // Explicit pin to superseded `ed1` process fires `XS017` (and NOT `XS025`).
+    let manifest_pin_old = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_old"
+process = "synth-wg@ed1:ggf"
+generator = { xsec_pb = 52.17, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_pin_old = build_lock(&manifest_pin_old, &reg_po, LockOptions::default()).unwrap();
+    assert!(res_pin_old.lint_report.has_rule(LintRule::StalePackEdition));
+    assert!(!res_pin_old
+        .lint_report
+        .has_rule(LintRule::EditionAutoResolved));
+
+    // 3. `BranchingRatiosOnly`:
+    //    - BR auto-resolves to `ed2-br` emitting `XS025` (deduplicated even when repeated as BR^2)
+    //    - Pinning old `ed1` BR fires `XS017`, while pinning old `ed1` process does NOT fire `XS017`!
+    //    - Mounting `ed2` process alongside `ed1` (`BranchingRatiosOnly`) is `AmbiguousMatch` for processes!
+    let p_new_br = Pack::from_toml_str(new_br_pack_toml, no_tables).unwrap();
+    let mut reg_bro = PackRegistry::new();
+    reg_bro
+        .mount(
+            p_old_raw
+                .clone()
+                .with_supersession("synth-wg@ed2-br", SupersessionScope::BranchingRatiosOnly),
+        )
+        .unwrap();
+    reg_bro.mount(p_new_br.clone()).unwrap();
+    reg_bro.mount(p_new.clone()).unwrap();
+
+    // Process still ambiguous (`BranchingRatiosOnly` does NOT supersede processes).
+    assert!(matches!(
+        reg_bro.resolve_process("synth-wg:ggf", e13p6),
+        Err(XsecError::AmbiguousMatch { candidates, .. })
+            if candidates == vec!["synth-wg@ed1:ggf", "synth-wg@ed2:ggf"]
+    ));
+    // BR auto-resolves to `ed2-br`!
+    let (br_pack, _, br_auto) = reg_bro
+        .resolve_br_detailed("synth-wg:br_h_to_4l", None)
+        .unwrap();
+    assert_eq!(br_pack.edition, "ed2-br");
+    assert_eq!(br_auto, vec!["synth-wg@ed1:br_h_to_4l"]);
+
+    // Repeated unpinned BR (`br^2`) emits ONE `XS025`, and pinning `ed1` process fires ZERO `XS017`.
+    let m_bro = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_bro"
+process = "synth-wg@ed1:ggf"
+br = ["synth-wg:br_h_to_4l", "synth-wg:br_h_to_4l"]
+generator = { xsec_pb = 8.28e-7, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_bro = build_lock(&m_bro, &reg_bro, LockOptions::default()).unwrap();
+    let xs025_count = res_bro
+        .lint_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "XS025")
+        .count();
+    assert_eq!(xs025_count, 1);
+    assert!(!res_bro.lint_report.has_rule(LintRule::StalePackEdition));
+
+    // Pinning `ed1` BR under `BranchingRatiosOnly` DOES fire `XS017`!
+    let m_bro_old_br = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_bro_old_br"
+process = "synth-wg@ed2:ggf"
+br = ["synth-wg@ed1:br_h_to_4l"]
+generator = { xsec_pb = 0.006625, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_bro_old_br = build_lock(&m_bro_old_br, &reg_bro, LockOptions::default()).unwrap();
+    assert!(res_bro_old_br
+        .lint_report
+        .has_rule(LintRule::StalePackEdition));
+
+    // 4. `All`: BOTH process AND BR auto-resolve; pinning either fires `XS017`!
+    let mut reg_all = PackRegistry::new();
+    reg_all
+        .mount(
+            p_old_raw
+                .clone()
+                .with_supersession("synth-wg@ed2", SupersessionScope::All),
+        )
+        .unwrap();
+    reg_all.mount(p_new.clone()).unwrap();
+    reg_all.mount(p_new_br.clone()).unwrap();
+    assert_eq!(
+        reg_all
+            .resolve_process("synth-wg:ggf", e13p6)
+            .unwrap()
+            .0
+            .edition,
+        "ed2"
+    );
+    assert_eq!(
+        reg_all.resolve_br("synth-wg:br_h_to_4l").unwrap().0.edition,
+        "ed2-br"
+    );
+    let res_all_old_br = build_lock(&m_bro_old_br, &reg_all, LockOptions::default()).unwrap();
+    assert!(res_all_old_br
+        .lint_report
+        .has_rule(LintRule::StalePackEdition));
+
+    // 5. `Scoped`: only `ggf` at `13.6 TeV` and `br_h_to_4l` are superseded!
+    //    - `ggf` at 13.6 TeV -> auto-resolves to `ed2`; `ggf` at 13.0 TeV -> `AmbiguousMatch`!
+    //    - `vbf` at 13.6 TeV -> `AmbiguousMatch`!
+    //    - `br_h_to_4l` -> auto-resolves to `ed2-br`; `br_h_to_bb` -> `AmbiguousMatch`!
+    //    - `XS017` fires ONLY on pinned `ed1:ggf` at 13.6 TeV (not 13.0 TeV, not `vbf`, not `br_h_to_bb`)!
+    let mut reg_scoped = PackRegistry::new();
+    reg_scoped
+        .mount(p_old_raw.clone().with_supersession(
+            "synth-wg@ed2",
+            SupersessionScope::Scoped {
+                process_slugs: BTreeSet::from(["ggf".to_string()]),
+                br_slugs: BTreeSet::from(["br_h_to_4l".to_string()]),
+                sqrt_s_gev: BTreeSet::from([13600]),
+            },
+        ))
+        .unwrap();
+    reg_scoped.mount(p_new.clone()).unwrap();
+    reg_scoped.mount(p_new_br.clone()).unwrap();
+
+    assert_eq!(
+        reg_scoped
+            .resolve_process("synth-wg:ggf", e13p6)
+            .unwrap()
+            .0
+            .edition,
+        "ed2"
+    );
+    assert!(matches!(
+        reg_scoped.resolve_process("synth-wg:ggf", e13),
+        Err(XsecError::AmbiguousMatch { .. })
+    ));
+    assert!(matches!(
+        reg_scoped.resolve_process("synth-wg:vbf", e13p6),
+        Err(XsecError::AmbiguousMatch { .. })
+    ));
+    assert_eq!(
+        reg_scoped
+            .resolve_br("synth-wg:br_h_to_4l")
+            .unwrap()
+            .0
+            .edition,
+        "ed2-br"
+    );
+    assert!(matches!(
+        reg_scoped.resolve_br("synth-wg:br_h_to_bb"),
+        Err(XsecError::AmbiguousMatch { .. })
+    ));
+
+    let m_scoped_non_sup = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[[sample]]
+name = "ggF_13_ed1"
+sqrt_s_tev = 13.0
+process = "synth-wg@ed1:ggf"
+br = ["synth-wg@ed1:br_h_to_bb"]
+generator = { xsec_pb = 28.18, source = "genxsec", matching = "none" }
+"#,
+    )
+    .unwrap();
+    let res_scoped_clean =
+        build_lock(&m_scoped_non_sup, &reg_scoped, LockOptions::default()).unwrap();
+    assert!(!res_scoped_clean
+        .lint_report
+        .has_rule(LintRule::StalePackEdition));
+
+    let res_scoped_stale =
+        build_lock(&manifest_pin_old, &reg_scoped, LockOptions::default()).unwrap();
+    assert!(res_scoped_stale
+        .lint_report
+        .has_rule(LintRule::StalePackEdition));
+
+    // 6. `0` non-superseded editions remain (ALL matching editions superseded) -> `AmbiguousMatch`!
+    let mut reg_all_sup = PackRegistry::new();
+    reg_all_sup
+        .mount(
+            p_old_raw
+                .clone()
+                .with_supersession("synth-wg@ed3", SupersessionScope::All),
+        )
+        .unwrap();
+    reg_all_sup
+        .mount(
+            p_new
+                .clone()
+                .with_supersession("synth-wg@ed3", SupersessionScope::All),
+        )
+        .unwrap();
+    assert!(matches!(
+        reg_all_sup.resolve_process("synth-wg:ggf", e13p6),
+        Err(XsecError::AmbiguousMatch { candidates, .. })
+            if candidates == vec!["synth-wg@ed1:ggf", "synth-wg@ed2:ggf"]
+    ));
+
+    // 7. `>= 2` non-superseded editions remain -> `AmbiguousMatch` listing ONLY non-superseded candidates!
+    let p_ed3 = Pack::from_toml_str(
+        &new_pack_toml.replace("edition = \"ed2\"", "edition = \"ed3\""),
+        no_tables,
+    )
+    .unwrap();
+    let mut reg_two_active = PackRegistry::new();
+    reg_two_active.mount(p_old_proc_only).unwrap();
+    reg_two_active.mount(p_new).unwrap();
+    reg_two_active.mount(p_ed3).unwrap();
+    assert!(matches!(
+        reg_two_active.resolve_process("synth-wg:ggf", e13p6),
+        Err(XsecError::AmbiguousMatch { candidates, .. })
+            if candidates == vec!["synth-wg@ed2:ggf", "synth-wg@ed3:ggf"]
+    ));
 }

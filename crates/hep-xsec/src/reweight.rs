@@ -182,6 +182,14 @@ impl ReweightEntry {
                 "reweight entry 'name' must be non-empty".to_string(),
             ));
         }
+        if let Some(old_name) = &self.old_name {
+            if old_name.trim().is_empty() {
+                return Err(XsecError::InvalidReweightPlan(format!(
+                    "reweight entry '{}' has empty or whitespace-only old_name",
+                    self.name
+                )));
+            }
+        }
         let expect_blocked = self.status == ReweightStatus::MustReskim;
         if self.must_reskim != expect_blocked {
             return Err(XsecError::InvalidReweightPlan(format!(
@@ -463,13 +471,18 @@ impl ReweightPlan {
                 ReweightStatus::Safe => "[~]",
                 ReweightStatus::MustReskim => "[!]",
             };
+            let rename_suffix = entry
+                .old_name
+                .as_deref()
+                .map(|prev| format!(" (renamed from {prev})"))
+                .unwrap_or_default();
             let old_s = format_opt_val(entry.old_value);
             let new_s = format_opt_val(entry.new_value);
             if entry.must_reskim {
                 let reason_strs: Vec<String> = entry.reasons.iter().map(format_reason).collect();
                 let _ = writeln!(
                     &mut out,
-                    "  {tag} {}: {old_s} -> {new_s}  [MUST RESKIM: {}]",
+                    "  {tag} {}{rename_suffix}: {old_s} -> {new_s}  [MUST RESKIM: {}]",
                     entry.name,
                     reason_strs.join("; ")
                 );
@@ -477,7 +490,7 @@ impl ReweightPlan {
                 let pct = (sf - 1.0) * 100.0;
                 let _ = writeln!(
                     &mut out,
-                    "  {tag} {}: {old_s} -> {new_s}  (scale_factor={sf:.6}, {pct:+.2}%)",
+                    "  {tag} {}{rename_suffix}: {old_s} -> {new_s}  (scale_factor={sf:.6}, {pct:+.2}%)",
                     entry.name
                 );
                 for note in &entry.notes {
@@ -550,7 +563,6 @@ impl ReweightPlan {
         old_registry: Option<&PackRegistry>,
         new_registry: Option<&PackRegistry>,
     ) -> Result<ExplainReport> {
-        let registry = new_registry.or(old_registry);
         self.verify_hash()?;
         let entry = self.payload.entries.get(sample_name).ok_or_else(|| {
             XsecError::InvalidReweightPlan(format!(
@@ -569,13 +581,14 @@ impl ReweightPlan {
             ))
         })?;
 
+        let old_sample_name = entry.old_name.as_deref().unwrap_or(sample_name);
         let mut sources: BTreeMap<String, SourceEntry> = BTreeMap::new();
         let mut locked_packs: BTreeMap<String, LockedPackRef> = BTreeMap::new();
         let mut sqrt_s_tev: Option<f64> = None;
 
-        // For a `LockXsec` plan, ALWAYS verify each supplied lockfile's hash and SHA-256 pin
-        // individually (even if only one lockfile is passed). If both are supplied, rebuild the
-        // complete primary-paper derivation tree for `sigma_new / sigma_old`.
+        // For a `LockXsec` plan, ALWAYS verify each supplied lockfile's hash, SHA-256 pin, and
+        // matching registry packs individually (even if only one lockfile is passed). If both are
+        // supplied, rebuild the complete primary-paper derivation tree for `sigma_new / sigma_old`.
         if self.payload.kind == ReweightKind::LockXsec {
             if let Some(ol) = old_lock {
                 verify_lock_hash(ol)?;
@@ -584,6 +597,9 @@ impl ReweightPlan {
                         "old_lock sha256 '{}' does not match reweight plan old_sha256 '{}'",
                         ol.lock_sha256, self.payload.old_sha256
                     )));
+                }
+                if let Some(oreg) = old_registry {
+                    ol.verify_lock_packs(oreg)?;
                 }
             }
             if let Some(nl) = new_lock {
@@ -594,16 +610,21 @@ impl ReweightPlan {
                         nl.lock_sha256, self.payload.new_sha256
                     )));
                 }
+                if let Some(nreg) = new_registry {
+                    nl.verify_lock_packs(nreg)?;
+                }
             }
             if let (Some(ol), Some(nl)) = (old_lock, new_lock) {
-                let os = ol.payload.samples.get(sample_name).ok_or_else(|| {
-                    XsecError::InvalidLock(format!("sample '{sample_name}' not found in old_lock"))
+                let os = ol.payload.samples.get(old_sample_name).ok_or_else(|| {
+                    XsecError::InvalidLock(format!(
+                        "sample '{old_sample_name}' not found in old_lock"
+                    ))
                 })?;
                 let ns = nl.payload.samples.get(sample_name).ok_or_else(|| {
                     XsecError::InvalidLock(format!("sample '{sample_name}' not found in new_lock"))
                 })?;
-                let old_rep = os.explain(ol, registry)?;
-                let new_rep = ns.explain(nl, registry)?;
+                let old_rep = os.explain(ol, old_registry)?;
+                let new_rep = ns.explain(nl, new_registry)?;
                 sqrt_s_tev = new_rep.sqrt_s_tev.or(old_rep.sqrt_s_tev);
                 for (k, v) in old_rep.sources {
                     sources.entry(k).or_insert(v);
@@ -627,7 +648,7 @@ impl ReweightPlan {
                         ),
                         ProductFactor::new(
                             "old_xsec",
-                            format!("sigma_old({sample_name})"),
+                            format!("sigma_old({old_sample_name})"),
                             -1,
                             old_rep.derivation,
                         ),
@@ -647,19 +668,27 @@ impl ReweightPlan {
             }
         }
 
-        // Enrich metadata from any supplied lockfile(s), verifying hash integrity first.
-        for l in [old_lock, new_lock].into_iter().flatten() {
-            verify_lock_hash(l)?;
-            if let Some(s) = l.payload.samples.get(sample_name) {
-                sqrt_s_tev = Some(f64::from(s.sqrt_s_gev) / 1000.0);
-                for r in &s.refs {
-                    if let Some(src) = l.payload.sources.get(r) {
-                        sources.insert(src.key.clone(), src.clone());
+        // Enrich metadata from any supplied lockfile(s), verifying hash & pack integrity first.
+        for (lock_opt, lookup_name, reg_opt) in [
+            (old_lock, old_sample_name, old_registry),
+            (new_lock, sample_name, new_registry),
+        ] {
+            if let Some(l) = lock_opt {
+                verify_lock_hash(l)?;
+                if let Some(reg) = reg_opt {
+                    l.verify_lock_packs(reg)?;
+                }
+                if let Some(s) = l.payload.samples.get(lookup_name) {
+                    sqrt_s_tev = Some(f64::from(s.sqrt_s_gev) / 1000.0);
+                    for r in &s.refs {
+                        if let Some(src) = l.payload.sources.get(r) {
+                            sources.insert(src.key.clone(), src.clone());
+                        }
                     }
                 }
-            }
-            for (k, v) in &l.payload.packs {
-                locked_packs.insert(k.clone(), v.clone());
+                for (k, v) in &l.payload.packs {
+                    locked_packs.insert(k.clone(), v.clone());
+                }
             }
         }
 
@@ -677,6 +706,7 @@ impl ReweightPlan {
                     ))
                 })?;
                 literal_ratio_derivation(
+                    old_sample_name,
                     sample_name,
                     self.payload.kind,
                     ov,
@@ -715,6 +745,194 @@ pub fn plan_reweight(
     )
 }
 
+/// Deterministic pairing outcome between an old and new snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SamplePairing<'a> {
+    Matched {
+        old_name: &'a str,
+        new_name: &'a str,
+    },
+    Removed {
+        old_name: &'a str,
+    },
+    Added {
+        new_name: &'a str,
+    },
+}
+
+/// Pair samples across two snapshots by either [`MatchMode::Name`] or [`MatchMode::Dataset`].
+///
+/// Under [`MatchMode::Dataset`]:
+/// - Every sample in both snapshots MUST carry a non-empty `dataset` identifier.
+/// - Duplicate `(dataset, campaign)` keys within either snapshot are rejected.
+/// - Exact `(dataset, campaign)` keys pair first; remaining unmatched samples where at least one
+///   side has `campaign == None` fall back to unique `dataset` ONLY when that `dataset` appears
+///   at most once in `old_samples` AND at most once in `new_samples`.
+pub(crate) fn pair_samples<'a, T, FD, FC, FE>(
+    old_samples: &'a BTreeMap<String, T>,
+    new_samples: &'a BTreeMap<String, T>,
+    match_by: MatchMode,
+    dataset_of: FD,
+    campaign_of: FC,
+    make_err: FE,
+) -> Result<Vec<SamplePairing<'a>>>
+where
+    FD: Fn(&T) -> Option<&str>,
+    FC: Fn(&T) -> Option<&str>,
+    FE: Fn(String) -> XsecError,
+{
+    match match_by {
+        MatchMode::Name => {
+            let mut all_names: BTreeSet<&str> = BTreeSet::new();
+            for k in old_samples.keys() {
+                all_names.insert(k.as_str());
+            }
+            for k in new_samples.keys() {
+                all_names.insert(k.as_str());
+            }
+            let mut out = Vec::with_capacity(all_names.len());
+            for name in all_names {
+                match (
+                    old_samples.contains_key(name),
+                    new_samples.contains_key(name),
+                ) {
+                    (true, true) => out.push(SamplePairing::Matched {
+                        old_name: name,
+                        new_name: name,
+                    }),
+                    (true, false) => out.push(SamplePairing::Removed { old_name: name }),
+                    (false, true) => out.push(SamplePairing::Added { new_name: name }),
+                    (false, false) => unreachable!(),
+                }
+            }
+            Ok(out)
+        }
+        MatchMode::Dataset => {
+            let mut old_by_key: BTreeMap<(&str, Option<&str>), &str> = BTreeMap::new();
+            let mut old_ds_counts: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut old_meta: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
+            for (name, sample) in old_samples {
+                let ds = dataset_of(sample)
+                    .filter(|d| !d.trim().is_empty())
+                    .ok_or_else(|| {
+                        make_err(format!(
+                            "match_by=dataset requires a non-empty 'dataset' on every sample (missing on old sample '{name}')"
+                        ))
+                    })?;
+                let camp = campaign_of(sample);
+                if let Some(prev) = old_by_key.insert((ds, camp), name.as_str()) {
+                    return Err(make_err(format!(
+                        "duplicate (dataset='{ds}', campaign={camp:?}) in old snapshot on samples '{prev}' and '{name}'"
+                    )));
+                }
+                *old_ds_counts.entry(ds).or_insert(0) += 1;
+                old_meta.insert(name.as_str(), (ds, camp));
+            }
+
+            let mut new_by_key: BTreeMap<(&str, Option<&str>), &str> = BTreeMap::new();
+            let mut new_ds_counts: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut new_meta: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
+            for (name, sample) in new_samples {
+                let ds = dataset_of(sample)
+                    .filter(|d| !d.trim().is_empty())
+                    .ok_or_else(|| {
+                        make_err(format!(
+                            "match_by=dataset requires a non-empty 'dataset' on every sample (missing on new sample '{name}')"
+                        ))
+                    })?;
+                let camp = campaign_of(sample);
+                if let Some(prev) = new_by_key.insert((ds, camp), name.as_str()) {
+                    return Err(make_err(format!(
+                        "duplicate (dataset='{ds}', campaign={camp:?}) in new snapshot on samples '{prev}' and '{name}'"
+                    )));
+                }
+                *new_ds_counts.entry(ds).or_insert(0) += 1;
+                new_meta.insert(name.as_str(), (ds, camp));
+            }
+
+            let mut matched_old: BTreeSet<&str> = BTreeSet::new();
+            let mut matched_new: BTreeSet<&str> = BTreeSet::new();
+            let mut out: Vec<SamplePairing<'a>> = Vec::new();
+
+            // Pass 1: exact `(dataset, campaign)` matches.
+            for (key, &new_name) in &new_by_key {
+                if let Some(&old_name) = old_by_key.get(key) {
+                    out.push(SamplePairing::Matched { old_name, new_name });
+                    matched_old.insert(old_name);
+                    matched_new.insert(new_name);
+                }
+            }
+
+            // Pass 2: unique `dataset` fallback where at least one side has `campaign == None`
+            // and `dataset` appears at most once in old AND at most once in new.
+            let mut unmatched_old_by_ds: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
+            for (&old_name, &(ds, old_camp)) in &old_meta {
+                if !matched_old.contains(old_name)
+                    && old_ds_counts.get(ds).copied().unwrap_or(0) == 1
+                    && new_ds_counts.get(ds).copied().unwrap_or(0) == 1
+                {
+                    unmatched_old_by_ds.insert(ds, (old_name, old_camp));
+                }
+            }
+            for (&new_name, &(ds, new_camp)) in &new_meta {
+                if matched_new.contains(new_name) {
+                    continue;
+                }
+                if let Some(&(old_name, old_camp)) = unmatched_old_by_ds.get(ds) {
+                    if old_camp.is_none() || new_camp.is_none() {
+                        out.push(SamplePairing::Matched { old_name, new_name });
+                        matched_old.insert(old_name);
+                        matched_new.insert(new_name);
+                    }
+                }
+            }
+
+            // Remaining unmatched samples become Removed or Added.
+            for old_name in old_samples.keys() {
+                if !matched_old.contains(old_name.as_str()) {
+                    out.push(SamplePairing::Removed {
+                        old_name: old_name.as_str(),
+                    });
+                }
+            }
+            for new_name in new_samples.keys() {
+                if !matched_new.contains(new_name.as_str()) {
+                    out.push(SamplePairing::Added {
+                        new_name: new_name.as_str(),
+                    });
+                }
+            }
+
+            // Deterministic ordering by primary display name, then pairing kind, then old name.
+            out.sort_by_key(|p| match *p {
+                SamplePairing::Matched { old_name, new_name } => (new_name, 0u8, old_name),
+                SamplePairing::Added { new_name } => (new_name, 1u8, ""),
+                SamplePairing::Removed { old_name } => (old_name, 2u8, old_name),
+            });
+            Ok(out)
+        }
+    }
+}
+
+fn allocate_removed_entry_key<T>(
+    old_name: &str,
+    dataset: Option<&str>,
+    entries: &BTreeMap<String, ReweightEntry>,
+    new_samples: &BTreeMap<String, T>,
+) -> (String, Option<String>) {
+    if !entries.contains_key(old_name) && !new_samples.contains_key(old_name) {
+        return (old_name.to_string(), None);
+    }
+    let base = format!("{old_name} (removed:{})", dataset.unwrap_or("unknown"));
+    let mut candidate = base.clone();
+    let mut idx = 2usize;
+    while entries.contains_key(&candidate) || new_samples.contains_key(&candidate) {
+        candidate = format!("{base}#{idx}");
+        idx += 1;
+    }
+    (candidate, Some(old_name.to_string()))
+}
+
 /// Plan safe cross-section reweighting with explicit safety overrides and optional separate
 /// old/new [`PackRegistry`] instances.
 pub fn plan_reweight_with_options(
@@ -733,62 +951,80 @@ pub fn plan_reweight_with_options(
         new_lock.verify_lock_packs(reg)?;
     }
 
-    let mut all_names: BTreeSet<&str> = BTreeSet::new();
-    for k in old_lock.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
-    for k in new_lock.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
+    let pairings = pair_samples(
+        &old_lock.payload.samples,
+        &new_lock.payload.samples,
+        opts.match_by,
+        |s| s.dataset.as_deref(),
+        |s| s.campaign.as_deref(),
+        XsecError::InvalidLock,
+    )?;
 
     let mut entries = BTreeMap::new();
-    let mut blocked_samples = Vec::new();
     let mut plan_acknowledged: BTreeSet<String> = BTreeSet::new();
 
-    for name in all_names {
-        let entry = match (
-            old_lock.payload.samples.get(name),
-            new_lock.payload.samples.get(name),
-        ) {
-            (Some(os), None) => {
-                blocked_samples.push(name.to_string());
-                ReweightEntry {
-                    name: name.to_string(),
-                    old_name: None,
-                    status: ReweightStatus::MustReskim,
-                    old_value: os.xsec_pb,
-                    new_value: None,
-                    scale_factor: None,
-                    must_reskim: true,
-                    reasons: vec![ReskimReason::SampleRemoved],
-                    old_refs: os.refs.clone(),
-                    new_refs: Vec::new(),
-                    notes: Vec::new(),
-                    acknowledged: Vec::new(),
-                    derivation: None,
-                }
+    for pairing in pairings {
+        match pairing {
+            SamplePairing::Removed { old_name } => {
+                let os = &old_lock.payload.samples[old_name];
+                let (key, orig_name) = allocate_removed_entry_key(
+                    old_name,
+                    os.dataset.as_deref(),
+                    &entries,
+                    &new_lock.payload.samples,
+                );
+                entries.insert(
+                    key.clone(),
+                    ReweightEntry {
+                        name: key,
+                        old_name: orig_name,
+                        status: ReweightStatus::MustReskim,
+                        old_value: os.xsec_pb,
+                        new_value: None,
+                        scale_factor: None,
+                        must_reskim: true,
+                        reasons: vec![ReskimReason::SampleRemoved],
+                        old_refs: os.refs.clone(),
+                        new_refs: Vec::new(),
+                        notes: Vec::new(),
+                        acknowledged: Vec::new(),
+                        derivation: None,
+                    },
+                );
             }
-            (None, Some(ns)) => {
-                blocked_samples.push(name.to_string());
-                ReweightEntry {
-                    name: name.to_string(),
-                    old_name: None,
-                    status: ReweightStatus::MustReskim,
-                    old_value: None,
-                    new_value: ns.xsec_pb,
-                    scale_factor: None,
-                    must_reskim: true,
-                    reasons: vec![ReskimReason::SampleAdded],
-                    old_refs: Vec::new(),
-                    new_refs: ns.refs.clone(),
-                    notes: Vec::new(),
-                    acknowledged: Vec::new(),
-                    derivation: None,
-                }
+            SamplePairing::Added { new_name } => {
+                let ns = &new_lock.payload.samples[new_name];
+                entries.insert(
+                    new_name.to_string(),
+                    ReweightEntry {
+                        name: new_name.to_string(),
+                        old_name: None,
+                        status: ReweightStatus::MustReskim,
+                        old_value: None,
+                        new_value: ns.xsec_pb,
+                        scale_factor: None,
+                        must_reskim: true,
+                        reasons: vec![ReskimReason::SampleAdded],
+                        old_refs: Vec::new(),
+                        new_refs: ns.refs.clone(),
+                        notes: Vec::new(),
+                        acknowledged: Vec::new(),
+                        derivation: None,
+                    },
+                );
             }
-            (Some(os), Some(ns)) => {
+            SamplePairing::Matched { old_name, new_name } => {
+                let os = &old_lock.payload.samples[old_name];
+                let ns = &new_lock.payload.samples[new_name];
+                let old_name_opt = (old_name != new_name).then(|| old_name.to_string());
+                let rename_note = old_name_opt.as_ref().map(|prev| {
+                    format!("matched by dataset across alias rename ('{prev}' -> '{new_name}')")
+                });
                 let mut reasons = Vec::new();
                 let mut notes = Vec::new();
+                if let Some(ref rn) = rename_note {
+                    notes.push(rn.clone());
+                }
                 let mut entry_ack: BTreeSet<String> = BTreeSet::new();
                 let mut plan_ack_pending: Vec<String> = Vec::new();
 
@@ -820,7 +1056,8 @@ pub fn plan_reweight_with_options(
                 let has_verified_dataset = os.dataset.is_some() && os.dataset == ns.dataset;
 
                 check_anchor_and_params(
-                    name,
+                    new_name,
+                    old_name_opt.as_deref(),
                     has_verified_dataset,
                     os.process.as_deref(),
                     ns.process.as_deref(),
@@ -888,7 +1125,6 @@ pub fn plan_reweight_with_options(
                             ReweightStatus::Safe
                         };
                         let deriv = build_lock_ratio_derivation(
-                            name,
                             os,
                             ns,
                             old_lock,
@@ -901,10 +1137,10 @@ pub fn plan_reweight_with_options(
                         );
                         plan_acknowledged.extend(plan_ack_pending);
                         entries.insert(
-                            name.to_string(),
+                            new_name.to_string(),
                             ReweightEntry {
-                                name: name.to_string(),
-                                old_name: None,
+                                name: new_name.to_string(),
+                                old_name: old_name_opt,
                                 status,
                                 old_value: Some(ov),
                                 new_value: Some(nv),
@@ -922,28 +1158,33 @@ pub fn plan_reweight_with_options(
                     }
                 }
 
-                blocked_samples.push(name.to_string());
-                ReweightEntry {
-                    name: name.to_string(),
-                    old_name: None,
-                    status: ReweightStatus::MustReskim,
-                    old_value: old_val,
-                    new_value: new_val,
-                    scale_factor: None,
-                    must_reskim: true,
-                    reasons,
-                    old_refs: os.refs.clone(),
-                    new_refs: ns.refs.clone(),
-                    notes: Vec::new(),
-                    acknowledged: Vec::new(),
-                    derivation: None,
-                }
+                entries.insert(
+                    new_name.to_string(),
+                    ReweightEntry {
+                        name: new_name.to_string(),
+                        old_name: old_name_opt,
+                        status: ReweightStatus::MustReskim,
+                        old_value: old_val,
+                        new_value: new_val,
+                        scale_factor: None,
+                        must_reskim: true,
+                        reasons,
+                        old_refs: os.refs.clone(),
+                        new_refs: ns.refs.clone(),
+                        notes: rename_note.into_iter().collect(),
+                        acknowledged: Vec::new(),
+                        derivation: None,
+                    },
+                );
             }
-            (None, None) => unreachable!(),
-        };
-        entries.insert(name.to_string(), entry);
+        }
     }
 
+    let blocked_samples: Vec<String> = entries
+        .iter()
+        .filter(|(_, e)| e.must_reskim)
+        .map(|(k, _)| k.clone())
+        .collect();
     let any_must_reskim = !blocked_samples.is_empty();
     ReweightPlan::from_payload(ReweightPayload {
         schema: REWEIGHT_SCHEMA.to_string(),
@@ -975,62 +1216,80 @@ pub fn plan_ledger_reweight_with_options(
     old_ledger.verify_hash()?;
     new_ledger.verify_hash()?;
 
-    let mut all_names: BTreeSet<&str> = BTreeSet::new();
-    for k in old_ledger.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
-    for k in new_ledger.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
+    let pairings = pair_samples(
+        &old_ledger.payload.samples,
+        &new_ledger.payload.samples,
+        opts.match_by,
+        |s| s.dataset.as_deref(),
+        |s| s.campaign.as_deref(),
+        XsecError::InvalidLedger,
+    )?;
 
     let mut entries = BTreeMap::new();
-    let mut blocked_samples = Vec::new();
     let mut plan_acknowledged: BTreeSet<String> = BTreeSet::new();
 
-    for name in all_names {
-        let entry = match (
-            old_ledger.payload.samples.get(name),
-            new_ledger.payload.samples.get(name),
-        ) {
-            (Some(os), None) => {
-                blocked_samples.push(name.to_string());
-                ReweightEntry {
-                    name: name.to_string(),
-                    old_name: None,
-                    status: ReweightStatus::MustReskim,
-                    old_value: Some(os.lumi_weight.weight()),
-                    new_value: None,
-                    scale_factor: None,
-                    must_reskim: true,
-                    reasons: vec![ReskimReason::SampleRemoved],
-                    old_refs: os.refs.clone(),
-                    new_refs: Vec::new(),
-                    notes: Vec::new(),
-                    acknowledged: Vec::new(),
-                    derivation: None,
-                }
+    for pairing in pairings {
+        match pairing {
+            SamplePairing::Removed { old_name } => {
+                let os = &old_ledger.payload.samples[old_name];
+                let (key, orig_name) = allocate_removed_entry_key(
+                    old_name,
+                    os.dataset.as_deref(),
+                    &entries,
+                    &new_ledger.payload.samples,
+                );
+                entries.insert(
+                    key.clone(),
+                    ReweightEntry {
+                        name: key,
+                        old_name: orig_name,
+                        status: ReweightStatus::MustReskim,
+                        old_value: Some(os.lumi_weight.weight()),
+                        new_value: None,
+                        scale_factor: None,
+                        must_reskim: true,
+                        reasons: vec![ReskimReason::SampleRemoved],
+                        old_refs: os.refs.clone(),
+                        new_refs: Vec::new(),
+                        notes: Vec::new(),
+                        acknowledged: Vec::new(),
+                        derivation: None,
+                    },
+                );
             }
-            (None, Some(ns)) => {
-                blocked_samples.push(name.to_string());
-                ReweightEntry {
-                    name: name.to_string(),
-                    old_name: None,
-                    status: ReweightStatus::MustReskim,
-                    old_value: None,
-                    new_value: Some(ns.lumi_weight.weight()),
-                    scale_factor: None,
-                    must_reskim: true,
-                    reasons: vec![ReskimReason::SampleAdded],
-                    old_refs: Vec::new(),
-                    new_refs: ns.refs.clone(),
-                    notes: Vec::new(),
-                    acknowledged: Vec::new(),
-                    derivation: None,
-                }
+            SamplePairing::Added { new_name } => {
+                let ns = &new_ledger.payload.samples[new_name];
+                entries.insert(
+                    new_name.to_string(),
+                    ReweightEntry {
+                        name: new_name.to_string(),
+                        old_name: None,
+                        status: ReweightStatus::MustReskim,
+                        old_value: None,
+                        new_value: Some(ns.lumi_weight.weight()),
+                        scale_factor: None,
+                        must_reskim: true,
+                        reasons: vec![ReskimReason::SampleAdded],
+                        old_refs: Vec::new(),
+                        new_refs: ns.refs.clone(),
+                        notes: Vec::new(),
+                        acknowledged: Vec::new(),
+                        derivation: None,
+                    },
+                );
             }
-            (Some(os), Some(ns)) => {
+            SamplePairing::Matched { old_name, new_name } => {
+                let os = &old_ledger.payload.samples[old_name];
+                let ns = &new_ledger.payload.samples[new_name];
+                let old_name_opt = (old_name != new_name).then(|| old_name.to_string());
+                let rename_note = old_name_opt.as_ref().map(|prev| {
+                    format!("matched by dataset across alias rename ('{prev}' -> '{new_name}')")
+                });
                 let mut reasons = Vec::new();
                 let mut notes = Vec::new();
+                if let Some(ref rn) = rename_note {
+                    notes.push(rn.clone());
+                }
                 let mut entry_ack: BTreeSet<String> = BTreeSet::new();
                 let mut plan_ack_pending: Vec<String> = Vec::new();
 
@@ -1062,7 +1321,8 @@ pub fn plan_ledger_reweight_with_options(
                 let has_verified_dataset = os.dataset.is_some() && os.dataset == ns.dataset;
 
                 check_anchor_and_params(
-                    name,
+                    new_name,
+                    old_name_opt.as_deref(),
                     has_verified_dataset,
                     os.process.as_deref(),
                     ns.process.as_deref(),
@@ -1089,6 +1349,22 @@ pub fn plan_ledger_reweight_with_options(
                         ),
                     });
                 }
+
+                // `input_digest` smart reweighting:
+                // - Differing digests -> hard-blocked (NEVER overridden by `allow_sumw_change`).
+                // - Identical digests + same `n_events_raw` -> automatically allow `sum_gen_weights` bugfix.
+                let mut matching_input_digest = false;
+                if let (Some(old_d), Some(new_d)) = (&os.input_digest, &ns.input_digest) {
+                    if old_d != new_d {
+                        reasons.push(ReskimReason::InputDigestChanged {
+                            old: old_d.clone(),
+                            new: new_d.clone(),
+                        });
+                    } else {
+                        matching_input_digest = true;
+                    }
+                }
+
                 if os.n_events_raw != ns.n_events_raw {
                     reasons.push(ReskimReason::McEventsChanged {
                         old_n_events_raw: os.n_events_raw,
@@ -1101,7 +1377,11 @@ pub fn plan_ledger_reweight_with_options(
                         .max(ns.sum_gen_weights.abs())
                         .max(1e-30);
                     if (os.sum_gen_weights - ns.sum_gen_weights).abs() / sumw_denom > 1e-12 {
-                        if opts.allow_sumw_change {
+                        if matching_input_digest {
+                            notes.push(
+                                "sum_gen_weights updated with matching input_digest".to_string(),
+                            );
+                        } else if opts.allow_sumw_change {
                             entry_ack.insert("allow_sumw_change".to_string());
                             plan_ack_pending.push("allow_sumw_change".to_string());
                         } else {
@@ -1164,7 +1444,6 @@ pub fn plan_ledger_reweight_with_options(
                             ReweightStatus::Safe
                         };
                         let deriv = build_ledger_ratio_derivation(
-                            name,
                             os,
                             ns,
                             ratio,
@@ -1173,10 +1452,10 @@ pub fn plan_ledger_reweight_with_options(
                         );
                         plan_acknowledged.extend(plan_ack_pending);
                         entries.insert(
-                            name.to_string(),
+                            new_name.to_string(),
                             ReweightEntry {
-                                name: name.to_string(),
-                                old_name: None,
+                                name: new_name.to_string(),
+                                old_name: old_name_opt,
                                 status,
                                 old_value: Some(ov),
                                 new_value: Some(nv),
@@ -1194,28 +1473,33 @@ pub fn plan_ledger_reweight_with_options(
                     }
                 }
 
-                blocked_samples.push(name.to_string());
-                ReweightEntry {
-                    name: name.to_string(),
-                    old_name: None,
-                    status: ReweightStatus::MustReskim,
-                    old_value: Some(ov),
-                    new_value: Some(nv),
-                    scale_factor: None,
-                    must_reskim: true,
-                    reasons,
-                    old_refs: os.refs.clone(),
-                    new_refs: ns.refs.clone(),
-                    notes: Vec::new(),
-                    acknowledged: Vec::new(),
-                    derivation: None,
-                }
+                entries.insert(
+                    new_name.to_string(),
+                    ReweightEntry {
+                        name: new_name.to_string(),
+                        old_name: old_name_opt,
+                        status: ReweightStatus::MustReskim,
+                        old_value: Some(ov),
+                        new_value: Some(nv),
+                        scale_factor: None,
+                        must_reskim: true,
+                        reasons,
+                        old_refs: os.refs.clone(),
+                        new_refs: ns.refs.clone(),
+                        notes: rename_note.into_iter().collect(),
+                        acknowledged: Vec::new(),
+                        derivation: None,
+                    },
+                );
             }
-            (None, None) => unreachable!(),
-        };
-        entries.insert(name.to_string(), entry);
+        }
     }
 
+    let blocked_samples: Vec<String> = entries
+        .iter()
+        .filter(|(_, e)| e.must_reskim)
+        .map(|(k, _)| k.clone())
+        .collect();
     let any_must_reskim = !blocked_samples.is_empty();
     ReweightPlan::from_payload(ReweightPayload {
         schema: REWEIGHT_SCHEMA.to_string(),
@@ -1232,6 +1516,7 @@ pub fn plan_ledger_reweight_with_options(
 #[allow(clippy::too_many_arguments)]
 fn check_anchor_and_params(
     name: &str,
+    old_name: Option<&str>,
     has_verified_dataset: bool,
     old_proc: Option<&str>,
     new_proc: Option<&str>,
@@ -1244,6 +1529,9 @@ fn check_anchor_and_params(
     entry_ack: &mut BTreeSet<String>,
     plan_ack_pending: &mut Vec<String>,
 ) {
+    let allow_anchor = opts.allow_anchor_change.contains(name)
+        || old_name.is_some_and(|prev| opts.allow_anchor_change.contains(prev));
+
     match (old_proc, new_proc) {
         (None, None) => {}
         (None, Some(np)) => {
@@ -1274,7 +1562,7 @@ fn check_anchor_and_params(
             };
             if slug_changed {
                 let reason = format!("process anchor changed ({op} -> {np})");
-                if has_verified_dataset && opts.allow_anchor_change.contains(name) {
+                if has_verified_dataset && allow_anchor {
                     entry_ack.insert(format!("allow_anchor_change:{reason}"));
                     plan_ack_pending.push(format!("allow_anchor_change:{name}"));
                 } else {
@@ -1313,7 +1601,7 @@ fn check_anchor_and_params(
             ));
         } else {
             let reason = format!("grid parameters changed ({old_params:?} -> {new_params:?})");
-            if has_verified_dataset && opts.allow_anchor_change.contains(name) {
+            if has_verified_dataset && allow_anchor {
                 entry_ack.insert(format!("allow_anchor_change:{reason}"));
                 plan_ack_pending.push(format!("allow_anchor_change:{name}"));
             } else {
@@ -1363,7 +1651,6 @@ fn resolve_lock_sample_pb(
 
 #[allow(clippy::too_many_arguments)]
 fn build_lock_ratio_derivation(
-    sample_name: &str,
     old_sample: &LockedSample,
     new_sample: &LockedSample,
     old_lock: &LockFile,
@@ -1374,11 +1661,13 @@ fn build_lock_ratio_derivation(
     new_pb: f64,
     ratio: f64,
 ) -> Derivation {
+    let old_name = &old_sample.name;
+    let new_name = &new_sample.name;
     let new_node = new_sample
         .explain(new_lock, new_registry)
         .map(|r| r.derivation)
         .unwrap_or_else(|_| Derivation::Literal {
-            label: format!("sigma_new({sample_name})"),
+            label: format!("sigma_new({new_name})"),
             unit_label: Some("pb".to_string()),
             value: new_pb,
             note: Some(format!(
@@ -1390,7 +1679,7 @@ fn build_lock_ratio_derivation(
         .explain(old_lock, old_registry)
         .map(|r| r.derivation)
         .unwrap_or_else(|_| Derivation::Literal {
-            label: format!("sigma_old({sample_name})"),
+            label: format!("sigma_old({old_name})"),
             unit_label: Some("pb".to_string()),
             value: old_pb,
             note: Some(format!(
@@ -1401,13 +1690,8 @@ fn build_lock_ratio_derivation(
 
     let candidate = Derivation::Product {
         factors: vec![
-            ProductFactor::new("new_xsec", format!("sigma_new({sample_name})"), 1, new_node),
-            ProductFactor::new(
-                "old_xsec",
-                format!("sigma_old({sample_name})"),
-                -1,
-                old_node,
-            ),
+            ProductFactor::new("new_xsec", format!("sigma_new({new_name})"), 1, new_node),
+            ProductFactor::new("old_xsec", format!("sigma_old({old_name})"), -1, old_node),
         ],
         unit: None,
         value: ratio,
@@ -1417,7 +1701,8 @@ fn build_lock_ratio_derivation(
         candidate
     } else {
         literal_ratio_derivation(
-            sample_name,
+            old_name,
+            new_name,
             ReweightKind::LockXsec,
             old_pb,
             new_pb,
@@ -1429,19 +1714,20 @@ fn build_lock_ratio_derivation(
 }
 
 fn build_ledger_ratio_derivation(
-    sample_name: &str,
     old_sample: &LedgerSample,
     new_sample: &LedgerSample,
     ratio: f64,
     old_sha: &str,
     new_sha: &str,
 ) -> Derivation {
-    let new_w = build_ledger_weight_derivation(sample_name, "new", new_sample, new_sha);
-    let old_w = build_ledger_weight_derivation(sample_name, "old", old_sample, old_sha);
+    let old_name = &old_sample.name;
+    let new_name = &new_sample.name;
+    let new_w = build_ledger_weight_derivation(new_name, "new", new_sample, new_sha);
+    let old_w = build_ledger_weight_derivation(old_name, "old", old_sample, old_sha);
     let candidate = Derivation::Product {
         factors: vec![
-            ProductFactor::new("new_weight", format!("w_new({sample_name})"), 1, new_w),
-            ProductFactor::new("old_weight", format!("w_old({sample_name})"), -1, old_w),
+            ProductFactor::new("new_weight", format!("w_new({new_name})"), 1, new_w),
+            ProductFactor::new("old_weight", format!("w_old({old_name})"), -1, old_w),
         ],
         unit: None,
         value: ratio,
@@ -1450,7 +1736,8 @@ fn build_ledger_ratio_derivation(
         candidate
     } else {
         literal_ratio_derivation(
-            sample_name,
+            old_name,
+            new_name,
             ReweightKind::LedgerWeight,
             old_sample.lumi_weight.weight(),
             new_sample.lumi_weight.weight(),
@@ -1536,8 +1823,10 @@ fn build_ledger_weight_derivation(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn literal_ratio_derivation(
-    sample_name: &str,
+    old_sample_name: &str,
+    new_sample_name: &str,
     kind: ReweightKind,
     old_val: f64,
     new_val: f64,
@@ -1553,10 +1842,10 @@ fn literal_ratio_derivation(
         factors: vec![
             ProductFactor::new(
                 "new_value",
-                format!("{prefix}_new({sample_name})"),
+                format!("{prefix}_new({new_sample_name})"),
                 1,
                 Derivation::Literal {
-                    label: format!("{prefix}_new({sample_name})"),
+                    label: format!("{prefix}_new({new_sample_name})"),
                     unit_label: unit_label.clone(),
                     value: new_val,
                     note: Some(format!("new snapshot {}", short_hash(new_sha))),
@@ -1564,10 +1853,10 @@ fn literal_ratio_derivation(
             ),
             ProductFactor::new(
                 "old_value",
-                format!("{prefix}_old({sample_name})"),
+                format!("{prefix}_old({old_sample_name})"),
                 -1,
                 Derivation::Literal {
-                    label: format!("{prefix}_old({sample_name})"),
+                    label: format!("{prefix}_old({old_sample_name})"),
                     unit_label,
                     value: old_val,
                     note: Some(format!("old snapshot {}", short_hash(old_sha))),
@@ -2026,7 +2315,7 @@ sqrt_s_tev = 13.6
 name = "ggF_off"
 dataset = "/GluGluH/NANOAODSIM"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 filter_eff = 0.5
 generator = { xsec_pb = 26.1, source = "gen", matching = "none" }
@@ -2042,7 +2331,7 @@ sqrt_s_tev = 13.6
 name = "ggF_off"
 dataset = "/GluGluH/NANOAODSIM"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 filter_eff = 0.75
 generator = { xsec_pb = 39.15, source = "gen", matching = "none" }
@@ -2084,7 +2373,7 @@ sqrt_s_tev = 13.6
 name = "ggF_off"
 dataset = "/GluGluH/NANOAODSIM"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.2 }
 filter_eff = 0.5
 generator = { xsec_pb = 26.1, source = "gen", matching = "none" }
@@ -2214,6 +2503,88 @@ signed_norm_policy = "absolute_magnitude"
         assert!(matches!(
             ReweightPlan::from_json_str(&reseal(&bad_unch)),
             Err(XsecError::InvalidReweightPlan(_))
+        ));
+    }
+
+    #[test]
+    fn match_mode_dataset_unique_fallback_ambiguity_and_error_guards() {
+        // Unique-dataset fallback pairs when one side has `campaign = None` and dataset is unique in both snapshots.
+        let mut s_old_unique = make_sample("OldUnique", Some(10.0));
+        s_old_unique.dataset = Some("/Unique/SIM".into());
+        s_old_unique.campaign = None;
+        let mut s_new_unique = make_sample("NewUnique", Some(12.0));
+        s_new_unique.dataset = Some("/Unique/SIM".into());
+        s_new_unique.campaign = Some("Summer22".into());
+
+        // Multi-campaign dataset in old (`Summer22` + `Summer22EE`) with unmatched `Summer22` + `None` in new:
+        // must NOT falsely pair `Summer22EE` with `None` because dataset appears twice in old!
+        let mut s_old_mc1 = make_sample("MC_22", Some(50.0));
+        s_old_mc1.dataset = Some("/MultiCamp/SIM".into());
+        s_old_mc1.campaign = Some("Summer22".into());
+        let mut s_old_mc2 = make_sample("MC_22EE", Some(50.0));
+        s_old_mc2.dataset = Some("/MultiCamp/SIM".into());
+        s_old_mc2.campaign = Some("Summer22EE".into());
+
+        let mut s_new_mc1 = s_old_mc1.clone();
+        s_new_mc1.name = "MC_22_ren".into();
+        let mut s_new_mc_none = make_sample("MC_none", Some(50.0));
+        s_new_mc_none.dataset = Some("/MultiCamp/SIM".into());
+        s_new_mc_none.campaign = None;
+
+        let l_old = make_lock(vec![s_old_unique, s_old_mc1, s_old_mc2]);
+        let l_new = make_lock(vec![s_new_unique, s_new_mc1, s_new_mc_none]);
+
+        let opts = ReweightOptions::new().with_match_by(MatchMode::Dataset);
+        let plan = plan_reweight_with_options(&l_old, &l_new, None, None, &opts).unwrap();
+
+        // `OldUnique` -> `NewUnique` paired via unique-dataset fallback and flagged `CampaignChanged`.
+        let e_u = &plan.payload.entries["NewUnique"];
+        assert_eq!(e_u.old_name.as_deref(), Some("OldUnique"));
+        assert!(e_u.must_reskim);
+        assert!(e_u
+            .reasons
+            .iter()
+            .any(|r| matches!(r, ReskimReason::CampaignChanged { .. })));
+
+        // `MC_22` -> `MC_22_ren` paired via exact `(dataset, Summer22)` and is Unchanged!
+        let e_mc22 = &plan.payload.entries["MC_22_ren"];
+        assert_eq!(e_mc22.old_name.as_deref(), Some("MC_22"));
+        assert_eq!(e_mc22.status, ReweightStatus::Unchanged);
+
+        // `MC_22EE` is Removed and `MC_none` is Added (zero false fallback pairing!).
+        assert!(plan.payload.entries["MC_22EE"]
+            .reasons
+            .contains(&ReskimReason::SampleRemoved));
+        assert!(plan.payload.entries["MC_none"]
+            .reasons
+            .contains(&ReskimReason::SampleAdded));
+
+        // Blank/missing dataset in ledger reweight returns `InvalidLedger`.
+        let mut s_blank = make_sample("BlankDS", Some(10.0));
+        s_blank.dataset = Some("   ".into());
+        let l_blank = make_lock(vec![s_blank]);
+        assert!(matches!(
+            plan_reweight_with_options(&l_blank, &l_new, None, None, &opts),
+            Err(XsecError::InvalidLock(_))
+        ));
+
+        let m_led = LedgerManifest::from_toml_str(
+            r#"
+schema = "xsec-ledger/0"
+lumi = 10.0
+[[sample]]
+name = "BlankDS"
+sum_gen_weights = 100.0
+n_events_raw = 100
+"#,
+        )
+        .unwrap();
+        let led_blank = build_ledger(&m_led, &l_blank, None, LedgerOptions::default())
+            .unwrap()
+            .ledger;
+        assert!(matches!(
+            plan_ledger_reweight_with_options(&led_blank, &led_blank, &opts),
+            Err(XsecError::InvalidLedger(_))
         ));
     }
 }

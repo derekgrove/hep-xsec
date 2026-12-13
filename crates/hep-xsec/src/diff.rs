@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::error::Result;
+use crate::error::{Result, XsecError};
 use crate::lock::{LockFile, LockedPackRef, LockedSample};
-use crate::reweight::MatchMode;
+use crate::reweight::{pair_samples, MatchMode, SamplePairing};
 
 /// Output format for [`LockDiff::format`].
 #[non_exhaustive]
@@ -103,13 +103,53 @@ pub struct LockDiff {
 pub fn diff_locks_with_options(
     old: &LockFile,
     new: &LockFile,
-    _match_by: MatchMode,
+    match_by: MatchMode,
 ) -> Result<LockDiff> {
-    Ok(diff_locks(old, new))
+    let pairings = pair_samples(
+        &old.payload.samples,
+        &new.payload.samples,
+        match_by,
+        |s| s.dataset.as_deref(),
+        |s| s.campaign.as_deref(),
+        XsecError::InvalidLock,
+    )?;
+    Ok(diff_locks_from_pairings(old, new, pairings))
 }
 
 /// Compute a deterministic, audit-grade diff between two [`LockFile`] snapshots.
 pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
+    let mut all_names: BTreeSet<&str> = BTreeSet::new();
+    for k in old.payload.samples.keys() {
+        all_names.insert(k.as_str());
+    }
+    for k in new.payload.samples.keys() {
+        all_names.insert(k.as_str());
+    }
+    let pairings: Vec<SamplePairing<'_>> = all_names
+        .into_iter()
+        .map(|name| {
+            match (
+                old.payload.samples.contains_key(name),
+                new.payload.samples.contains_key(name),
+            ) {
+                (true, true) => SamplePairing::Matched {
+                    old_name: name,
+                    new_name: name,
+                },
+                (true, false) => SamplePairing::Removed { old_name: name },
+                (false, true) => SamplePairing::Added { new_name: name },
+                (false, false) => unreachable!(),
+            }
+        })
+        .collect();
+    diff_locks_from_pairings(old, new, pairings)
+}
+
+fn diff_locks_from_pairings(
+    old: &LockFile,
+    new: &LockFile,
+    pairings: Vec<SamplePairing<'_>>,
+) -> LockDiff {
     let pack_changes = diff_pack_editions(&old.payload.packs, &new.payload.packs);
     let pack_digest_changes = diff_pack_digests(&old.payload.packs, &new.payload.packs);
     let pack_digest_changed = !pack_digest_changes.is_empty();
@@ -130,22 +170,15 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
     }
     let sources_changed = !changed_source_keys.is_empty();
 
-    let mut all_names: BTreeSet<&str> = BTreeSet::new();
-    for k in old.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
-    for k in new.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
-
     let mut samples = Vec::new();
-    for name in all_names {
-        match (old.payload.samples.get(name), new.payload.samples.get(name)) {
-            (None, Some(ns)) => {
+    for pairing in pairings {
+        match pairing {
+            SamplePairing::Added { new_name } => {
+                let ns = &new.payload.samples[new_name];
                 let must_reskim = sample_has_invalid_weight(ns);
                 let (new_dn, new_up) = extract_unc_pair(ns);
                 samples.push(SampleDiff {
-                    name: name.to_string(),
+                    name: new_name.to_string(),
                     old_name: None,
                     kind: SampleDiffKind::Added,
                     old_xsec_pb: None,
@@ -164,11 +197,12 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                     must_reskim,
                 });
             }
-            (Some(os), None) => {
+            SamplePairing::Removed { old_name } => {
+                let os = &old.payload.samples[old_name];
                 let must_reskim = sample_has_invalid_weight(os);
                 let (old_dn, old_up) = extract_unc_pair(os);
                 samples.push(SampleDiff {
-                    name: name.to_string(),
+                    name: old_name.to_string(),
                     old_name: None,
                     kind: SampleDiffKind::Removed,
                     old_xsec_pb: os.xsec_pb,
@@ -187,7 +221,9 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                     must_reskim,
                 });
             }
-            (Some(os), Some(ns)) => {
+            SamplePairing::Matched { old_name, new_name } => {
+                let os = &old.payload.samples[old_name];
+                let ns = &new.payload.samples[new_name];
                 if !sample_changed(os, ns) {
                     continue;
                 }
@@ -202,8 +238,8 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                     os.overridden != ns.overridden || os.override_reason != ns.override_reason;
                 let must_reskim = pair_must_reskim(os, ns);
                 samples.push(SampleDiff {
-                    name: name.to_string(),
-                    old_name: None,
+                    name: new_name.to_string(),
+                    old_name: (old_name != new_name).then(|| old_name.to_string()),
                     kind: SampleDiffKind::Changed,
                     old_xsec_pb: os.xsec_pb,
                     new_xsec_pb: ns.xsec_pb,
@@ -221,7 +257,6 @@ pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
                     must_reskim,
                 });
             }
-            (None, None) => {}
         }
     }
 
@@ -357,11 +392,14 @@ impl LockDiff {
                     }
                     None => String::new(),
                 };
+                let display_name = match &s.old_name {
+                    Some(prev) => format!("{prev} -> {}", s.name),
+                    None => s.name.clone(),
+                };
                 let reskim_tag = if s.must_reskim { "  [MUST RESKIM]" } else { "" };
                 let _ = writeln!(
                     &mut out,
-                    "  {tag} {}: {old_str} -> {new_str}{ratio_str}{reskim_tag}",
-                    s.name
+                    "  {tag} {display_name}: {old_str} -> {new_str}{ratio_str}{reskim_tag}",
                 );
                 if s.unc_changed {
                     let _ = writeln!(
@@ -525,10 +563,14 @@ impl LockDiff {
                 } else {
                     escape_md_cell(&notes.join("; "))
                 };
+                let display_name = match &s.old_name {
+                    Some(prev) => format!("{prev} -> {}", s.name),
+                    None => s.name.clone(),
+                };
                 let _ = writeln!(
                     &mut out,
                     "| {status} | `{}` | {old_str} | {new_str} | {ratio_str} | {notes_cell} |",
-                    escape_md_cell(&s.name)
+                    escape_md_cell(&display_name)
                 );
             }
         }
@@ -1170,5 +1212,85 @@ mod tests {
                 s.name
             );
         }
+    }
+
+    #[test]
+    fn diff_match_by_dataset_tracks_alias_renames_multi_campaign_fallback_and_guards() {
+        let mut s_22_old = make_sample("TT_22_old", Some(833.9));
+        s_22_old.dataset = Some("/TTto2L2Nu/NANOAODSIM".into());
+        s_22_old.campaign = Some("Summer22".into());
+
+        let mut s_22ee_old = make_sample("TT_22EE_old", Some(833.9));
+        s_22ee_old.dataset = Some("/TTto2L2Nu/NANOAODSIM".into());
+        s_22ee_old.campaign = Some("Summer22EE".into());
+
+        let mut s_fallback_old = make_sample("DY_legacy", Some(6000.0));
+        s_fallback_old.dataset = Some("/DYJets/NANOAODSIM".into());
+        s_fallback_old.campaign = None;
+
+        let mut s_22_new = s_22_old.clone();
+        s_22_new.name = "TT_22_new".into();
+        s_22_new.xsec_pb = Some(923.6);
+
+        let mut s_22ee_new = s_22ee_old.clone();
+        s_22ee_new.name = "TT_22EE_new".into();
+
+        let mut s_fallback_new = s_fallback_old.clone();
+        s_fallback_new.name = "DY_modern".into();
+        s_fallback_new.campaign = Some("Summer22".into());
+
+        let old = make_lock(BTreeMap::new(), vec![s_22_old, s_22ee_old, s_fallback_old]);
+        let new = make_lock(BTreeMap::new(), vec![s_22_new, s_22ee_new, s_fallback_new]);
+
+        let diff = diff_locks_with_options(&old, &new, MatchMode::Dataset).unwrap();
+        assert_eq!(diff.samples.len(), 3);
+        let by_name: BTreeMap<&str, &SampleDiff> =
+            diff.samples.iter().map(|s| (s.name.as_str(), s)).collect();
+
+        // Multi-campaign exact `(dataset, campaign)` pairs cleanly with alias rename.
+        let e22 = by_name["TT_22_new"];
+        assert_eq!(e22.kind, SampleDiffKind::Changed);
+        assert_eq!(e22.old_name.as_deref(), Some("TT_22_old"));
+        assert!(!e22.must_reskim);
+        assert!((e22.ratio_new_over_old.unwrap() - 923.6 / 833.9).abs() < 1e-12);
+
+        let e22ee = by_name["TT_22EE_new"];
+        assert_eq!(e22ee.kind, SampleDiffKind::Changed);
+        assert_eq!(e22ee.old_name.as_deref(), Some("TT_22EE_old"));
+        assert!(!e22ee.must_reskim);
+        assert!((e22ee.ratio_new_over_old.unwrap() - 1.0).abs() < 1e-12);
+
+        // Unique-dataset fallback pairs `campaign=None` -> `campaign=Some("Summer22")` and flags reskim.
+        let ef = by_name["DY_modern"];
+        assert_eq!(ef.kind, SampleDiffKind::Changed);
+        assert_eq!(ef.old_name.as_deref(), Some("DY_legacy"));
+        assert!(ef.must_reskim);
+
+        let txt = diff.format(DiffFormat::Text).unwrap();
+        assert!(txt.contains("TT_22_old -> TT_22_new"));
+        assert!(txt.contains("DY_legacy -> DY_modern"));
+        let md = diff.format(DiffFormat::Markdown).unwrap();
+        assert!(md.contains("`TT_22_old -> TT_22_new`"));
+        let json = diff.format(DiffFormat::Json).unwrap();
+        let parsed: LockDiff = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, diff);
+
+        // Missing dataset errors cleanly with InvalidLock.
+        let missing_ds_lock = make_lock(BTreeMap::new(), vec![make_sample("NoDS", Some(10.0))]);
+        assert!(matches!(
+            diff_locks_with_options(&missing_ds_lock, &new, MatchMode::Dataset),
+            Err(XsecError::InvalidLock(_))
+        ));
+
+        // Duplicate `(dataset, campaign)` within one snapshot errors cleanly with InvalidLock.
+        let mut dup1 = make_sample("D1", Some(10.0));
+        dup1.dataset = Some("/Dup/SIM".into());
+        let mut dup2 = make_sample("D2", Some(20.0));
+        dup2.dataset = Some("/Dup/SIM".into());
+        let dup_lock = make_lock(BTreeMap::new(), vec![dup1, dup2]);
+        assert!(matches!(
+            diff_locks_with_options(&dup_lock, &new, MatchMode::Dataset),
+            Err(XsecError::InvalidLock(_))
+        ));
     }
 }
