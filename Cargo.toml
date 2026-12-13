@@ -14,8 +14,8 @@ default-members = [
 [workspace.package]
 version = "0.3.0"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
-repository = "https://gitlab.cern.ch/dgrove/hep-xsec"
-homepage = "https://gitlab.cern.ch/dgrove/hep-xsec"
+repository = "https://github.com/derekgrove/hep-xsec"
+homepage = "https://github.com/derekgrove/hep-xsec"
 documentation = "https://docs.rs/hep-xsec"
 edition = "2021"
 rust-version = "1.91"

@@ -11,8 +11,8 @@ authors:
   - given-names: Derek
     family-names: Grove
     affiliation: CERN
-repository-code: "https://gitlab.cern.ch/dgrove/hep-xsec"
-url: "https://gitlab.cern.ch/dgrove/hep-xsec"
+repository-code: "https://github.com/derekgrove/hep-xsec"
+url: "https://github.com/derekgrove/hep-xsec"
 license:
   - MIT
   - Apache-2.0

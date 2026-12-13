@@ -33,9 +33,9 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.urls]
-Homepage = "https://gitlab.cern.ch/dgrove/hep-xsec"
-Repository = "https://gitlab.cern.ch/dgrove/hep-xsec"
-Documentation = "https://gitlab.cern.ch/dgrove/hep-xsec#readme"
+Homepage = "https://github.com/derekgrove/hep-xsec"
+Repository = "https://github.com/derekgrove/hep-xsec"
+Documentation = "https://github.com/derekgrove/hep-xsec#readme"
 
 [project.scripts]
 hep-xsec = "hep_xsec._cli:main"

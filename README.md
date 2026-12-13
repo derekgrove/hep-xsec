@@ -314,7 +314,7 @@ Key engineering invariants:
 
 ## Attribution, Data Sources & Acknowledgments
 
-`hep-xsec` is developed at [https://gitlab.cern.ch/dgrove/hep-xsec](https://gitlab.cern.ch/dgrove/hep-xsec) as an **independent pure-Rust implementation** written from public specifications, file formats, and documentation, with **zero copied source code** from any external HEP framework. We gratefully credit the physics working groups, theory authors, software ecosystems, and open-source foundations that this toolkit builds upon and interoperates with:
+`hep-xsec` is developed at [https://github.com/derekgrove/hep-xsec](https://github.com/derekgrove/hep-xsec) as an **independent pure-Rust implementation** written from public specifications, file formats, and documentation, with **zero copied source code** from any external HEP framework. We gratefully credit the physics working groups, theory authors, software ecosystems, and open-source foundations that this toolkit builds upon and interoperates with:
 
 ### Primary Physics Data Sources & Working Groups
 

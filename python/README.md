@@ -116,7 +116,7 @@ python -m hep_xsec audit my_table.csv --against xsec.lock.json
 - **Primary Physics Reference Data & Working Groups:** Particle Data Group (`pdg-br@2026`, PDG 2024 `PRD 110, 030001` & PDG 2026 `IJMPA 41, 2630011`, `CC-BY-4.0`), LHC Higgs Working Group (`lhc-higgs-wg@r5-2026` `arXiv:2611.26281` `CC-BY-4.0`, Yellow Report 4 `arXiv:1610.07922`, Run-3 ad-interim `arXiv:2402.09955`, and CERN TWiki snapshots), LHC Top Working Group & ATLAS/CMS Collaborations (`lhc-top@2026.12`, `ATL-PHYS-PUB-2025-035` + CERN TWiki tables, plus underlying theory calculations by Czakon–Fiedler–Mitov, Top++, PDF4LHC21, Campbell–Neumann–Sullivan, Liu–Gao, Kidonakis–Yamanaka, and Kulesza et al.), and paper-sourced rare-top predictions (`lhc-top-rare@2025.05`, Buonocore et al. `arXiv:2306.16311` and van Beekveld et al. `arXiv:2505.10381`, `CC-BY-4.0`). Always cite the underlying primary papers listed in `NOTICE` and exported via `hep-xsec table --bib`.
 - **Interoperable HEP Ecosystems & Conventions:** CMS Combine (`HiggsAnalysis-CombinedLimit`), `pyhf`, `correctionlib` schema v2, ATLAS PMG (`PMGxsecDB`), CMS `GenXSecAnalyzer` & XSDB, LHC SUSY WG (`fuenfundachtzig/xsec` & `HEPi`), CERN ROOT `RDataFrame`, Coffea, sibling Rust tools (`hep-combine`, `hep-fig`, `hep-root`), Fritsch–Carlson monotone cubic Hermite (PCHIP) interpolation, and PDG Rule-354 rounding.
 - **Rust & Python Foundations:** `serde`, `serde_json`, `toml`, `sha2`, `libm`, `thiserror`, `PyO3`, and `maturin`.
-- **Source Repository:** <https://gitlab.cern.ch/dgrove/hep-xsec>
+- **Source Repository:** <https://github.com/derekgrove/hep-xsec>
 
 ## License
 
