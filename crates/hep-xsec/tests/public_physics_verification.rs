@@ -161,20 +161,26 @@ fn lhchwg_wh_charge_sum_and_correlated_scale_uncertainty() {
 
     // Check at BOTH 13.0 TeV (YR4) and 13.6 TeV (Interim-2024).
     let benchmarks = [
-        (13.0, 125.00, 0.007, 0.005),
-        (13.0, 125.09, 0.007, 0.005),
-        (13.6, 125.00, 0.007, 0.004),
-        (13.6, 125.09, 0.007, 0.004),
-        (13.6, 125.38, 0.007, 0.004),
+        ("yr4", 13.0, 125.00, 0.007, 0.005),
+        ("yr4", 13.0, 125.09, 0.007, 0.005),
+        ("interim-2024", 13.6, 125.00, 0.007, 0.004),
+        ("interim-2024", 13.6, 125.09, 0.007, 0.004),
+        ("interim-2024", 13.6, 125.38, 0.007, 0.004),
     ];
 
-    for (sqrt_s_tev, m_h, exp_scale_dn, exp_scale_up) in benchmarks {
+    for (ed, sqrt_s_tev, m_h, exp_scale_dn, exp_scale_up) in benchmarks {
         let e = SqrtSGeV::from_tev(sqrt_s_tev).unwrap();
         let params = BTreeMap::from([("m_h".to_string(), m_h)]);
 
-        let wph = reg.lookup("lhc-higgs-wg:wph", e, &params).unwrap();
-        let wmh = reg.lookup("lhc-higgs-wg:wmh", e, &params).unwrap();
-        let wh = reg.lookup("lhc-higgs-wg:wh", e, &params).unwrap();
+        let wph = reg
+            .lookup(&format!("lhc-higgs-wg@{ed}:wph"), e, &params)
+            .unwrap();
+        let wmh = reg
+            .lookup(&format!("lhc-higgs-wg@{ed}:wmh"), e, &params)
+            .unwrap();
+        let wh = reg
+            .lookup(&format!("lhc-higgs-wg@{ed}:wh"), e, &params)
+            .unwrap();
 
         let (sum_xsec, sum_unc) = TheoryUnc::sum_processes(
             &[
@@ -266,7 +272,7 @@ fn lhchwg_yr4_grid_smoothness_monotonicity_node_recovery_and_strict_mh_enforceme
 
     // Every major YR4 production mode decreases smoothly & monotonically across m_H in [120, 130] GeV.
     for slug in ["ggf", "vbf", "wph", "wmh", "zh", "tth"] {
-        let id = format!("lhc-higgs-wg:{slug}");
+        let id = format!("lhc-higgs-wg@yr4:{slug}");
         let (_, proc) = reg.resolve_process(&id, e13).unwrap();
         let ProcessGrid::Grid1D(grid) = &proc.grid else {
             panic!("{id} at 13 TeV must be a 1D m_h grid");
@@ -316,16 +322,30 @@ fn lhchwg_yr4_grid_smoothness_monotonicity_node_recovery_and_strict_mh_enforceme
         );
     }
 
-    // Exact node recovery at 13.6 TeV Interim-2024 knots.
-    let ggf_13p6 = reg
+    // Exact node recovery at 13.6 TeV Interim-2024 (pinned) and Report 5 (auto-resolved) knots.
+    let ggf_13p6_interim = reg
+        .lookup(
+            "lhc-higgs-wg@interim-2024:ggf",
+            e13p6,
+            &BTreeMap::from([("m_h".into(), 125.09)]),
+        )
+        .unwrap();
+    assert!(ggf_13p6_interim.eval.exact_node);
+    assert_eq!(
+        ggf_13p6_interim.eval.xsec.pb().to_bits(),
+        52.17_f64.to_bits()
+    );
+
+    let ggf_13p6_r5 = reg
         .lookup(
             "lhc-higgs-wg:ggf",
             e13p6,
             &BTreeMap::from([("m_h".into(), 125.09)]),
         )
         .unwrap();
-    assert!(ggf_13p6.eval.exact_node);
-    assert_eq!(ggf_13p6.eval.xsec.pb().to_bits(), 52.17_f64.to_bits());
+    assert_eq!(ggf_13p6_r5.pack.edition, "r5-2026");
+    assert!(ggf_13p6_r5.eval.exact_node);
+    assert_eq!(ggf_13p6_r5.eval.xsec.pb().to_bits(), 51.60_f64.to_bits());
 
     // Strict m_h required enforcement on BOTH Higgs cross sections AND Higgs BRs (zero silent defaults!).
     for (id, e) in [

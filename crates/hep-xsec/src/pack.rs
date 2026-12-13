@@ -246,13 +246,22 @@ impl Pack {
 
         let content_sha256 = compute_pack_content_sha256(raw_text, &loaded_tables);
 
+        let default_scope = if raw.superseded_by.is_some() {
+            // Backward-compatible xsec-pack/0 default: inline `superseded_by` supersedes
+            // production cross sections only (leaving BR-only references unaffected unless
+            // explicitly overridden via `Pack::with_supersession` / `PackRegistry::set_supersession`).
+            SupersessionScope::ProcessesOnly
+        } else {
+            SupersessionScope::All
+        };
+
         Ok(Self {
             schema: raw.schema,
             id: raw.id,
             edition: raw.edition,
             license: raw.license,
             superseded_by: raw.superseded_by,
-            supersession_scope: SupersessionScope::All,
+            supersession_scope: default_scope,
             content_sha256,
             sources,
             processes,

@@ -2,7 +2,7 @@
 
 [package]
 name = "hep-xsec-py"
-version = "0.2.0"
+version = "0.3.0"
 description = "Python bindings (abi3-py39 + free-threaded/abi3t ready) for hep-xsec"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
 repository = "https://gitlab.cern.ch/dgrove/hep-xsec"

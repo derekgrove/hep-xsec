@@ -12,6 +12,8 @@ per-pack and per-source license identifiers:
 - `lhc-top@2026.12` (`LicenseRef-LHCTopWG-Mixed`: `CC-BY-4.0` CERN public note
   for single-top cross sections + `LicenseRef-LHCTopWG-TWiki` CERN TWiki tables
   for `ttbar` and `ttz`, which carry no explicit Creative Commons license)
+- `lhc-higgs-wg@r5-2026` (`CC-BY-4.0`: LHCHWG Report 5, LHCHWG-2026-005 /
+  arXiv:2611.26281, transcribed verbatim from the CC-BY-4.0 arXiv LaTeX tables)
 - `lhc-higgs-wg@yr4` (`LicenseRef-LHCHWG-Mixed`: `CC-BY-4.0` CERN Yellow Report 4
   + `LicenseRef-LHCHWG-TWiki` CERN TWiki table for 13 TeV `twh`)
 - `lhc-higgs-wg@interim-2024` (`LicenseRef-LHCHWG-Mixed`: `CC-BY-4.0`
@@ -29,8 +31,14 @@ Third-Party Data Attributions:
    Contains extracted Standard Model W, Z, top, and tau branching ratios only
    (with explicit `kind = "derived"` origin records for convenience sums).
 
-2. LHC Higgs Working Group (LHCHWG) — `lhc-higgs-wg@{yr4,interim-2024}`
-   (`LicenseRef-LHCHWG-Mixed`)
+2. LHC Higgs Working Group (LHCHWG) — `lhc-higgs-wg@r5-2026` (`CC-BY-4.0`) and
+   `lhc-higgs-wg@{yr4,interim-2024}` (`LicenseRef-LHCHWG-Mixed`)
+   - Report 5 (`lhc-higgs-wg@r5-2026`, `CC-BY-4.0`): R. Hayes, A. Karlberg,
+     B. Mistlberger, D. Moran et al. (LHC Higgs Working Group), "Predictions for
+     Inclusive Production Cross Sections of the Higgs Boson at the LHC and
+     HL-LHC", LHCHWG-2026-005, arXiv:2611.26281 (CC BY 4.0; transcribed verbatim
+     from the CC-BY-4.0 arXiv:2611.26281 LaTeX tables for all 10 primary
+     inclusive production modes at 13.0, 13.6, and 14.0 TeV).
    - Yellow Report 4: D. de Florian et al. (LHC Higgs Cross Section Working
      Group), "Handbook of LHC Higgs Cross Sections: 4. Deciphering the Nature
      of the Higgs Sector", CERN-2017-002-M, arXiv:1610.07922,
@@ -43,8 +51,8 @@ Third-Party Data Attributions:
      `LHCHWG136TeV` for 13.6 TeV `ggzh`; `LicenseRef-LHCHWG-TWiki`, accessed
      2026-12-11, no explicit Creative Commons license).
    - Note: Production cross sections in `yr4` and `interim-2024` are superseded
-     by LHCHWG Report 5 (arXiv:2611.26281, production cross sections only; YR4
-     Higgs branching ratios remain current).
+     by `lhc-higgs-wg@r5-2026` (LHCHWG Report 5, arXiv:2611.26281, production
+     cross sections only); YR4 Higgs branching ratios remain current.
 
 3. LHC Top Working Group (LHCTopWG) & Underlying Calculations —
    `lhc-top@2026.12` (`LicenseRef-LHCTopWG-Mixed`)

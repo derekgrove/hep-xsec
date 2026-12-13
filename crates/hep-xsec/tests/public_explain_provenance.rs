@@ -168,7 +168,7 @@ fn assert_latex_has_no_bare_specials(label: &str, tex: &str) {
 #[test]
 fn every_bundled_number_has_source_and_locator() {
     let reg = hep_xsec::bundled_registry().unwrap();
-    assert_eq!(reg.mounted_packs().count(), 5);
+    assert_eq!(reg.mounted_packs().count(), 6);
 
     let mut proc_checked = 0usize;
     let mut br_checked = 0usize;
@@ -294,7 +294,7 @@ fn every_bundled_number_has_source_and_locator() {
         }
     }
 
-    assert_eq!(proc_checked, 39);
+    assert_eq!(proc_checked, 69);
     assert_eq!(br_checked, 37);
 }
 

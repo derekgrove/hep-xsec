@@ -1116,7 +1116,7 @@ class TestCliModule(unittest.TestCase):
     def test_cli_version_packs_and_lookup(self) -> None:
         ver = self._run_cli("--version")
         self.assertEqual(ver.returncode, 0, ver.stderr)
-        self.assertEqual(hx.__version__, "0.2.0")
+        self.assertEqual(hx.__version__, "0.3.0")
         self.assertIn(hx.__version__, ver.stdout)
 
         ver_short = self._run_cli("-V")

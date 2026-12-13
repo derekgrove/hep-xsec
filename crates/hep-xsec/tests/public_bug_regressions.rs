@@ -132,19 +132,19 @@ sqrt_s_tev = 13.6
 
 [[sample]]
 name = "GluGluHtoZZto4L_1647x"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.09 }
 generator = { xsec_pb = 0.031676, source = "genxsec", matching = "none" }
 
 [[sample]]
 name = "GluGluHto4L_pure"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.09 }
 generator = { xsec_pb = 0.00653, source = "genxsec", matching = "none" }
 
 [[sample]]
 name = "GluGluHtoGG_missing_br"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.09 }
 generator = { xsec_pb = 0.1184, source = "genxsec", matching = "none" }
 "#;
@@ -704,7 +704,7 @@ generator = { xsec_pb = 147.4, source = "genxsec", matching = "mlm", includes = 
 
 [[sample]]
 name = "ggF_Clean_With_Stale_Suppression"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.09 }
 generator = { xsec_pb = 52.17, source = "genxsec", matching = "none" }
 allow_lints = [
@@ -749,9 +749,9 @@ fn bug_11_product_independent_preserves_given_linear_envelope_and_br_squared_sel
     let e13p6 = SqrtSGeV::from_tev(13.6).unwrap();
     let mh125 = BTreeMap::from([("m_h".to_string(), 125.0)]);
 
-    // (a) bbH (TotalRule::Given, ~24% down / ~20% up, empty components) x br_h_to_bb (components):
+    // (a) bbH (YR4 TotalRule::Given, ~24% down / ~20% up, empty components) x br_h_to_bb (components):
     // MUST preserve bbH's ~24% uncertainty rather than silently dropping it!
-    let bbh = reg.lookup("lhc-higgs-wg:bbh", e13, &mh125).unwrap();
+    let bbh = reg.lookup("lhc-higgs-wg@yr4:bbh", e13, &mh125).unwrap();
     let (_, br_bb_rec) = reg.resolve_br("lhc-higgs-wg:br_h_to_bb").unwrap();
     let (_, br_bb_unc) = br_bb_rec.evaluate(&mh125).unwrap();
 
@@ -923,10 +923,10 @@ fn bug_12_sum_processes_handles_single_top_pdf_coalescing_given_and_mixed_rules(
         / st_sum.pb();
     assert!((st_unc.components["pdf_alphas"].down - expected_pdf_dn).abs() < 1e-12);
 
-    // (b) `ggf + bbh` at 13.0 TeV: empty-component `TotalRule::Given` (`bbh`) is NOT zeroed!
+    // (b) `ggf + bbh` at 13.0 TeV (YR4): empty-component `TotalRule::Given` (`bbh`) is NOT zeroed!
     let mh125 = BTreeMap::from([("m_h".to_string(), 125.0)]);
-    let ggf = reg.lookup("lhc-higgs-wg:ggf", e13, &mh125).unwrap();
-    let bbh = reg.lookup("lhc-higgs-wg:bbh", e13, &mh125).unwrap();
+    let ggf = reg.lookup("lhc-higgs-wg@yr4:ggf", e13, &mh125).unwrap();
+    let bbh = reg.lookup("lhc-higgs-wg@yr4:bbh", e13, &mh125).unwrap();
     let (h_sum, h_unc) = TheoryUnc::sum_processes(
         &[
             ProcessSumTerm {
@@ -1035,7 +1035,7 @@ sqrt_s_tev = 13.6
 
 [[sample]]
 name = "ggF_gamgam_offnode"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 br = ["lhc-higgs-wg:br_h_to_gamgam"]
 filter_eff = 0.5
@@ -1043,13 +1043,13 @@ generator = { xsec_pb = 0.059, source = "genxsec", matching = "none" }
 
 [[sample]]
 name = "ggF_offnode_overridden"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 generator = { xsec_pb = 99.0, source = "genxsec", matching = "none" }
 
 [[sample]]
 name = "ggF_4l_cms_125p38"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.38 }
 br = ["lhc-higgs-wg:br_h_to_4l"]
 generator = { xsec_pb = 0.00667, source = "genxsec", matching = "none" }
@@ -1812,13 +1812,24 @@ origin = { kind = "transcribed", locator = "Table 1", printed = "0.9500", printe
     custom_reg.mount(p1.clone()).unwrap();
     custom_reg.mount(p2.clone()).unwrap();
 
-    // Ambiguous unpinned lookup formats candidates cleanly as `pack@ed:slug` (NOT `pack@ed:pack:slug`)!
-    let amb = custom_reg
+    // Because `ed1` declares `superseded_by = "demo-higgs@ed2"`, unpinned lookup auto-resolves
+    // cleanly to `ed2`, while mounting a third non-superseded edition triggers `AmbiguousMatch`
+    // formatting candidates cleanly as `pack@ed:slug` (NOT `pack@ed:pack:slug`)!
+    let (auto_pack, _, auto_from) = custom_reg
+        .resolve_process_detailed("demo-higgs:zh", SqrtSGeV::from_tev(13.6).unwrap(), None)
+        .unwrap();
+    assert_eq!(auto_pack.edition, "ed2");
+    assert_eq!(auto_from, vec!["demo-higgs@ed1:zh"]);
+
+    let p3 = Pack::from_toml_str(&pack_v2_toml.replace("ed2", "ed3"), |_| None).unwrap();
+    let mut amb_reg = custom_reg.clone();
+    amb_reg.mount(p3).unwrap();
+    let amb = amb_reg
         .resolve_process("demo-higgs:zh", SqrtSGeV::from_tev(13.6).unwrap())
         .unwrap_err();
     match amb {
         XsecError::AmbiguousMatch { candidates, .. } => {
-            assert_eq!(candidates, vec!["demo-higgs@ed1:zh", "demo-higgs@ed2:zh"]);
+            assert_eq!(candidates, vec!["demo-higgs@ed2:zh", "demo-higgs@ed3:zh"]);
         }
         other => panic!("expected AmbiguousMatch, got {other:?}"),
     }
@@ -1978,7 +1989,7 @@ generator = { xsec_pb = 0.118, source = "gen", matching = "none" }
     let off_s = &off_res.lock.payload.samples["ggF_off"];
     assert!(off_s.deferred_brackets.is_some());
     let off_exp_no_reg = off_s.explain(&off_res.lock, None).unwrap();
-    assert!(off_exp_no_reg.render_text().contains("2402.09955"));
+    assert!(off_exp_no_reg.render_text().contains("2611.26281"));
     let off_exp_with_reg = off_s.explain(&off_res.lock, Some(&reg)).unwrap();
     assert!(off_exp_with_reg.value > 0.11 && off_exp_with_reg.value < 0.13);
 
@@ -2231,15 +2242,15 @@ generator = { xsec_pb = 5.0, source = "genxsec", matching = "none" }
 #[test]
 fn manifest_pack_pin_disambiguates_two_mounted_editions() {
     let mut reg = hep_xsec::bundled_registry().unwrap();
-    // Mount a second edition (`r5-2026`) alongside `lhc-higgs-wg@yr4` at 13.0 TeV.
+    // Mount a second non-superseded edition (`r6-2028`) alongside bundled `lhc-higgs-wg@r5-2026` at 13.0 TeV.
     let yr4_bp = hep_xsec_data::ALL_PACKS
         .iter()
         .find(|p| p.id == "lhc-higgs-wg" && p.edition == "yr4")
         .unwrap();
-    let r5_content = yr4_bp
+    let r6_content = yr4_bp
         .content
-        .replace("edition = \"yr4\"", "edition = \"r5-2026\"");
-    let r5_pack = Pack::from_toml_str(&r5_content, |name| {
+        .replace("edition = \"yr4\"", "edition = \"r6-2028\"");
+    let r6_pack = Pack::from_toml_str(&r6_content, |name| {
         yr4_bp
             .tables
             .iter()
@@ -2247,9 +2258,9 @@ fn manifest_pack_pin_disambiguates_two_mounted_editions() {
             .map(|(_, v)| *v)
     })
     .unwrap();
-    reg.mount(r5_pack).unwrap();
+    reg.mount(r6_pack).unwrap();
 
-    // Unpinned lookup at 13.0 TeV is strictly ambiguous between `yr4` and `r5-2026`.
+    // Unpinned lookup at 13.0 TeV is strictly ambiguous between the two non-superseded editions `r5-2026` and `r6-2028`.
     assert!(matches!(
         reg.resolve_process("lhc-higgs-wg:ggf", SqrtSGeV::from_tev(13.0).unwrap()),
         Err(XsecError::AmbiguousMatch { .. })
@@ -2292,7 +2303,7 @@ generator = { xsec_pb = 48.52, source = "genxsec", matching = "none" }
 name = "ggF_r5_explicit"
 process = "lhc-higgs-wg@r5-2026:ggf"
 params = { m_h = 125.09 }
-generator = { xsec_pb = 48.52, source = "genxsec", matching = "none" }
+generator = { xsec_pb = 47.98, source = "genxsec", matching = "none" }
 "#,
     )
     .unwrap();

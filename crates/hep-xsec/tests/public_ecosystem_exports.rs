@@ -4084,6 +4084,7 @@ n_events_raw = 1200000
         let sum_w2: f64 = if name == "TT_22" { 5.0e6 } else { 2.5e6 };
         let mc_rel = sum_w2.sqrt() / s.sum_gen_weights.abs();
         let mc_y = s.lumi_weight.weight().abs() * sum_w2.sqrt();
+        s.n_eff = Some((s.sum_gen_weights * s.sum_gen_weights) / sum_w2);
         s.sum_gen_weights_sq = Some(sum_w2);
         s.mc_stat_yield = Some(mc_y);
         s.mc_stat_rel = Some(mc_rel);

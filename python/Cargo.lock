@@ -72,7 +72,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hep-xsec"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hep-xsec-data",
  "libm",
@@ -85,11 +85,11 @@ dependencies = [
 
 [[package]]
 name = "hep-xsec-data"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "hep-xsec-py"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hep-xsec",
  "pyo3",

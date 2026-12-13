@@ -29,10 +29,12 @@
 //! assert!(k_down < 1.0 && k_up > 1.0);
 //!
 //! // Parameterized Higgs lookup: `m_h` is strictly required (no silent default).
+//! // Unpinned `lhc-higgs-wg:ggf` auto-resolves to LHCHWG Report 5 (`r5-2026`: 51.60 pb).
 //! let params = BTreeMap::from([("m_h".to_string(), 125.09)]);
 //! let ggf = reg.lookup("lhc-higgs-wg:ggf", e13p6, &params)?;
 //! assert!(ggf.eval.exact_node);
-//! assert!((ggf.eval.xsec.pb() - 52.17).abs() < 1e-12);
+//! assert_eq!(ggf.pack.edition, "r5-2026");
+//! assert!((ggf.eval.xsec.pb() - 51.60).abs() < 1e-12);
 //! # }
 //! # Ok(())
 //! # }

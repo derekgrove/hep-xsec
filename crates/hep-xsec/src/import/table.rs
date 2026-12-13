@@ -1940,7 +1940,7 @@ process = "lhc-top:ttbar"
 
 [[sample]]
 name = "ggF_offnode"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 "#,
         )

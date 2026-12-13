@@ -484,8 +484,14 @@ fn golden_provenance_ledgers_match_1_to_1_down_to_exact_printed_bits() {
         if let Some(mh) = row.m_h {
             params.insert("m_h".to_string(), mh);
         }
+        let slug = row
+            .process
+            .split_once(':')
+            .map(|(_, s)| s)
+            .unwrap_or(&row.process);
+        let pinned_query = format!("{}@{}:{slug}", row.pack, row.edition);
         let out = reg
-            .lookup(&row.process, sqrt_s, &params)
+            .lookup(&pinned_query, sqrt_s, &params)
             .unwrap_or_else(|e| {
                 panic!(
                     "golden lookup failed for {}@{}: {e}",
@@ -641,7 +647,7 @@ generator = { xsec_pb = 97.5, source = "GenXSecAnalyzer", matching = "none" }
 name = "GluGluHto4L_22EE"
 dataset = "/GluGluHtoZZto4L_M125p09/Run3Summer22EE/NANOAODSIM"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.09 }
 br = ["lhc-higgs-wg:br_h_to_4l"]
 generator = { xsec_pb = 0.00645, source = "GenXSecAnalyzer", matching = "none" }
@@ -651,7 +657,7 @@ name = "TTH_UL18"
 dataset = "/ttHJetToNonbb_M125/RunIISummer20UL18/NANOAODSIM"
 campaign = "UL18"
 sqrt_s_tev = 13.0
-process = "lhc-higgs-wg:tth"
+process = "lhc-higgs-wg@yr4:tth"
 params = { m_h = 125.0 }
 filter_eff = 0.4176
 generator = { xsec_pb = 0.212, source = "GenXSecAnalyzer", matching = "none" }
@@ -1007,7 +1013,7 @@ fn check_bibtex_no_unescaped_tex_specials(bibtex: &str) -> Result<(), String> {
 
 #[test]
 fn every_bundled_source_license_is_cc_by_or_cc0_per_process() {
-    assert_eq!(hep_xsec_data::ALL_PACKS.len(), 5);
+    assert_eq!(hep_xsec_data::ALL_PACKS.len(), 6);
     let mut mixed_twiki_count = 0usize;
     let mut pure_cc_packs = BTreeSet::new();
     let mut mixed_packs = BTreeSet::new();
@@ -1085,6 +1091,7 @@ fn every_bundled_source_license_is_cc_by_or_cc0_per_process() {
     assert_eq!(
         pure_cc_packs,
         BTreeSet::from([
+            "lhc-higgs-wg@r5-2026".to_string(),
             "lhc-top-rare@2025.05".to_string(),
             "pdg-br@2026".to_string()
         ])
@@ -1173,7 +1180,13 @@ fn golden_ledger_checks_uncertainty_digits() {
         if let Some(mh) = row.m_h {
             params.insert("m_h".to_string(), mh);
         }
-        let out = reg.lookup(&row.process, sqrt_s, &params).unwrap();
+        let slug = row
+            .process
+            .split_once(':')
+            .map(|(_, s)| s)
+            .unwrap_or(&row.process);
+        let pinned_query = format!("{}@{}:{slug}", row.pack, row.edition);
+        let out = reg.lookup(&pinned_query, sqrt_s, &params).unwrap();
         assert_golden_unc_matches(
             &format!(
                 "{}@{} ({} TeV, m_h={:?})",
@@ -1189,7 +1202,13 @@ fn golden_ledger_checks_uncertainty_digits() {
 
     for row in &gv.golden_param {
         let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev).unwrap();
-        let out = reg.lookup(&row.process, sqrt_s, &row.params).unwrap();
+        let slug = row
+            .process
+            .split_once(':')
+            .map(|(_, s)| s)
+            .unwrap_or(&row.process);
+        let pinned_query = format!("{}@{}:{slug}", row.pack, row.edition);
+        let out = reg.lookup(&pinned_query, sqrt_s, &row.params).unwrap();
         assert_golden_unc_matches(
             &format!(
                 "{}@{} ({} TeV, {:?})",
