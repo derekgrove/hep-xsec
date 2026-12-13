@@ -2433,7 +2433,7 @@ pub fn build_lock(
         let mut warned_missing_origin_brs: BTreeSet<String> = BTreeSet::new();
         let mut warned_auto_resolved_brs: BTreeSet<String> = BTreeSet::new();
 
-        for (term, resolved) in sample.br.iter().zip(resolved_br_entries.into_iter()) {
+        for (term, resolved) in sample.br.iter().zip(resolved_br_entries) {
             match (term, resolved) {
                 (BrTerm::Ref(br_id), Some((br_pack, br_rec, br_auto_from))) => {
                     used_packs.insert((br_pack.id.clone(), br_pack.edition.clone()));
