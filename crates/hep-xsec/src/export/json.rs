@@ -334,7 +334,7 @@ generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
 [[sample]]
 name = "ggF_offnode"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
 "#,
@@ -373,5 +373,65 @@ generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
         assert!(fname.starts_with("xsec-"));
         assert!(fname.ends_with(".json"));
         assert_eq!(fname.len(), "xsec-".len() + 8 + ".json".len());
+    }
+
+    #[test]
+    fn export_ledger_json_includes_mc_stat_and_input_digest_when_present() {
+        use crate::ledger::{LedgerSample, LumiWeight, NormLedger, NormLedgerPayload};
+
+        let digest = crate::ledger::compute_input_digest(&["file_b.root", "file_a.root"]);
+        let mut samples = std::collections::BTreeMap::new();
+        samples.insert(
+            "TT_22EE".to_string(),
+            LedgerSample {
+                name: "TT_22EE".into(),
+                dataset: None,
+                era: Some("2022EE".into()),
+                campaign: Some("Summer22EE".into()),
+                sqrt_s_gev: 13600,
+                process: None,
+                params: std::collections::BTreeMap::new(),
+                xsec_pb: 10.0,
+                lumi_inv_pb: 1000.0,
+                sum_gen_weights: 10_000.0,
+                n_events_raw: 10_000,
+                f_neg: None,
+                n_eff: Some(10_000.0),
+                sum_gen_weights_sq: Some(10_000.0),
+                mc_stat_yield: Some(100.0),
+                mc_stat_rel: Some(0.01),
+                input_digest: Some(digest.clone()),
+                lumi_weight: LumiWeight::new(1.0).unwrap(),
+                expected_yield: 10_000.0,
+                signed: false,
+                signed_norm_policy: None,
+                unc: None,
+                total_yield_shift: None,
+                component_yield_shifts: std::collections::BTreeMap::new(),
+                refs: Vec::new(),
+            },
+        );
+        let ledger = NormLedger::from_payload(NormLedgerPayload {
+            schema: "xsec-ledger/0".into(),
+            lock_sha256: "e".repeat(64),
+            packs: std::collections::BTreeMap::new(),
+            eras_inv_pb: std::collections::BTreeMap::from([("2022EE".into(), 1000.0)]),
+            samples,
+            total_expected_yield: 10_000.0,
+            total_mc_stat_yield: Some(100.0),
+            correlated_yield_shifts: std::collections::BTreeMap::new(),
+            total_correlated_yield_shift: None,
+            suppressed_lints: Vec::new(),
+        })
+        .unwrap();
+
+        let json_str = super::export_ledger_json(&ledger).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(val["payload"]["total_mc_stat_yield"], 100.0);
+        let s = &val["payload"]["samples"]["TT_22EE"];
+        assert_eq!(s["sum_gen_weights_sq"], 10_000.0);
+        assert_eq!(s["mc_stat_yield"], 100.0);
+        assert_eq!(s["mc_stat_rel"], 0.01);
+        assert_eq!(s["input_digest"], digest);
     }
 }
