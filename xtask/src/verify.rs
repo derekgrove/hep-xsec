@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use hep_xsec::{
     Derivation, DerivedOp, EntryOrigin, Pack, PackRegistry, ProcessGrid, SourceKind, SqrtSGeV,
-    TheoryUnc, TotalRule,
+    SupersessionScope, TheoryUnc, TotalRule,
 };
 use serde::Deserialize;
 
@@ -203,6 +203,14 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
         }
         if let Some(sup) = bp.superseded_by {
             pack.superseded_by = Some(sup.to_string());
+            pack.supersession_scope = match bp.supersession_scope {
+                hep_xsec_data::SupersessionScope::All => SupersessionScope::All,
+                hep_xsec_data::SupersessionScope::ProcessesOnly => SupersessionScope::ProcessesOnly,
+                hep_xsec_data::SupersessionScope::BranchingRatiosOnly => {
+                    SupersessionScope::BranchingRatiosOnly
+                }
+                _ => SupersessionScope::All,
+            };
         }
 
         // Validate every [[source]] entry: kind, license, identifiers, and LaTeX-clean BibTeX.
@@ -466,7 +474,8 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
         if let Some(mh) = row.m_h {
             params.insert("m_h".to_string(), mh);
         }
-        let out = registry.lookup(&row.process, sqrt_s, &params)?;
+        let pinned_query = pin_edition_ref(&row.pack, &row.edition, &row.process)?;
+        let out = registry.lookup(&pinned_query, sqrt_s, &params)?;
         if out.pack.id != row.pack || out.pack.edition != row.edition {
             return Err(format!(
                 "golden entry {}@{} resolved to {}@{} instead",
@@ -536,7 +545,8 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             row.url.as_deref(),
         )?;
         let sqrt_s = SqrtSGeV::from_tev(row.sqrt_s_tev)?;
-        let out = registry.lookup(&row.process, sqrt_s, &row.params)?;
+        let pinned_query = pin_edition_ref(&row.pack, &row.edition, &row.process)?;
+        let out = registry.lookup(&pinned_query, sqrt_s, &row.params)?;
         if out.pack.id != row.pack || out.pack.edition != row.edition {
             return Err(format!(
                 "golden_param entry {}@{} resolved to {}@{} instead",
@@ -622,7 +632,8 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
             row.arxiv.as_deref(),
             row.url.as_deref(),
         )?;
-        let (pack, br) = registry.resolve_br(&row.br)?;
+        let pinned_br = pin_edition_ref(&row.pack, &row.edition, &row.br)?;
+        let (pack, br) = registry.resolve_br(&pinned_br)?;
         if pack.id != row.pack || pack.edition != row.edition {
             return Err(format!(
                 "golden_br entry {}@{} resolved to {}@{} instead",
@@ -711,6 +722,21 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
         process_table_refs,
         br_table_refs,
     })
+}
+
+fn pin_edition_ref(pack: &str, edition: &str, reference: &str) -> Result<String, Box<dyn Error>> {
+    if reference.contains('@') {
+        return Ok(reference.to_string());
+    }
+    let Some((ref_pack, slug)) = reference.split_once(':') else {
+        return Err(
+            format!("golden reference '{reference}' must be in '<pack>:<slug>' format").into(),
+        );
+    };
+    if ref_pack != pack {
+        return Err(format!("golden reference '{reference}' does not match pack '{pack}'").into());
+    }
+    Ok(format!("{pack}@{edition}:{slug}"))
 }
 
 fn validate_entry_origin(label: &str, origin: Option<&EntryOrigin>) -> Result<(), Box<dyn Error>> {

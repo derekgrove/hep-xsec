@@ -105,7 +105,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "- **Queued pack roadmap (`lhc-higgs-wg@r5-2026`, scheduled for `v0.3.0`):** LHCHWG Report 5 (`arXiv:2611.26281` / `LHCHWG-2026-005`, `CC-BY-4.0`, official tables at https://gitlab.cern.ch/LHCHIGGSXS/LHCHXSWG1/crosssections) is verified and tracked via `XS017` supersession hints, and is intentionally queued for `v0.3.0` pending edition-resolution policy sign-off. Bundling a second `lhc-higgs-wg` edition at 13.0 and 13.6 TeV in `v0.2.0` would overlap `yr4` and `interim-2024` and break `0.1.0`-compatible unpinned `lookup(\"lhc-higgs-wg:ggf\", 13.6)` calls by raising `AmbiguousMatch`."
+        "- **Scoped edition supersession (`ProcessesOnly` + `XS025`):** `lhc-higgs-wg@r5-2026` (LHCHWG Report 5, `arXiv:2611.26281` / `LHCHWG-2026-005`, `CC-BY-4.0`) is bundled and active alongside immutable `lhc-higgs-wg@yr4` and `lhc-higgs-wg@interim-2024`. Both legacy Higgs editions attach `supersession_scope = ProcessesOnly` outside their content SHA-256, so unpinned Higgs production lookups (e.g. `lhc-higgs-wg:ggf` at `13.0`, `13.6`, or `14.0` TeV) automatically resolve to `r5-2026` (emitting `XS025 EDITION_AUTO_RESOLVED` in `build_lock` and a one-time `XsecLintWarning` in Python), explicit `pack@edition:slug` pins always resolve to the pinned edition (emitting `XS017 STALE_PACK_EDITION` when targeting superseded production cross sections), and `lhc-higgs-wg:br_h_to_*` branching ratios resolve cleanly to `yr4` with zero `XS017` warnings."
     )?;
     writeln!(md)?;
 
@@ -120,7 +120,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "  - `pdg-br@2026` and `lhc-top-rare@2025.05` are purely `CC-BY-4.0` (peer-reviewed open-access papers: PDG 2024/2026, `Buonocore:2023ljm`, `vanBeekveld:2025ghw`)."
+        "  - `pdg-br@2026`, `lhc-top-rare@2025.05`, and `lhc-higgs-wg@r5-2026` are purely `CC-BY-4.0` (peer-reviewed open-access papers and CERN/arXiv reports: PDG 2024/2026, `Buonocore:2023ljm`, `vanBeekveld:2025ghw`, and LHCHWG Report 5 `arXiv:2611.26281` / `LHCHWG-2026-005`, transcribed verbatim from the `CC-BY-4.0` arXiv LaTeX tables)."
     )?;
     writeln!(
         md,
@@ -132,7 +132,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "- **Supersession tracking (`XS017`):** Immutable `pack.toml` files do not hardcode `superseded_by`. Supersession of `lhc-higgs-wg@{{yr4,interim-2024}}` production cross sections by `LHCHWG Report 5 (arXiv:2611.26281, production cross sections only)` is attached via `BundledPack` metadata in `hep-xsec-data` and triggers `XS017` **only** when those packs are used for production cross sections (never for YR4 Higgs branching-ratio-only lookups)."
+        "- **Scoped supersession tracking (`XS017` & `XS025`):** Immutable `pack.toml` files do not hardcode `superseded_by`. Supersession of `lhc-higgs-wg@{{yr4,interim-2024}}` production cross sections by `lhc-higgs-wg@r5-2026 (LHCHWG Report 5, arXiv:2611.26281, production cross sections only)` is attached via `BundledPack` metadata (`SupersessionScope::ProcessesOnly`) strictly outside each pack's content SHA-256: unpinned production lookups auto-resolve to `r5-2026` (`XS025 EDITION_AUTO_RESOLVED`), pinned legacy production lookups emit `XS017 STALE_PACK_EDITION`, and YR4 Higgs branching-ratio lookups remain authoritative with zero `XS017` warnings."
     )?;
     writeln!(
         md,
@@ -310,6 +310,10 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
+        "- **LHCHWG Report 5 (`lhc-higgs-wg@r5-2026`, `CC-BY-4.0`):** All 10 primary inclusive Standard Model Higgs production modes (`ggf`, `vbf`, `wph`, `wmh`, `zh`, `tth`, `th_tchan`, `th_schan`, `twh`, `bbh`) at `13.0`, `13.6`, and `14.0` TeV (30 tables × 14 official mass nodes in `m_H ∈ [120, 130]` GeV including `125.00`, `125.09`, and `125.38` GeV) are transcribed verbatim from the `CC-BY-4.0` `arXiv:2611.26281` (`LHCHWG-2026-005`) LaTeX tables and cross-checked against the LHCHWG reference CSV. `ggf` (`pb`, Tables 14–16) uses `PDF4LHC21_40` with QED DGLAP evolution shift and `total_rule = \"given\"` with `thu` and `pdf_th` sharing `higgs_ggf_thu` (matching the printed `sqrt((delta_theory + delta_PDF-TH)^2 + delta_PDF^2 + delta_alphas^2)` formula within `<= 0.012%`). PDF correlation tags are split cleanly into `pdf_Higgs_gg` (`ggf`, `bbh`), `pdf_Higgs_qqbar` (`vbf`, `wph`, `wmh`, `zh`), and `pdf_Higgs_ttH` (`tth`, `th_tchan`, `th_schan`, `twh`). `bbh` (`pb`, Tables 83, 85, 84) uses re-evolved `PDF4LHC15_nnlo_mc` sets with explicit `m_b` (`higgs_bbh_mb`) uncertainty and linearly interpolated 13.6 TeV Table 85."
+    )?;
+    writeln!(
+        md,
         "- **LHCHWG `ggF` `thu` column (`lhc-higgs-wg@{{yr4,interim-2024}}:ggf`):** Renamed from `scale` to `thu` (`higgs_ggf_thu`) because the tabulated `+4.6/-6.7%` band is the flat 100% $\\Delta\\text{{TH}}$ theory interval (scale + truncation + quark-mass + EW effects), distinct from the published Gaussian `±3.9%` pure QCD scale uncertainty."
     )?;
     writeln!(
@@ -337,7 +341,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "`schemas/` ships five canonically sorted Draft 2020-12 JSON Schemas generated and verified by `cargo run --locked --offline -p xtask -- generate-schemas --check`:"
+        "`schemas/` ships six canonically sorted Draft 2020-12 JSON Schemas generated and verified by `cargo run --locked --offline -p xtask -- generate-schemas --check`:"
     )?;
     writeln!(md)?;
     writeln!(md, "| Schema File | Format Tag | Scope |")?;
@@ -348,7 +352,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "| `schemas/xsec-analysis-0.schema.json` | `xsec-analysis/0` | Declarative analysis manifests (`xsec.toml`) with lint overrides (`XS001`..`XS021`), routing, families, compare-and-swap overrides, and inline suppressions. |"
+        "| `schemas/xsec-analysis-0.schema.json` | `xsec-analysis/0` | Declarative analysis manifests (`xsec.toml`) with lint overrides (`XS001`..`XS025`, including `XS025` / `EDITION_AUTO_RESOLVED`), routing, families, compare-and-swap overrides, and inline suppressions. |"
     )?;
     writeln!(
         md,
@@ -360,7 +364,11 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "| `schemas/xsec-ledger-0.schema.json` | `xsec-ledger/0` | Dual-shape (`oneOf`) schema covering both declarative normalization ledger input manifests (`LedgerManifest`) and compiled SHA-256-pinned normalization ledgers (`NormLedger` with `LumiWeight`, `YieldShift`, `CorrelatedYieldShift`, and `SuppressedLint`). |"
+        "| `schemas/xsec-ledger-0.schema.json` | `xsec-ledger/0` | Dual-shape (`oneOf`) schema covering both declarative normalization ledger input manifests (`LedgerManifest`) and compiled SHA-256-pinned normalization ledgers (`NormLedger` with `LumiWeight`, `sum_gen_weights_sq`, `mc_stat_yield`, `mc_stat_rel`, `input_digest`, `total_mc_stat_yield`, `YieldShift`, `CorrelatedYieldShift`, and `SuppressedLint`). |"
+    )?;
+    writeln!(
+        md,
+        "| `schemas/xsec-reweight-0.schema.json` | `xsec-reweight/0` | Cryptographically pinned (`plan_sha256`) lock-to-lock and ledger-to-ledger reweight plans with `old_name` for `MatchMode::Dataset` alias renames, `ReskimReason` (including `input_digest_changed`), and self-verifying `Derivation` trees. |"
     )?;
     writeln!(md)?;
 
@@ -394,15 +402,15 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "| `public_ledger_reweight.rs` | Normalization ledger (`xsec-ledger/0`) & safe reweighting (`xsec-reweight/0`) audit: exact yield closure (`sum_s w_lumi * sum_gen_weights == total_expected_yield`), negative-weight trap guards (`XS020` default-deny & `XS021` default-warn), Cauchy–Schwarz `n_eff <= n_events_raw` and `SignedInterference` policy enforcement, cross-sample correlated yield propagation, lock-digest/tamper verification, and lock-to-lock & ledger-to-ledger `reweight` planning with `must_reskim` guards and verified `explain` trees. |"
+        "| `public_ledger_reweight.rs` | Normalization ledger (`xsec-ledger/0`) & safe reweighting (`xsec-reweight/0`) audit: exact yield closure (`sum_s w_lumi * sum_gen_weights == total_expected_yield`), `sum_gen_weights_sq` / `mc_stat_yield` / `mc_stat_rel` / `total_mc_stat_yield` and `explain_mc_stat`, negative-weight trap guards (`XS020` default-deny & `XS021` default-warn), Cauchy–Schwarz `n_eff <= n_events_raw` and `SignedInterference` policy enforcement, cross-sample correlated yield propagation, lock-digest/tamper verification, `input_digest` smart reweighting (`InputDigestChanged` hard block vs. safe `sum_gen_weights` fix), `MatchMode::Dataset` alias-rename pairing, and dual-registry `explain` trees. |"
     )?;
     writeln!(
         md,
-        "| `public_ecosystem_exports.rs` | Ecosystem exporter & LaTeX Phase-2 audit: pure-Rust `correctionlib` schema v2 (`CorrectionSet`) JSON round-trips for locks, ledgers, and reweight plans (rejecting non-positive shifts and blocked `must_reskim` plans), `hep-combine` / CMS Combine / `pyhf` asymmetric `lnN` & datacard export, `hep-fig` `curve1d` theory-band JSON specs, PDG Rule-354 LaTeX rounding + `--provenance-appendix` `\\cite{{...}}` consistency, and off-node `audit` table resolution. |"
+        "| `public_ecosystem_exports.rs` | Ecosystem exporter & LaTeX Phase-2 audit: pure-Rust `correctionlib` schema v2 (`CorrectionSet`) JSON round-trips for locks, ledgers (with optional `mc_stat_rel`), and reweight plans, multi-era `hep-combine` / CMS Combine / `pyhf` datacards (`--era-bins`, `--process-map`, `--nuisance-only`, `CmsRun3`/`Lhchwg` presets, `--rename-nuisance`, plus env-gated live `hep-combine`/`hep-fig` consumer validation), `hep-fig` `curve1d` theory-band JSON specs, PDG Rule-354 LaTeX rounding + `--provenance-appendix` `\\cite{{...}}` consistency, and off-node `audit` table resolution. |"
     )?;
     writeln!(
         md,
-        "| `public_repo_hygiene.rs` | Full official `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails across public assets and all 5 JSON schemas, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` core library modules (including `ledger`, `reweight`, and v0.2 exporters). |"
+        "| `public_repo_hygiene.rs` | Full official `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails across public assets and all 6 JSON schemas, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` core library modules (including `ledger`, `reweight`, and all exporters). |"
     )?;
     writeln!(md)?;
 
@@ -455,7 +463,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     writeln!(md)?;
     writeln!(
         md,
-        "# 5. Verify all 5 Draft 2020-12 JSON Schemas in schemas/ match the codebase:"
+        "# 5. Verify all 6 Draft 2020-12 JSON Schemas in schemas/ match the codebase:"
     )?;
     writeln!(
         md,

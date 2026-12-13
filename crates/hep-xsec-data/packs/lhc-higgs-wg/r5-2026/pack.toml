@@ -1,0 +1,679 @@
+schema  = "xsec-pack/0"
+id      = "lhc-higgs-wg"
+edition = "r5-2026"
+license = "CC-BY-4.0"
+
+# Immutable LHCHWG Report 5 (LHCHWG-2026-005 / arXiv:2611.26281, CC-BY-4.0) inclusive
+# Standard Model Higgs boson production cross sections at sqrt(s) = 13.0, 13.6, and 14.0 TeV
+# across all 14 official mass nodes in m_H in [120, 130] GeV (including 125.00, 125.09, and
+# 125.38 GeV). All numbers are transcribed verbatim from the CC-BY-4.0 arXiv:2611.26281 LaTeX
+# source tables.
+#
+# Supersedes production cross sections in lhc-higgs-wg@yr4 and lhc-higgs-wg@interim-2024;
+# Higgs branching ratios remain authoritative in lhc-higgs-wg@yr4.
+
+[[source]]
+key      = "LHCHWG:2026r5"
+kind     = "report"
+arxiv    = "2611.26281"
+url      = "https://arxiv.org/abs/2611.26281"
+see_also = "https://gitlab.cern.ch/LHCHIGGSXS/LHCHXSWG1/crosssections"
+license  = "CC-BY-4.0"
+bibtex   = '''@techreport{LHCHWG:2026r5,
+  author        = {Hayes, Robin and Karlberg, Alexander and Mistlberger, Bernhard and Moran, Dermot and others},
+  collaboration = {LHC Higgs Working Group},
+  title         = {Predictions for Inclusive Production Cross Sections of the Higgs Boson at the LHC and HL-LHC},
+  number        = {LHCHWG-2026-005},
+  year          = {2026},
+  eprint        = {2611.26281},
+  archivePrefix = {arXiv},
+  primaryClass  = {hep-ph}
+}'''
+
+[[process]]
+id         = "ggf"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", label = "N3LO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(gg \to H)'
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/ggf_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "given", correlations = { thu = "higgs_ggf_thu", pdf_th = "higgs_ggf_thu", pdf = "pdf_Higgs_gg", alphas = "alphas" } }
+x-note     = "Uses PDF4LHC21_40 NNLO PDFs with QED DGLAP evolution shift (arXiv:2611.26281 Section 3.5). Printed delta(Total) combines delta(theory) + delta(PDF-TH) linearly in quadrature with delta(PDF) and delta(alpha_s), so thu and pdf_th share the higgs_ggf_thu correlation tag."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 14 (ggH 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
+
+[[process]]
+id         = "ggf"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", label = "N3LO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(gg \to H)'
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/ggf_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "given", correlations = { thu = "higgs_ggf_thu", pdf_th = "higgs_ggf_thu", pdf = "pdf_Higgs_gg", alphas = "alphas" } }
+x-note     = "Uses PDF4LHC21_40 NNLO PDFs with QED DGLAP evolution shift (arXiv:2611.26281 Section 3.5). Printed delta(Total) combines delta(theory) + delta(PDF-TH) linearly in quadrature with delta(PDF) and delta(alpha_s), so thu and pdf_th share the higgs_ggf_thu correlation tag."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 15 (ggH 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
+
+[[process]]
+id         = "ggf"
+sqrt_s_tev = 14.0
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", label = "N3LO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(gg \to H)'
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/ggf_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "given", correlations = { thu = "higgs_ggf_thu", pdf_th = "higgs_ggf_thu", pdf = "pdf_Higgs_gg", alphas = "alphas" } }
+x-note     = "Uses PDF4LHC21_40 NNLO PDFs with QED DGLAP evolution shift (arXiv:2611.26281 Section 3.5). Printed delta(Total) combines delta(theory) + delta(PDF-TH) linearly in quadrature with delta(PDF) and delta(alpha_s), so thu and pdf_th share the higgs_ggf_thu correlation tag."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 16 (ggH 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
+
+[[process]]
+id         = "vbf"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", approx = true, label = "N3LO QCD (DIS) + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(qq \to qqH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/vbf_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_vbf_thu", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+x-note     = "The thu column records Delta_theory = Delta_scale + Delta_TU (linear sum of 3-point scale, EW/higher-order, non-factorisable, and s/t/u interference uncertainties) as printed in arXiv:2611.26281."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 19 (VBF 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "vbf"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", approx = true, label = "N3LO QCD (DIS) + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(qq \to qqH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/vbf_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_vbf_thu", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+x-note     = "The thu column records Delta_theory = Delta_scale + Delta_TU (linear sum of 3-point scale, EW/higher-order, non-factorisable, and s/t/u interference uncertainties) as printed in arXiv:2611.26281."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 20 (VBF 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "vbf"
+sqrt_s_tev = 14.0
+cc         = "self"
+order      = { qcd = "n3lo", ew = "nlo", approx = true, label = "N3LO QCD (DIS) + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(qq \to qqH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/vbf_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_vbf_thu", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+x-note     = "The thu column records Delta_theory = Delta_scale + Delta_TU (linear sum of 3-point scale, EW/higher-order, non-factorisable, and s/t/u interference uncertainties) as printed in arXiv:2611.26281."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 21 (VBF 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "wph"
+sqrt_s_tev = 13.0
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to W^+ H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wph_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 24 (W+H 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "wph"
+sqrt_s_tev = 13.6
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to W^+ H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wph_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 25 (W+H 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "wph"
+sqrt_s_tev = 14.0
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to W^+ H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wph_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 26 (W+H 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "wmh"
+sqrt_s_tev = 13.0
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to W^- H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wmh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 29 (W-H 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "wmh"
+sqrt_s_tev = 13.6
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to W^- H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wmh_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 30 (W-H 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "wmh"
+sqrt_s_tev = 14.0
+cc         = "excluded"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to W^- H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/wmh_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_wh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 31 (W-H 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "zh"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW + NLO ggZH" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = ["subprocess:lhc-higgs-wg:ggzh"]
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to ZH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/zh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_zh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 34 (ZH inclusive 13 TeV; includes NLO gg -> ZH, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "zh"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW + NLO ggZH" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = ["subprocess:lhc-higgs-wg:ggzh"]
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to ZH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/zh_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_zh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 35 (ZH inclusive 13.6 TeV; includes NLO gg -> ZH, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "zh"
+sqrt_s_tev = 14.0
+cc         = "self"
+order      = { qcd = "nnlo", ew = "nlo", label = "NNLO QCD + NLO EW + NLO ggZH" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:multiplicative"
+includes   = ["subprocess:lhc-higgs-wg:ggzh"]
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to ZH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/zh_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_zh_scale", pdf = "pdf_Higgs_qqbar", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 36 (ZH inclusive 14 TeV; includes NLO gg -> ZH, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "tth"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", ew = "nlo", label = "NNLO+NNLL QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:additive"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to t\bar{t}H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/tth_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_tth_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_th combining scale variations and the 0.9% two-loop virtual approximation uncertainty in quadrature (arXiv:2611.26281 Section 6.1)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 57 (ttH 13 TeV, NNLO+NNLL QCD + NLO EW; m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "tth"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", ew = "nlo", label = "NNLO+NNLL QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:additive"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to t\bar{t}H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/tth_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_tth_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_th combining scale variations and the 0.9% two-loop virtual approximation uncertainty in quadrature (arXiv:2611.26281 Section 6.1)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 58 (ttH 13.6 TeV, NNLO+NNLL QCD + NLO EW; m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "tth"
+sqrt_s_tev = 14.0
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", ew = "nlo", label = "NNLO+NNLL QCD + NLO EW" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "included:additive"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to t\bar{t}H)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/tth_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_tth_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_th combining scale variations and the 0.9% two-loop virtual approximation uncertainty in quadrature (arXiv:2611.26281 Section 6.1)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 59 (ttH 14 TeV, NNLO+NNLL QCD + NLO EW; m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "th_tchan"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tHq + \bar{t}Hq, \text{t-ch.})'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_tchan_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_th_tchan_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_{scale+FS} (envelope of 5FS and 4FS NLO scale variations, arXiv:2611.26281 Section 6.2)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 60 (tH t-channel 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "th_tchan"
+sqrt_s_tev = 13.6
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tHq + \bar{t}Hq, \text{t-ch.})'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_tchan_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_th_tchan_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_{scale+FS} (envelope of 5FS and 4FS NLO scale variations, arXiv:2611.26281 Section 6.2)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 61 (tH t-channel 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "th_tchan"
+sqrt_s_tev = 14.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tHq + \bar{t}Hq, \text{t-ch.})'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_tchan_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_th_tchan_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_{scale+FS} (envelope of 5FS and 4FS NLO scale variations, arXiv:2611.26281 Section 6.2)."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 62 (tH t-channel 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "th_schan"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tH\bar{b} + \bar{t}Hb, \text{s-ch.})'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_schan_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_th_schan_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_{scale+FS} as printed in arXiv:2611.26281 Tables 69-71."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 69 (tH s-channel 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "th_schan"
+sqrt_s_tev = 13.6
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tH\bar{b} + \bar{t}Hb, \text{s-ch.})'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_schan_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_th_schan_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_{scale+FS} as printed in arXiv:2611.26281 Tables 69-71."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 70 (tH s-channel 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "th_schan"
+sqrt_s_tev = 14.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (5FS)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tH\bar{b} + \bar{t}Hb, \text{s-ch.})'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/th_schan_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_th_schan_thu", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+x-note     = "The thu column records Delta_{scale+FS} as printed in arXiv:2611.26281 Tables 69-71."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 71 (tH s-channel 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "twh"
+sqrt_s_tev = 13.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (DR2)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tWH + \bar{t}WH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/twh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_twh_scale", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 78 (tWH DR2 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "twh"
+sqrt_s_tev = 13.6
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (DR2)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tWH + \bar{t}WH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/twh_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_twh_scale", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 79 (tWH DR2 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "twh"
+sqrt_s_tev = 14.0
+cc         = "included"
+order      = { qcd = "nlo", label = "NLO QCD (DR2)" }
+inputs     = { pdf = "PDF4LHC21_40_pdfas", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to tWH + \bar{t}WH)'
+unit       = "fb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/twh_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { scale = "higgs_twh_scale", pdf = "pdf_Higgs_ttH", alphas = "alphas" } }
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 80 (tWH DR2 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "fb"
+
+[[process]]
+id         = "bbh"
+sqrt_s_tev = 13.0
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", label = "NNLO 5FS + NLO 4FS (matched)" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to b\bar{b}H)'
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/bbh_13tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_bbh_thu", pdf = "pdf_Higgs_gg", alphas = "alphas", m_b = "higgs_bbh_mb" } }
+x-note     = "NLO+NNLL_part+y_b y_t matched NNLO 5FS + NLO 4FS prediction using re-evolved PDF4LHC15_nnlo_mc sets (arXiv:2611.26281 Sections 2.4 and 7). The 13.6 TeV prediction (Table 85) is obtained via linear interpolation 0.4 * sigma_13 + 0.6 * sigma_14."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 83 (bbH matched 13 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
+
+[[process]]
+id         = "bbh"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", label = "NNLO 5FS + NLO 4FS (matched)" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to b\bar{b}H)'
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/bbh_13p6tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_bbh_thu", pdf = "pdf_Higgs_gg", alphas = "alphas", m_b = "higgs_bbh_mb" } }
+x-note     = "NLO+NNLL_part+y_b y_t matched NNLO 5FS + NLO 4FS prediction using re-evolved PDF4LHC15_nnlo_mc sets (arXiv:2611.26281 Sections 2.4 and 7). The 13.6 TeV prediction (Table 85) is obtained via linear interpolation 0.4 * sigma_13 + 0.6 * sigma_14."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 85 (bbH matched 13.6 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
+
+[[process]]
+id         = "bbh"
+sqrt_s_tev = 14.0
+cc         = "self"
+order      = { qcd = "nnlo", resum = "nnll", label = "NNLO 5FS + NLO 4FS (matched)" }
+inputs     = { pdf = "PDF4LHC15_nnlo_mc", m_top = 172.5, alphas = 0.118 }
+ew         = "none"
+includes   = []
+source     = "LHCHWG:2026r5"
+symbol     = '\sigma(pp \to b\bar{b}H)'
+unit       = "pb"
+axes       = [{ name = "m_h", unit = "GeV", scale = "linear" }]
+interp     = "linear"
+table      = "tables/bbh_14tev.csv"
+unc        = { kind = "rel_percent", total_rule = "quadrature", correlations = { thu = "higgs_bbh_thu", pdf = "pdf_Higgs_gg", alphas = "alphas", m_b = "higgs_bbh_mb" } }
+x-note     = "NLO+NNLL_part+y_b y_t matched NNLO 5FS + NLO 4FS prediction using re-evolved PDF4LHC15_nnlo_mc sets (arXiv:2611.26281 Sections 2.4 and 7). The 13.6 TeV prediction (Table 85) is obtained via linear interpolation 0.4 * sigma_13 + 0.6 * sigma_14."
+[process.origin]
+kind         = "transcribed"
+locator      = "LHCHWG-2026-005 (arXiv:2611.26281) Table 84 (bbH matched 14 TeV, m_H in [120, 130] GeV)"
+printed      = "grid"
+printed_unit = "pb"
