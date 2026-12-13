@@ -11,14 +11,14 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::diff::{diff_locks, DiffFormat};
+use crate::diff::{diff_locks_with_options, DiffFormat};
 use crate::export::{
     build_combine_from_ledger, build_combine_from_lock, export_bibtex, export_combine_datacard,
     export_combine_json, export_correctionlib_ledger, export_correctionlib_lock,
     export_correctionlib_reweight, export_csv, export_csv_resolved, export_fig_lock,
     export_fig_process_curve, export_json, export_json_resolved, export_ledger_csv,
     export_ledger_json, export_table_resolved, CombineOptions, FigOptions, LatexGroupBy,
-    LatexOptions, LatexRounding, LatexTableFormat, LatexUnits,
+    LatexOptions, LatexRounding, LatexTableFormat, LatexUnits, NuisancePreset,
 };
 use crate::import::{
     audit_table_against_lock_full, check_table_str, import_susy_wg_json_with_meta, parse_xsdb_json,
@@ -28,8 +28,8 @@ use crate::provenance::SourceKind;
 use crate::{
     build_ledger, build_lock, plan_ledger_reweight_with_options, plan_reweight_with_options,
     AnalysisManifest, ExplainReport, LedgerManifest, LedgerOptions, LintLevel, LockFile,
-    LockOptions, MatchingScheme, NormLedger, Pack, PackRegistry, ReweightOptions, ReweightPlan,
-    SqrtSGeV, TotalRule, XsecError, XsecUnit,
+    LockOptions, MatchMode, MatchingScheme, NormLedger, Pack, PackRegistry, ReweightOptions,
+    ReweightPlan, SqrtSGeV, SupersessionScope, TotalRule, XsecError, XsecUnit,
 };
 
 /// Crate semantic version compiled into this CLI.
@@ -341,6 +341,10 @@ pub fn about_json_value(reg: &PackRegistry) -> serde_json::Value {
                 "license": pack.license,
                 "content_sha256": pack.content_sha256,
                 "superseded_by": pack.superseded_by,
+                "supersession_scope": pack
+                    .superseded_by
+                    .as_ref()
+                    .map(|_| supersession_scope_str(&pack.supersession_scope)),
                 "process_count": pack.processes.len(),
                 "br_count": pack.branching_ratios.len(),
                 "sources": sources,
@@ -370,6 +374,15 @@ fn source_kind_str(kind: SourceKind) -> &'static str {
         SourceKind::Database => "database",
         SourceKind::GeneratorLog => "generator_log",
         SourceKind::Private => "private",
+    }
+}
+
+fn supersession_scope_str(scope: &SupersessionScope) -> &'static str {
+    match scope {
+        SupersessionScope::All => "all",
+        SupersessionScope::ProcessesOnly => "processes_only",
+        SupersessionScope::BranchingRatiosOnly => "branching_ratios_only",
+        SupersessionScope::Scoped { .. } => "scoped",
     }
 }
 
@@ -426,7 +439,12 @@ fn cmd_about(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         let sup = pack
             .superseded_by
             .as_deref()
-            .map(|s| format!(" (superseded by {s})"))
+            .map(|s| {
+                format!(
+                    " (superseded by {s}; scope: {})",
+                    supersession_scope_str(&pack.supersession_scope)
+                )
+            })
             .unwrap_or_default();
         io.out_fmtln(format_args!(
             "  - {}@{}  [{}]  ({} processes, {} BRs){sup}",
@@ -489,10 +507,10 @@ fn print_explain_usage(io: &mut CliIo<'_>) -> CliResult {
         "  hep-xsec explain <lock.json> <sample|--sample <name>|--all> [--format text|latex|json] [--pack <path> ...] [--offline]",
     )?;
     io.out_line(
-        "  hep-xsec explain <ledger.json> --lock <lock.json> <sample|--sample <name>|--all> [--yield] [--format text|latex|json] [--pack <path> ...] [--offline]",
+        "  hep-xsec explain <ledger.json> [--lock <lock.json>] <sample|--sample <name>|--all> [--yield | --mc-stat] [--format text|latex|json] [--pack <path> ...] [--offline]",
     )?;
     io.out_line(
-        "  hep-xsec explain <reweight.json> <sample|--sample <name>|--all> [--old-lock <old.json>] [--new-lock <new.json>] [--format text|latex|json] [--pack <path> ...] [--offline]",
+        "  hep-xsec explain <reweight.json> <sample|--sample <name>|--all> [--old-lock <old.json>] [--new-lock <new.json>] [--old-pack <path> ...] [--new-pack <path> ...] [--format text|latex|json] [--pack <path> ...] [--offline]",
     )
 }
 
@@ -506,11 +524,14 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let mut params: BTreeMap<String, f64> = BTreeMap::new();
     let mut fmt = ExplainFormat::Text;
     let mut pack_paths: Vec<PathBuf> = Vec::new();
+    let mut old_pack_paths: Vec<PathBuf> = Vec::new();
+    let mut new_pack_paths: Vec<PathBuf> = Vec::new();
     let mut all = false;
     let mut offline = false;
     let mut sample_flag: Option<String> = None;
     let mut lock_flag: Option<PathBuf> = None;
     let mut explain_yield = false;
+    let mut explain_mc_stat = false;
     let mut old_lock_flag: Option<PathBuf> = None;
     let mut new_lock_flag: Option<PathBuf> = None;
 
@@ -547,6 +568,12 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         } else if let Some((val, step)) = take_flag_value(args, i, "--pack")? {
             pack_paths.push(PathBuf::from(val));
             i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--old-pack")? {
+            old_pack_paths.push(PathBuf::from(val));
+            i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--new-pack")? {
+            new_pack_paths.push(PathBuf::from(val));
+            i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--sample")? {
             sample_flag = Some(val.to_string());
             i += step;
@@ -561,6 +588,9 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             i += step;
         } else if args[i] == "--yield" {
             explain_yield = true;
+            i += 1;
+        } else if args[i] == "--mc-stat" {
+            explain_mc_stat = true;
             i += 1;
         } else if args[i] == "--all" {
             all = true;
@@ -593,8 +623,11 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         || sample_flag.is_some()
         || lock_flag.is_some()
         || explain_yield
+        || explain_mc_stat
         || old_lock_flag.is_some()
         || new_lock_flag.is_some()
+        || !old_pack_paths.is_empty()
+        || !new_pack_paths.is_empty()
         || Path::new(&pos[0]).is_file()
         || (!pos[0].contains(':') && pos[0].to_ascii_lowercase().ends_with(".json"));
 
@@ -651,16 +684,61 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 
     match schema.as_deref() {
         Some("xsec-ledger/0") => {
-            if old_lock_flag.is_some() || new_lock_flag.is_some() {
+            if old_lock_flag.is_some()
+                || new_lock_flag.is_some()
+                || !old_pack_paths.is_empty()
+                || !new_pack_paths.is_empty()
+            {
                 return Err(
-                    "--old-lock and --new-lock are only valid when explaining a reweight plan"
+                    "--old-lock, --new-lock, --old-pack, and --new-pack are only valid when explaining a reweight plan"
                         .into(),
                 );
+            }
+            if explain_yield && explain_mc_stat {
+                return Err("cannot combine --yield and --mc-stat for 'explain'".into());
+            }
+            let ledger = NormLedger::from_json_str(&raw)?;
+            if explain_mc_stat {
+                let lock = lock_flag.as_deref().map(read_lock_file).transpose()?;
+                let reg = match lock.as_ref() {
+                    Some(lf) => resolve_lock_explain_registry(lf, &pack_paths, offline)?,
+                    None => None,
+                };
+                if all {
+                    let mut reports = Vec::with_capacity(ledger.payload.samples.len());
+                    for name in ledger.payload.samples.keys() {
+                        reports.push(ledger.explain_mc_stat(name, lock.as_ref(), reg.as_ref())?);
+                    }
+                    let lock_sha = lock
+                        .as_ref()
+                        .map(|lf| lf.lock_sha256.as_str())
+                        .unwrap_or(&ledger.payload.lock_sha256);
+                    return render_multi_explain_with_meta(
+                        serde_json::json!({
+                            "schema": "xsec-explain/unstable",
+                            "ledger_sha256": ledger.ledger_sha256,
+                            "lock_sha256": lock_sha,
+                            "reports": reports,
+                        }),
+                        &reports,
+                        fmt,
+                        io,
+                    );
+                } else if let Some(sample_name) = target_sample {
+                    let report =
+                        ledger.explain_mc_stat(sample_name, lock.as_ref(), reg.as_ref())?;
+                    return render_single_explain(&report, fmt, io);
+                } else {
+                    return Err(format!(
+                        "ledger '{}' requires either <sample>, --sample <name>, or --all",
+                        file_path.display()
+                    )
+                    .into());
+                }
             }
             let lock_path = lock_flag.as_deref().ok_or(
                 "missing required --lock <xsec.lock.json> when explaining a normalization ledger",
             )?;
-            let ledger = NormLedger::from_json_str(&raw)?;
             let lock = read_lock_file(lock_path)?;
             let reg = resolve_lock_explain_registry(&lock, &pack_paths, offline)?;
             if all {
@@ -700,29 +778,32 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             }
         }
         Some("xsec-reweight/0") => {
-            if lock_flag.is_some() || explain_yield {
+            if lock_flag.is_some() || explain_yield || explain_mc_stat {
                 return Err(
-                    "--lock and --yield are only valid when explaining a normalization ledger"
+                    "--lock, --yield, and --mc-stat are only valid when explaining a normalization ledger"
                         .into(),
                 );
             }
             let plan = ReweightPlan::from_json_str(&raw)?;
             let old_lock = old_lock_flag.as_deref().map(read_lock_file).transpose()?;
             let new_lock = new_lock_flag.as_deref().map(read_lock_file).transpose()?;
-            let reg = resolve_reweight_explain_registry(
+            let (old_reg, new_reg) = resolve_reweight_explain_registries(
                 old_lock.as_ref(),
                 new_lock.as_ref(),
                 &pack_paths,
+                &old_pack_paths,
+                &new_pack_paths,
                 offline,
             )?;
             if all {
                 let mut reports = Vec::with_capacity(plan.payload.entries.len());
                 for name in plan.payload.entries.keys() {
-                    reports.push(plan.explain_sample(
+                    reports.push(plan.explain_sample_with_registries(
                         name,
                         old_lock.as_ref(),
                         new_lock.as_ref(),
-                        reg.as_ref(),
+                        old_reg.as_ref(),
+                        new_reg.as_ref(),
                     )?);
                 }
                 render_multi_explain_with_meta(
@@ -738,11 +819,12 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                     io,
                 )
             } else if let Some(sample_name) = target_sample {
-                let report = plan.explain_sample(
+                let report = plan.explain_sample_with_registries(
                     sample_name,
                     old_lock.as_ref(),
                     new_lock.as_ref(),
-                    reg.as_ref(),
+                    old_reg.as_ref(),
+                    new_reg.as_ref(),
                 )?;
                 render_single_explain(&report, fmt, io)
             } else {
@@ -754,15 +836,19 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             }
         }
         _ => {
-            if lock_flag.is_some() || explain_yield {
+            if lock_flag.is_some() || explain_yield || explain_mc_stat {
                 return Err(
-                    "--lock and --yield are only valid when explaining a normalization ledger"
+                    "--lock, --yield, and --mc-stat are only valid when explaining a normalization ledger"
                         .into(),
                 );
             }
-            if old_lock_flag.is_some() || new_lock_flag.is_some() {
+            if old_lock_flag.is_some()
+                || new_lock_flag.is_some()
+                || !old_pack_paths.is_empty()
+                || !new_pack_paths.is_empty()
+            {
                 return Err(
-                    "--old-lock and --new-lock are only valid when explaining a reweight plan"
+                    "--old-lock, --new-lock, --old-pack, and --new-pack are only valid when explaining a reweight plan"
                         .into(),
                 );
             }
@@ -796,35 +882,61 @@ fn cmd_explain(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     }
 }
 
-fn resolve_reweight_explain_registry(
-    old_lock: Option<&LockFile>,
-    new_lock: Option<&LockFile>,
-    pack_paths: &[PathBuf],
+fn resolve_single_reweight_explain_registry(
+    lock: Option<&LockFile>,
+    shared_packs: &[PathBuf],
+    side_packs: &[PathBuf],
+    side_flag: &str,
     offline: bool,
 ) -> CliResult<Option<PackRegistry>> {
     if offline {
         return Ok(None);
     }
-    if old_lock.is_none() && new_lock.is_none() && pack_paths.is_empty() {
+    if lock.is_none() && shared_packs.is_empty() && side_packs.is_empty() {
         return Ok(None);
     }
-    let reg = build_registry(pack_paths)?;
-    for pack_ed in old_lock
-        .into_iter()
-        .chain(new_lock)
-        .flat_map(|lock| lock.payload.packs.keys())
-    {
-        let mounted = pack_ed
-            .split_once('@')
-            .is_some_and(|(id, ed)| reg.get_pack(id, ed).is_some());
-        if !mounted {
-            return Err(format!(
-                "pinned pack '{pack_ed}' is not mounted; pass --pack <path> or explicit --offline for lock-only mode"
-            )
-            .into());
+    let mut all_packs = shared_packs.to_vec();
+    all_packs.extend(side_packs.iter().cloned());
+    let reg = build_registry(&all_packs)?;
+    if let Some(lf) = lock {
+        for pack_ed in lf.payload.packs.keys() {
+            let mounted = pack_ed
+                .split_once('@')
+                .is_some_and(|(id, ed)| reg.get_pack(id, ed).is_some());
+            if !mounted {
+                return Err(format!(
+                    "pinned pack '{pack_ed}' is not mounted; pass {side_flag}/--pack <path> or explicit --offline for lock-only mode"
+                )
+                .into());
+            }
         }
     }
     Ok(Some(reg))
+}
+
+fn resolve_reweight_explain_registries(
+    old_lock: Option<&LockFile>,
+    new_lock: Option<&LockFile>,
+    shared_packs: &[PathBuf],
+    old_packs: &[PathBuf],
+    new_packs: &[PathBuf],
+    offline: bool,
+) -> CliResult<(Option<PackRegistry>, Option<PackRegistry>)> {
+    let old_reg = resolve_single_reweight_explain_registry(
+        old_lock,
+        shared_packs,
+        old_packs,
+        "--old-pack",
+        offline,
+    )?;
+    let new_reg = resolve_single_reweight_explain_registry(
+        new_lock,
+        shared_packs,
+        new_packs,
+        "--new-pack",
+        offline,
+    )?;
+    Ok((old_reg, new_reg))
 }
 
 fn resolve_lock_explain_registry(
@@ -984,7 +1096,12 @@ fn cmd_packs(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 let status = pack
                     .superseded_by
                     .as_deref()
-                    .map(|s| format!(" (superseded by {s})"))
+                    .map(|s| {
+                        format!(
+                            " (superseded by {s}; scope: {})",
+                            supersession_scope_str(&pack.supersession_scope)
+                        )
+                    })
                     .unwrap_or_default();
                 io.out_fmtln(format_args!(
                     "{}@{}  [{}]  ({} processes, {} BRs){status}",
@@ -1048,6 +1165,10 @@ fn pack_summary_json(pack: &Pack) -> serde_json::Value {
         "license": pack.license,
         "content_sha256": pack.content_sha256,
         "superseded_by": pack.superseded_by,
+        "supersession_scope": pack
+            .superseded_by
+            .as_ref()
+            .map(|_| supersession_scope_str(&pack.supersession_scope)),
         "process_count": pack.processes.len(),
         "br_count": pack.branching_ratios.len(),
         "process_ids": process_ids,
@@ -1070,7 +1191,10 @@ fn print_pack_details(pack: &Pack, io: &mut CliIo<'_>) -> CliResult {
     io.out_fmtln(format_args!("License:   {}", pack.license))?;
     io.out_fmtln(format_args!("SHA-256:   {}", pack.content_sha256))?;
     if let Some(sup) = &pack.superseded_by {
-        io.out_fmtln(format_args!("Status:    superseded by {sup}"))?;
+        io.out_fmtln(format_args!(
+            "Status:    superseded by {sup} (scope: {})",
+            supersession_scope_str(&pack.supersession_scope)
+        ))?;
     }
     io.out_fmtln(format_args!("Sources ({}):", pack.sources.len()))?;
     for src in pack.sources.values() {
@@ -1568,7 +1692,7 @@ fn print_lint_report_stderr(report: &crate::LintReport, io: &mut CliIo<'_>) {
 // ============================================================================
 
 fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
-    const USAGE: &str = "Usage: hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--format text|json|csv|correctionlib] [--allow-partial] [--allow-anchor-change <sample> ...] [--trust-sample-names] [--allow-sumw-change] [--report-only] [-o <out>]";
+    const USAGE: &str = "Usage: hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--no-bundled-packs] [--match-by name|dataset] [--format text|json|csv|correctionlib] [--allow-partial] [--allow-anchor-change <sample> ...] [--trust-sample-names] [--allow-sumw-change] [--report-only] [-o <out>]";
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         return io.out_line(USAGE);
     }
@@ -1577,6 +1701,8 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let mut pack_paths: Vec<PathBuf> = Vec::new();
     let mut old_pack_paths: Vec<PathBuf> = Vec::new();
     let mut new_pack_paths: Vec<PathBuf> = Vec::new();
+    let mut no_bundled_packs = false;
+    let mut match_by = MatchMode::Name;
     let mut format = "text".to_string();
     let mut allow_partial = false;
     let mut allow_anchor_change: BTreeSet<String> = BTreeSet::new();
@@ -1598,6 +1724,9 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 }
             }
             i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--match-by")? {
+            match_by = parse_match_mode(val)?;
+            i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--pack")? {
             pack_paths.push(PathBuf::from(val));
             i += step;
@@ -1607,6 +1736,9 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         } else if let Some((val, step)) = take_flag_value(args, i, "--new-pack")? {
             new_pack_paths.push(PathBuf::from(val));
             i += step;
+        } else if args[i] == "--no-bundled-packs" {
+            no_bundled_packs = true;
+            i += 1;
         } else if let Some((val, step)) = take_flag_value(args, i, "--allow-anchor-change")? {
             allow_anchor_change.insert(val.to_string());
             i += step;
@@ -1649,7 +1781,8 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let rw_opts = ReweightOptions::new()
         .with_allow_anchor_change(allow_anchor_change)
         .with_trust_sample_names(trust_sample_names)
-        .with_allow_sumw_change(allow_sumw_change);
+        .with_allow_sumw_change(allow_sumw_change)
+        .with_match_by(match_by);
 
     let plan = match (old_schema.as_deref(), new_schema.as_deref()) {
         (Some("xsec-lock/0"), Some("xsec-lock/0")) => {
@@ -1659,8 +1792,16 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             all_old_packs.extend(old_pack_paths.iter().cloned());
             let mut all_new_packs = pack_paths.clone();
             all_new_packs.extend(new_pack_paths.iter().cloned());
-            let old_reg = resolve_lock_registry_if_needed(&[&old_lock], &all_old_packs)?;
-            let new_reg = resolve_lock_registry_if_needed(&[&new_lock], &all_new_packs)?;
+            let old_reg = resolve_lock_registry_if_needed_with_options(
+                &[&old_lock],
+                &all_old_packs,
+                !no_bundled_packs,
+            )?;
+            let new_reg = resolve_lock_registry_if_needed_with_options(
+                &[&new_lock],
+                &all_new_packs,
+                !no_bundled_packs,
+            )?;
             plan_reweight_with_options(
                 &old_lock,
                 &new_lock,
@@ -1730,14 +1871,18 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 // ============================================================================
 
 fn cmd_diff(args: &[String], io: &mut CliIo<'_>) -> CliResult {
+    const USAGE: &str = "Usage: hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json] [--match-by name|dataset] [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--no-bundled-packs] [--exit-code]";
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
-        return io.out_line(
-            "Usage: hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json] [--exit-code]",
-        );
+        return io.out_line(USAGE);
     }
 
     let mut pos = Vec::new();
     let mut fmt = DiffFormat::Text;
+    let mut match_by = MatchMode::Name;
+    let mut pack_paths: Vec<PathBuf> = Vec::new();
+    let mut old_pack_paths: Vec<PathBuf> = Vec::new();
+    let mut new_pack_paths: Vec<PathBuf> = Vec::new();
+    let mut no_bundled_packs = false;
     let mut exit_code = false;
     let mut i = 0;
     while i < args.len() {
@@ -1754,13 +1899,26 @@ fn cmd_diff(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 }
             };
             i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--match-by")? {
+            match_by = parse_match_mode(val)?;
+            i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--pack")? {
+            pack_paths.push(PathBuf::from(val));
+            i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--old-pack")? {
+            old_pack_paths.push(PathBuf::from(val));
+            i += step;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--new-pack")? {
+            new_pack_paths.push(PathBuf::from(val));
+            i += step;
+        } else if args[i] == "--no-bundled-packs" {
+            no_bundled_packs = true;
+            i += 1;
         } else if args[i] == "--exit-code" {
             exit_code = true;
             i += 1;
         } else if matches!(args[i].as_str(), "-h" | "--help") {
-            return io.out_line(
-                "Usage: hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json] [--exit-code]",
-            );
+            return io.out_line(USAGE);
         } else if args[i].starts_with('-') {
             return Err(format!("unknown option '{}' for 'diff'", args[i]).into());
         } else {
@@ -1770,15 +1928,25 @@ fn cmd_diff(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     }
 
     if pos.len() != 2 {
-        return Err(
-            "usage: hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json] [--exit-code]"
-                .into(),
-        );
+        return Err(USAGE.into());
     }
 
     let old = read_lock_file(&pos[0])?;
     let new = read_lock_file(&pos[1])?;
-    let diff = diff_locks(&old, &new);
+    if !old_pack_paths.is_empty() || !pack_paths.is_empty() || no_bundled_packs {
+        let mut all_old = pack_paths.clone();
+        all_old.extend(old_pack_paths.iter().cloned());
+        let old_reg = build_registry_with_options(&all_old, !no_bundled_packs)?;
+        old.verify_lock_packs(&old_reg)?;
+    }
+    if !new_pack_paths.is_empty() || !pack_paths.is_empty() || no_bundled_packs {
+        let mut all_new = pack_paths.clone();
+        all_new.extend(new_pack_paths.iter().cloned());
+        let new_reg = build_registry_with_options(&all_new, !no_bundled_packs)?;
+        new.verify_lock_packs(&new_reg)?;
+    }
+
+    let diff = diff_locks_with_options(&old, &new, match_by)?;
     let rendered = diff.format(fmt)?;
     write_trailing_newline(&rendered, io)?;
     if exit_code && !diff.is_empty() {
@@ -1793,7 +1961,7 @@ fn cmd_diff(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 
 fn print_export_usage(io: &mut CliIo<'_>) -> CliResult {
     io.out_line("Usage:")?;
-    io.out_line("  hep-xsec export <lock_or_ledger.json> --format json|csv|correctionlib|combine|combine-datacard|fig [--pack <path> ...] [--bin-name <ch>] [--signal <name> ...] [--datacard] [--allow-partial] [-o <path>]")?;
+    io.out_line("  hep-xsec export <lock_or_ledger.json> --format json|csv|correctionlib|combine|combine-datacard|fig [--pack <path> ...] [--bin-name <ch>] [--signal <name> ...] [--datacard] [--era-bins] [--process-map <SAMPLE=PROC> ...] [--nuisance-only] [--nuisance-preset default|cms-run3|lhchwg] [--rename-nuisance <OLD=NEW> ...] [--allow-partial] [-o <path>]")?;
     io.out_line("  hep-xsec export --format fig --process <proc> --sqrt-s <TeV> [--param k=v ...] [--scan-axis <axis>] [--unit pb|fb|nb|mb] [--experiment <name>] [--status <text>] [--log-x] [--no-log-y] [--no-split-components] [--x-range <min:max>] [--y-range <min:max>] [--ratio-pad] [--title <text>] [--lumi-label <text>] [--pack <path> ...] [-o <path>]")
 }
 
@@ -1833,6 +2001,12 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let mut bin_name: Option<String> = None;
     let mut signal_processes: Vec<String> = Vec::new();
     let mut datacard_flag = false;
+    let mut era_bins = false;
+    let mut process_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut nuisance_only = false;
+    let mut nuisance_preset = NuisancePreset::Default;
+    let mut nuisance_rename: BTreeMap<String, String> = BTreeMap::new();
+    let mut used_combine_flags: Vec<&'static str> = Vec::new();
 
     // Fig options & process-curve mode
     let mut process_query: Option<String> = None;
@@ -1855,13 +2029,38 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--bin-name")? {
             bin_name = Some(val.to_string());
+            used_combine_flags.push("--bin-name");
             i += step;
         } else if let Some((val, step)) = take_flag_value(args, i, "--signal")? {
             signal_processes.push(val.to_string());
+            used_combine_flags.push("--signal");
             i += step;
         } else if args[i] == "--datacard" {
             datacard_flag = true;
+            used_combine_flags.push("--datacard");
             i += 1;
+        } else if args[i] == "--era-bins" {
+            era_bins = true;
+            used_combine_flags.push("--era-bins");
+            i += 1;
+        } else if let Some((kv, step)) = take_flag_value(args, i, "--process-map")? {
+            let (sample, proc_name) = parse_kv_flag("--process-map", kv, "SAMPLE=PROC")?;
+            process_map.insert(sample, proc_name);
+            used_combine_flags.push("--process-map");
+            i += step;
+        } else if args[i] == "--nuisance-only" {
+            nuisance_only = true;
+            used_combine_flags.push("--nuisance-only");
+            i += 1;
+        } else if let Some((val, step)) = take_flag_value(args, i, "--nuisance-preset")? {
+            nuisance_preset = parse_nuisance_preset(val)?;
+            used_combine_flags.push("--nuisance-preset");
+            i += step;
+        } else if let Some((kv, step)) = take_flag_value(args, i, "--rename-nuisance")? {
+            let (old_n, new_n) = parse_kv_flag("--rename-nuisance", kv, "OLD=NEW")?;
+            nuisance_rename.insert(old_n, new_n);
+            used_combine_flags.push("--rename-nuisance");
+            i += step;
         } else if args[i] == "--allow-partial" {
             allow_partial = true;
             i += 1;
@@ -1962,8 +2161,22 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
         )
         .into());
     }
+    if !matches!(fmt.as_str(), "combine" | "combine-datacard" | "datacard")
+        && !used_combine_flags.is_empty()
+    {
+        return Err(format!(
+            "combine-only option(s) {} are only valid with '--format combine' or '--format combine-datacard'",
+            used_combine_flags.join(", ")
+        )
+        .into());
+    }
 
-    let mut cb_opts = CombineOptions::new();
+    let mut cb_opts = CombineOptions::new()
+        .with_era_bins(era_bins)
+        .with_process_map(process_map)
+        .with_nuisance_only(nuisance_only)
+        .with_nuisance_preset(nuisance_preset)
+        .with_nuisance_rename(nuisance_rename);
     if let Some(ch) = bin_name {
         cb_opts = cb_opts.with_bin_name(ch);
     }
@@ -2059,13 +2272,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             },
             "combine" | "combine-datacard" | "datacard" => {
                 let emit_datacard = datacard_flag || fmt != "combine";
-                if emit_datacard && cb_opts.signal_processes.is_empty() {
-                    return Err(XsecError::ExportError(
-                        "Combine datacard export requires at least one explicit signal process (pass --signal <name>)"
-                            .to_string(),
-                    )
-                    .into());
-                }
+                validate_datacard_signal_requirement(emit_datacard, &cb_opts)?;
                 let cb = match schema.as_deref() {
                     Some("xsec-ledger/0") => {
                         let ledger = NormLedger::from_json_str(&raw)?;
@@ -2975,11 +3182,22 @@ fn parse_table_format(raw: &str) -> CliResult<TableFormat> {
 // Filesystem & Argument Helpers (CLI-only — gated behind #[cfg(feature = "cli")])
 // ============================================================================
 
-fn build_registry(extra_packs: &[PathBuf]) -> CliResult<PackRegistry> {
-    #[cfg(feature = "bundled-packs")]
-    let mut reg = crate::bundled_registry()?;
-    #[cfg(not(feature = "bundled-packs"))]
-    let mut reg = PackRegistry::new();
+fn build_registry_with_options(
+    extra_packs: &[PathBuf],
+    include_bundled: bool,
+) -> CliResult<PackRegistry> {
+    let mut reg = if include_bundled {
+        #[cfg(feature = "bundled-packs")]
+        {
+            crate::bundled_registry()?
+        }
+        #[cfg(not(feature = "bundled-packs"))]
+        {
+            PackRegistry::new()
+        }
+    } else {
+        PackRegistry::new()
+    };
 
     for path in extra_packs {
         let pack = load_pack_from_path(path)?;
@@ -2987,6 +3205,10 @@ fn build_registry(extra_packs: &[PathBuf]) -> CliResult<PackRegistry> {
     }
     reg.check_alias_uniqueness()?;
     Ok(reg)
+}
+
+fn build_registry(extra_packs: &[PathBuf]) -> CliResult<PackRegistry> {
+    build_registry_with_options(extra_packs, true)
 }
 
 fn load_pack_from_path(path: &Path) -> CliResult<Pack> {
@@ -3085,9 +3307,10 @@ fn peek_json_schema(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn resolve_lock_registry_if_needed(
+fn resolve_lock_registry_if_needed_with_options(
     locks: &[&LockFile],
     pack_paths: &[PathBuf],
+    include_bundled: bool,
 ) -> CliResult<Option<PackRegistry>> {
     let has_off_node = locks.iter().any(|lock| {
         lock.payload
@@ -3095,11 +3318,67 @@ fn resolve_lock_registry_if_needed(
             .values()
             .any(|s| !s.exact_node && s.xsec_pb.is_none())
     });
-    if has_off_node || !pack_paths.is_empty() {
-        Ok(Some(build_registry(pack_paths)?))
+    if has_off_node || !pack_paths.is_empty() || !include_bundled {
+        Ok(Some(build_registry_with_options(
+            pack_paths,
+            include_bundled,
+        )?))
     } else {
         Ok(None)
     }
+}
+
+fn resolve_lock_registry_if_needed(
+    locks: &[&LockFile],
+    pack_paths: &[PathBuf],
+) -> CliResult<Option<PackRegistry>> {
+    resolve_lock_registry_if_needed_with_options(locks, pack_paths, true)
+}
+
+fn parse_match_mode(raw: &str) -> CliResult<MatchMode> {
+    match raw.to_ascii_lowercase().as_str() {
+        "name" => Ok(MatchMode::Name),
+        "dataset" => Ok(MatchMode::Dataset),
+        other => Err(format!("invalid --match-by '{other}' (expected name or dataset)").into()),
+    }
+}
+
+fn parse_nuisance_preset(raw: &str) -> CliResult<NuisancePreset> {
+    match raw.to_ascii_lowercase().as_str() {
+        "default" => Ok(NuisancePreset::Default),
+        "cms-run3" | "cms_run3" => Ok(NuisancePreset::CmsRun3),
+        "lhchwg" => Ok(NuisancePreset::Lhchwg),
+        other => Err(format!(
+            "invalid --nuisance-preset '{other}' (expected default, cms-run3, or lhchwg)"
+        )
+        .into()),
+    }
+}
+
+fn parse_kv_flag(flag: &str, raw: &str, placeholder: &str) -> CliResult<(String, String)> {
+    let Some((lhs, rhs)) = raw.split_once('=') else {
+        return Err(format!("{flag} must be formatted as {placeholder}").into());
+    };
+    let lhs = lhs.trim();
+    let rhs = rhs.trim();
+    if lhs.is_empty() || rhs.is_empty() {
+        return Err(format!(
+            "{flag} requires non-empty key and value ({placeholder}), got '{raw}'"
+        )
+        .into());
+    }
+    Ok((lhs.to_string(), rhs.to_string()))
+}
+
+fn validate_datacard_signal_requirement(emit_datacard: bool, opts: &CombineOptions) -> CliResult {
+    if emit_datacard && !opts.nuisance_only && opts.signal_processes.is_empty() {
+        return Err(XsecError::ExportError(
+            "Combine datacard export requires at least one explicit signal process (pass --signal <name>, or --nuisance-only)"
+                .to_string(),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn parse_xsec_unit(raw: &str) -> CliResult<XsecUnit> {
@@ -3181,7 +3460,7 @@ fn print_usage(io: &mut CliIo<'_>) -> CliResult {
         "  hep-xsec explain <process|br> [--sqrt-s <TeV>] [--param k=v ...] [--format text|latex|json] [--pack <path> ...]",
     )?;
     io.out_line(
-        "  hep-xsec explain <lock|ledger|reweight.json> <sample|--sample <name>|--all> [--lock <lock.json>] [--yield] [--old-lock <old.json>] [--new-lock <new.json>] [--format text|latex|json] [--pack <path> ...] [--offline]",
+        "  hep-xsec explain <lock|ledger|reweight.json> <sample|--sample <name>|--all> [--lock <lock.json>] [--yield | --mc-stat] [--old-lock <old.json>] [--new-lock <new.json>] [--old-pack <path> ...] [--new-pack <path> ...] [--format text|latex|json] [--pack <path> ...] [--offline]",
     )?;
     io.out_line("  hep-xsec about [--json] [--pack <path> ...]")?;
     io.out_line(
@@ -3191,13 +3470,13 @@ fn print_usage(io: &mut CliIo<'_>) -> CliResult {
         "  hep-xsec ledger <ledger.toml|json> --lock <xsec.lock.json> [--pack <path> ...] [--strict] [--canonical] [-o <ledger.lock.json>|-] [--json-report <lint.json>]",
     )?;
     io.out_line(
-        "  hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--format text|json|csv|correctionlib] [--allow-partial] [--allow-anchor-change <sample> ...] [--trust-sample-names] [--allow-sumw-change] [--report-only] [-o <path>]",
+        "  hep-xsec reweight <old.lock_or_ledger.json> <new.lock_or_ledger.json> [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--no-bundled-packs] [--match-by name|dataset] [--format text|json|csv|correctionlib] [--allow-partial] [--allow-anchor-change <sample> ...] [--trust-sample-names] [--allow-sumw-change] [--report-only] [-o <path>]",
     )?;
     io.out_line(
-        "  hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json] [--exit-code]",
+        "  hep-xsec diff <old.lock.json> <new.lock.json> [--format text|markdown|json] [--match-by name|dataset] [--pack <path> ...] [--old-pack <path> ...] [--new-pack <path> ...] [--no-bundled-packs] [--exit-code]",
     )?;
     io.out_line(
-        "  hep-xsec export <lock_or_ledger.json> --format json|csv|correctionlib|combine|combine-datacard|fig [--pack <path> ...] [--process <proc> --sqrt-s <TeV> ...] [--x-range <min:max>] [--y-range <min:max>] [--ratio-pad] [--bin-name <ch>] [--signal <name> ...] [-o <path>]",
+        "  hep-xsec export <lock_or_ledger.json> --format json|csv|correctionlib|combine|combine-datacard|fig [--pack <path> ...] [--process <proc> --sqrt-s <TeV> ...] [--x-range <min:max>] [--y-range <min:max>] [--ratio-pad] [--bin-name <ch>] [--signal <name> ...] [--era-bins] [--process-map <SAMPLE=PROC> ...] [--nuisance-only] [--nuisance-preset default|cms-run3|lhchwg] [--rename-nuisance <OLD=NEW> ...] [-o <path>]",
     )?;
     io.out_line("  hep-xsec table <xsec.lock.json> --format latex|markdown [--group-by era|process|none] [--units pb|fb|auto] [--rounding sigfig|pdg] [--siunitx] [--longtable] [--provenance-appendix] [--caption <text>] [--bib <refs.bib>] [-o <path>] [--pack <path> ...] [--offline]")?;
     io.out_line(
@@ -3366,7 +3645,7 @@ generator = { xsec_pb = 97.5, source = "genxsec", matching = "none" }
 [[sample]]
 name = "WpH_125"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:wph"
+process = "lhc-higgs-wg@interim-2024:wph"
 params = { m_h = 125.0 }
 generator = { xsec_pb = 0.89, source = "genxsec", matching = "none" }
 "#,
@@ -4521,6 +4800,566 @@ n_events_raw = 50000
             "-0.1",
         ]);
         assert_eq!(rc, 1);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cli_v03_parsers_and_nuisance_only_guard() {
+        assert_eq!(parse_match_mode("name").unwrap(), MatchMode::Name);
+        assert_eq!(parse_match_mode("dataset").unwrap(), MatchMode::Dataset);
+        assert_eq!(parse_match_mode("DATASET").unwrap(), MatchMode::Dataset);
+        assert!(parse_match_mode("invalid").is_err());
+
+        assert_eq!(
+            parse_nuisance_preset("default").unwrap(),
+            NuisancePreset::Default
+        );
+        assert_eq!(
+            parse_nuisance_preset("cms-run3").unwrap(),
+            NuisancePreset::CmsRun3
+        );
+        assert_eq!(
+            parse_nuisance_preset("cms_run3").unwrap(),
+            NuisancePreset::CmsRun3
+        );
+        assert_eq!(
+            parse_nuisance_preset("lhchwg").unwrap(),
+            NuisancePreset::Lhchwg
+        );
+        assert!(parse_nuisance_preset("unknown").is_err());
+
+        assert_eq!(
+            parse_kv_flag("--process-map", "TT_22=ttbar", "SAMPLE=PROC").unwrap(),
+            ("TT_22".to_string(), "ttbar".to_string())
+        );
+        assert!(parse_kv_flag("--process-map", "no_equals", "SAMPLE=PROC").is_err());
+        assert!(parse_kv_flag("--process-map", "=rhs", "SAMPLE=PROC").is_err());
+        assert!(parse_kv_flag("--process-map", "lhs=", "SAMPLE=PROC").is_err());
+
+        // --nuisance-only does NOT require --signal on combine-datacard.
+        let opts_no_sig = CombineOptions::new();
+        assert!(validate_datacard_signal_requirement(true, &opts_no_sig).is_err());
+        assert!(validate_datacard_signal_requirement(false, &opts_no_sig).is_ok());
+        let opts_nuis_only = CombineOptions::new().with_nuisance_only(true);
+        assert!(validate_datacard_signal_requirement(true, &opts_nuis_only).is_ok());
+    }
+
+    #[cfg(feature = "bundled-packs")]
+    #[test]
+    fn cli_v03_flags_supersession_scope_mc_stat_and_dual_pack_explain() {
+        let base = env::temp_dir().join(format!(
+            "hep-xsec-cli-v03-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        // 1. Help text covers all v0.3 flags.
+        let (rc, top_help, _) = run_captured(&["--help"]);
+        assert_eq!(rc, 0);
+        for flag in [
+            "--era-bins",
+            "--process-map",
+            "--nuisance-only",
+            "--nuisance-preset",
+            "--rename-nuisance",
+            "--match-by",
+            "--old-pack",
+            "--new-pack",
+            "--mc-stat",
+        ] {
+            assert!(top_help.contains(flag), "missing {flag} in --help");
+        }
+
+        // 2. packs list / packs show / about surface supersession_scope in text & JSON.
+        let (rc, list_txt, err) = run_captured(&["packs", "list"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(list_txt.contains("scope: processes_only"), "{list_txt}");
+
+        let (rc, list_json, err) = run_captured(&["packs", "list", "--json"]);
+        assert_eq!(rc, 0, "{err}");
+        let list_val: serde_json::Value = serde_json::from_str(&list_json).unwrap();
+        let yr4_item = list_val
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "lhc-higgs-wg" && p["edition"] == "yr4")
+            .unwrap();
+        assert_eq!(yr4_item["supersession_scope"], "processes_only");
+        let top_item = list_val
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "lhc-top" && p["edition"] == "2026.12")
+            .unwrap();
+        assert!(top_item["supersession_scope"].is_null());
+
+        let (rc, show_txt, err) = run_captured(&["packs", "show", "lhc-higgs-wg@yr4"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(show_txt.contains("scope: processes_only"), "{show_txt}");
+
+        let (rc, about_txt, err) = run_captured(&["about"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(about_txt.contains("scope: processes_only"), "{about_txt}");
+
+        let (rc, about_json, err) = run_captured(&["about", "--json"]);
+        assert_eq!(rc, 0, "{err}");
+        let about_val: serde_json::Value = serde_json::from_str(&about_json).unwrap();
+        let about_yr4 = about_val["packs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "lhc-higgs-wg" && p["edition"] == "yr4")
+            .unwrap();
+        assert_eq!(about_yr4["supersession_scope"], "processes_only");
+
+        // 3. Custom packs v1 & v2 for diff --old-pack/--new-pack, reweight --match-by, explain --old-pack/--new-pack.
+        let pack_old = base.join("custom_v1.toml");
+        let pack_new = base.join("custom_v2.toml");
+        let pack_tampered = base.join("custom_v1_tampered.toml");
+        fs::write(
+            &pack_old,
+            r#"
+schema  = "xsec-pack/0"
+id      = "dual-test"
+edition = "2026.01"
+license = "CC0-1.0"
+[[source]]
+key = "Dual:2026"
+[[process]]
+id         = "sig"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nlo", label = "NLO" }
+source     = "Dual:2026"
+origin     = { kind = "transcribed", locator = "Table 1", printed = "10.0 pb" }
+unit       = "pb"
+value      = 10.0
+unc        = { kind = "rel", total_rule = "quadrature", scale = { down = 0.04, up = 0.05, correlation = "dual_scale" } }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            &pack_new,
+            r#"
+schema  = "xsec-pack/0"
+id      = "dual-test"
+edition = "2026.02"
+license = "CC0-1.0"
+[[source]]
+key = "Dual:2026"
+[[process]]
+id         = "sig"
+sqrt_s_tev = 13.6
+cc         = "self"
+order      = { qcd = "nnlo", label = "NNLO" }
+source     = "Dual:2026"
+origin     = { kind = "transcribed", locator = "Table 2", printed = "11.0 pb" }
+unit       = "pb"
+value      = 11.0
+unc        = { kind = "rel", total_rule = "quadrature", scale = { down = 0.03, up = 0.04, correlation = "dual_scale" } }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            &pack_tampered,
+            fs::read_to_string(&pack_old)
+                .unwrap()
+                .replace("value      = 10.0", "value      = 10.5"),
+        )
+        .unwrap();
+
+        let m_old = base.join("m_old.toml");
+        let m_new = base.join("m_new.toml");
+        let lock_old = base.join("old.lock.json");
+        let lock_new = base.join("new.lock.json");
+        fs::write(
+            &m_old,
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Sig_22EE"
+dataset = "/Sig/Run3Summer22EE/NANOAODSIM"
+campaign = "Summer22EE"
+process = "dual-test@2026.01:sig"
+generator = { xsec_pb = 9.9, source = "genxsec", matching = "none" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            &m_new,
+            r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "Sig_22EE"
+dataset = "/Sig/Run3Summer22EE/NANOAODSIM"
+campaign = "Summer22EE"
+process = "dual-test@2026.02:sig"
+generator = { xsec_pb = 9.9, source = "genxsec", matching = "none" }
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run_captured(&[
+                "lock",
+                m_old.to_str().unwrap(),
+                "--pack",
+                pack_old.to_str().unwrap(),
+                "-o",
+                lock_old.to_str().unwrap(),
+            ])
+            .0,
+            0
+        );
+        assert_eq!(
+            run_captured(&[
+                "lock",
+                m_new.to_str().unwrap(),
+                "--pack",
+                pack_new.to_str().unwrap(),
+                "-o",
+                lock_new.to_str().unwrap(),
+            ])
+            .0,
+            0
+        );
+
+        // diff with --match-by dataset + --old-pack + --new-pack + --no-bundled-packs succeeds
+        let (rc, diff_out, err) = run_captured(&[
+            "diff",
+            lock_old.to_str().unwrap(),
+            lock_new.to_str().unwrap(),
+            "--match-by",
+            "dataset",
+            "--old-pack",
+            pack_old.to_str().unwrap(),
+            "--new-pack",
+            pack_new.to_str().unwrap(),
+            "--no-bundled-packs",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(diff_out.contains("Sig_22EE"), "{diff_out}");
+
+        // diff with tampered --old-pack fails pack verification loudly
+        let (rc, _, err) = run_captured(&[
+            "diff",
+            lock_old.to_str().unwrap(),
+            lock_new.to_str().unwrap(),
+            "--old-pack",
+            pack_tampered.to_str().unwrap(),
+            "--new-pack",
+            pack_new.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("digest mismatch"), "{err}");
+
+        // diff rejects invalid --match-by
+        let (rc, _, err) = run_captured(&[
+            "diff",
+            lock_old.to_str().unwrap(),
+            lock_new.to_str().unwrap(),
+            "--match-by",
+            "bogus",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--match-by"), "{err}");
+
+        // reweight with --match-by dataset + --old-pack + --new-pack
+        let rw_json = base.join("rw.json");
+        let (rc, _, err) = run_captured(&[
+            "reweight",
+            lock_old.to_str().unwrap(),
+            lock_new.to_str().unwrap(),
+            "--match-by",
+            "dataset",
+            "--old-pack",
+            pack_old.to_str().unwrap(),
+            "--new-pack",
+            pack_new.to_str().unwrap(),
+            "--format",
+            "json",
+            "-o",
+            rw_json.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+
+        // reweight rejects invalid --match-by
+        let (rc, _, err) = run_captured(&[
+            "reweight",
+            lock_old.to_str().unwrap(),
+            lock_new.to_str().unwrap(),
+            "--match-by",
+            "bogus",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--match-by"), "{err}");
+
+        // Verify resolve_reweight_explain_registries builds separate old/new registries
+        // cleanly (even before core dual-registry stub is replaced on merge).
+        let old_lock_obj = read_lock_file(&lock_old).unwrap();
+        let new_lock_obj = read_lock_file(&lock_new).unwrap();
+        let (sep_old_reg, sep_new_reg) = resolve_reweight_explain_registries(
+            Some(&old_lock_obj),
+            Some(&new_lock_obj),
+            &[],
+            std::slice::from_ref(&pack_old),
+            std::slice::from_ref(&pack_new),
+            false,
+        )
+        .unwrap();
+        assert!(sep_old_reg
+            .as_ref()
+            .unwrap()
+            .get_pack("dual-test", "2026.01")
+            .is_some());
+        assert!(sep_old_reg
+            .as_ref()
+            .unwrap()
+            .get_pack("dual-test", "2026.02")
+            .is_none());
+        assert!(sep_new_reg
+            .as_ref()
+            .unwrap()
+            .get_pack("dual-test", "2026.02")
+            .is_some());
+        assert!(sep_new_reg
+            .as_ref()
+            .unwrap()
+            .get_pack("dual-test", "2026.01")
+            .is_none());
+
+        // Missing --old-pack / --new-pack fails cleanly unless --offline is passed.
+        assert!(resolve_reweight_explain_registries(
+            Some(&old_lock_obj),
+            Some(&new_lock_obj),
+            &[],
+            &[],
+            std::slice::from_ref(&pack_new),
+            false,
+        )
+        .is_err());
+
+        // explain reweight with --old-pack and --new-pack (single & --all; include pack_old on
+        // new side too so test passes both on the b732a10 contract stub and after Wave 1 merge)
+        let (rc, rw_exp, err) = run_captured(&[
+            "explain",
+            rw_json.to_str().unwrap(),
+            "Sig_22EE",
+            "--old-lock",
+            lock_old.to_str().unwrap(),
+            "--new-lock",
+            lock_new.to_str().unwrap(),
+            "--old-pack",
+            pack_old.to_str().unwrap(),
+            "--new-pack",
+            pack_old.to_str().unwrap(),
+            "--new-pack",
+            pack_new.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(rw_exp.contains("check: recomputed"), "{rw_exp}");
+
+        let (rc, rw_exp_all, err) = run_captured(&[
+            "explain",
+            rw_json.to_str().unwrap(),
+            "--all",
+            "--old-lock",
+            lock_old.to_str().unwrap(),
+            "--new-lock",
+            lock_new.to_str().unwrap(),
+            "--old-pack",
+            pack_old.to_str().unwrap(),
+            "--new-pack",
+            pack_old.to_str().unwrap(),
+            "--new-pack",
+            pack_new.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(rw_exp_all.contains("check: recomputed"), "{rw_exp_all}");
+
+        // explain rejects --old-pack on a lockfile
+        let (rc, _, err) = run_captured(&[
+            "explain",
+            lock_old.to_str().unwrap(),
+            "Sig_22EE",
+            "--old-pack",
+            pack_old.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--old-pack"), "{err}");
+
+        // 4. Ledger with sum_gen_weights_sq -> explain --mc-stat (with & without --lock, single & --all)
+        let lo = read_lock_file(&lock_old).unwrap();
+        let led_in = base.join("led_mcstat.toml");
+        let led_out = base.join("led_mcstat.json");
+        fs::write(
+            &led_in,
+            format!(
+                r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Summer22EE]
+lumi = 26.67
+unit = "inv_fb"
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "Sig_22EE"
+era = "Summer22EE"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+sum_gen_weights_sq = 12500.0
+"#,
+                lo.lock_sha256
+            ),
+        )
+        .unwrap();
+        let (rc, _, err) = run_captured(&[
+            "ledger",
+            led_in.to_str().unwrap(),
+            "--lock",
+            lock_old.to_str().unwrap(),
+            "-o",
+            led_out.to_str().unwrap(),
+        ]);
+        assert_eq!(rc, 0, "{err}");
+
+        // explain --mc-stat without --lock works cleanly
+        let (rc, mc_out, err) = run_captured(&[
+            "explain",
+            led_out.to_str().unwrap(),
+            "Sig_22EE",
+            "--mc-stat",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(mc_out.contains("mc_stat_yield"), "{mc_out}");
+        assert!(mc_out.contains("check: recomputed"), "{mc_out}");
+
+        // explain --mc-stat with --lock + --pack + --all works cleanly
+        let (rc, mc_all, err) = run_captured(&[
+            "explain",
+            led_out.to_str().unwrap(),
+            "--lock",
+            lock_old.to_str().unwrap(),
+            "--pack",
+            pack_old.to_str().unwrap(),
+            "--all",
+            "--mc-stat",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(mc_all.contains("mc_stat_yield"), "{mc_all}");
+
+        // explain rejects combining --yield and --mc-stat
+        let (rc, _, err) = run_captured(&[
+            "explain",
+            led_out.to_str().unwrap(),
+            "Sig_22EE",
+            "--yield",
+            "--mc-stat",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--mc-stat"), "{err}");
+
+        // explain rejects --mc-stat on lockfile and reweight plan
+        let (rc, _, err) = run_captured(&[
+            "explain",
+            lock_old.to_str().unwrap(),
+            "Sig_22EE",
+            "--mc-stat",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--mc-stat"), "{err}");
+
+        let (rc, _, err) = run_captured(&[
+            "explain",
+            rw_json.to_str().unwrap(),
+            "Sig_22EE",
+            "--mc-stat",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--mc-stat"), "{err}");
+
+        // 5. export Combine v0.3 flags (accepted on combine / combine-datacard, rejected on json & malformed values)
+        let (rc, cb_json, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine",
+            "--era-bins",
+            "--process-map",
+            "Sig_22EE=sig",
+            "--nuisance-only",
+            "--nuisance-preset",
+            "cms-run3",
+            "--rename-nuisance",
+            "xsec_dual_scale=QCDscale_sig",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(serde_json::from_str::<serde_json::Value>(&cb_json).is_ok());
+
+        let (rc, cb_card, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine-datacard",
+            "--nuisance-preset",
+            "cms_run3",
+            "--signal",
+            "Sig_22EE",
+        ]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(cb_card.contains("lnN"), "{cb_card}");
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine",
+            "--nuisance-preset",
+            "bogus",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--nuisance-preset"), "{err}");
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine",
+            "--process-map",
+            "badformat",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--process-map"), "{err}");
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "combine",
+            "--rename-nuisance",
+            "badformat",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("--rename-nuisance"), "{err}");
+
+        let (rc, _, err) = run_captured(&[
+            "export",
+            led_out.to_str().unwrap(),
+            "--format",
+            "json",
+            "--era-bins",
+        ]);
+        assert_eq!(rc, 1);
+        assert!(err.contains("combine-only"), "{err}");
 
         let _ = fs::remove_dir_all(&base);
     }

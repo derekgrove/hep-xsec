@@ -7,13 +7,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hep_xsec::cli::{about_json_value, run_cli_args};
-use hep_xsec::diff::{diff_locks, DiffFormat};
+use hep_xsec::diff::{diff_locks_with_options, DiffFormat};
 use hep_xsec::export::{
     build_combine_from_ledger, build_combine_from_lock, export_bibtex, export_combine_datacard,
     export_combine_json, export_correctionlib_ledger, export_correctionlib_lock,
     export_correctionlib_reweight, export_fig_lock, export_fig_process_curve, export_ledger_csv,
     export_ledger_json, export_table_resolved, CombineOptions, FigOptions, LatexGroupBy,
-    LatexOptions, LatexRounding, LatexTableFormat, LatexUnits,
+    LatexOptions, LatexRounding, LatexTableFormat, LatexUnits, NuisancePreset,
 };
 use hep_xsec::import::{audit_table_against_lock_full, check_table_str, TableFormat};
 use hep_xsec::provenance::{Derivation, DerivedOp, ExplainReport, UncDerivation};
@@ -21,14 +21,15 @@ use hep_xsec::{
     build_ledger, build_lock, export, plan_ledger_reweight_with_options,
     plan_reweight_with_options, AnalysisManifest, AsymRel, CorrelatedYieldShift, CrossSection,
     LedgerManifest, LedgerOptions, LedgerSample, LintDiagnostic, LintLevel, LintReport, LockFile,
-    LockOptions, LockedSample, LookupOutcome, NormLedger, Pack, PackRegistry, ProvenanceSumTerm,
-    ReweightEntry, ReweightKind, ReweightOptions, ReweightPlan, ReweightStatus, SignedNormPolicy,
-    SqrtSGeV, SuppressedLint, TheoryUnc, TotalRule, UncComponent, XsecError, XsecUnit, YieldShift,
+    LockOptions, LockedSample, LookupOutcome, MatchMode, NormLedger, Pack, PackRegistry,
+    ProvenanceSumTerm, ReweightEntry, ReweightKind, ReweightOptions, ReweightPlan, ReweightStatus,
+    SignedNormPolicy, SqrtSGeV, SupersessionScope, SuppressedLint, TheoryUnc, TotalRule,
+    UncComponent, XsecError, XsecUnit, YieldShift,
 };
 use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyAny, PyDict, PyList, PyTuple, PyType};
+use pyo3::types::{PyAny, PyDict, PyList, PyMapping, PyTuple, PyType};
 
 // ============================================================================
 // Exception Hierarchy (zero unsafe, inherits from ValueError / KeyError)
@@ -479,7 +480,50 @@ fn derived_op_str(op: DerivedOp) -> &'static str {
         DerivedOp::OneMinus => "one_minus",
         DerivedOp::Ratio => "ratio",
         DerivedOp::LinearPlusQuadrature => "linear_plus_quadrature",
+        DerivedOp::Sqrt => "sqrt",
         _ => "derived",
+    }
+}
+
+fn supersession_scope_str(scope: &SupersessionScope) -> &'static str {
+    match scope {
+        SupersessionScope::All => "all",
+        SupersessionScope::ProcessesOnly => "processes_only",
+        SupersessionScope::BranchingRatiosOnly => "branching_ratios_only",
+        SupersessionScope::Scoped { .. } => "scoped",
+        _ => "unknown",
+    }
+}
+
+fn parse_supersession_scope(raw: &str) -> PyResult<SupersessionScope> {
+    match raw.to_ascii_lowercase().as_str() {
+        "all" => Ok(SupersessionScope::All),
+        "processes_only" => Ok(SupersessionScope::ProcessesOnly),
+        "branching_ratios_only" => Ok(SupersessionScope::BranchingRatiosOnly),
+        other => Err(invalid_value_err(format!(
+            "invalid supersession scope '{other}' (expected 'all', 'processes_only', or 'branching_ratios_only')"
+        ))),
+    }
+}
+
+fn parse_match_mode(raw: &str) -> PyResult<MatchMode> {
+    match raw.to_ascii_lowercase().as_str() {
+        "name" => Ok(MatchMode::Name),
+        "dataset" => Ok(MatchMode::Dataset),
+        other => Err(invalid_value_err(format!(
+            "invalid match_by '{other}' (expected 'name' or 'dataset')"
+        ))),
+    }
+}
+
+fn parse_nuisance_preset(raw: &str) -> PyResult<NuisancePreset> {
+    match raw.to_ascii_lowercase().as_str() {
+        "default" => Ok(NuisancePreset::Default),
+        "cms-run3" | "cms_run3" => Ok(NuisancePreset::CmsRun3),
+        "lhchwg" => Ok(NuisancePreset::Lhchwg),
+        other => Err(invalid_value_err(format!(
+            "invalid nuisance_preset '{other}' (expected 'default', 'cms-run3', or 'lhchwg')"
+        ))),
     }
 }
 
@@ -520,12 +564,112 @@ fn parse_xsec_unit(raw: &str) -> PyResult<XsecUnit> {
     }
 }
 
-fn build_combine_options(bin_name: &str, signal_processes: Option<Vec<String>>) -> CombineOptions {
-    let mut opts = CombineOptions::new().with_bin_name(bin_name);
+fn extract_str_map(obj: Option<&Bound<'_, PyAny>>) -> PyResult<Option<BTreeMap<String, String>>> {
+    let Some(any) = obj else {
+        return Ok(None);
+    };
+    let mapping = any.cast::<PyMapping>()?;
+    let items = mapping.items()?;
+    let mut out = BTreeMap::new();
+    for entry in items.iter() {
+        let (k, v): (String, String) = entry.extract()?;
+        out.insert(k, v);
+    }
+    Ok(Some(out))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_combine_options(
+    bin_name: &str,
+    signal_processes: Option<Vec<String>>,
+    process_map: Option<&Bound<'_, PyAny>>,
+    era_bins: bool,
+    nuisance_only: bool,
+    nuisance_preset: &str,
+    nuisance_rename: Option<&Bound<'_, PyAny>>,
+) -> PyResult<CombineOptions> {
+    let preset = parse_nuisance_preset(nuisance_preset)?;
+    let mut opts = CombineOptions::new()
+        .with_bin_name(bin_name)
+        .with_era_bins(era_bins)
+        .with_nuisance_only(nuisance_only)
+        .with_nuisance_preset(preset);
     if let Some(signals) = signal_processes {
         opts = opts.with_signal_processes(signals);
     }
-    opts
+    if let Some(pmap) = extract_str_map(process_map)? {
+        opts = opts.with_process_map(pmap);
+    }
+    if let Some(renames) = extract_str_map(nuisance_rename)? {
+        opts = opts.with_nuisance_rename(renames);
+    }
+    Ok(opts)
+}
+
+// ============================================================================
+// Thread-safe one-time `XsecLintWarning` cache for unpinned edition auto-resolution
+// ============================================================================
+
+static AUTO_RESOLVE_WARNED: OnceLock<RwLock<BTreeSet<(String, String, String)>>> = OnceLock::new();
+
+fn auto_resolve_warned_set() -> &'static RwLock<BTreeSet<(String, String, String)>> {
+    AUTO_RESOLVE_WARNED.get_or_init(|| RwLock::new(BTreeSet::new()))
+}
+
+struct AutoResolveWarningInfo {
+    query: String,
+    pack_id: String,
+    edition: String,
+    slug: String,
+    auto_resolved_from: Vec<String>,
+}
+
+fn maybe_warn_auto_resolved(py: Python<'_>, info: Option<AutoResolveWarningInfo>) -> PyResult<()> {
+    let Some(info) = info else {
+        return Ok(());
+    };
+    if info.auto_resolved_from.is_empty() {
+        return Ok(());
+    }
+    let key = (
+        info.query.clone(),
+        info.pack_id.clone(),
+        info.edition.clone(),
+    );
+    {
+        let set = auto_resolve_warned_set()
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("auto-resolve warning cache poisoned"))?;
+        if set.contains(&key) {
+            return Ok(());
+        }
+    }
+    let inserted = {
+        let mut set = auto_resolve_warned_set()
+            .write()
+            .map_err(|_| PyRuntimeError::new_err("auto-resolve warning cache poisoned"))?;
+        set.insert(key)
+    };
+    if !inserted {
+        return Ok(());
+    }
+    let msg = format!(
+        "XS025 (EDITION_AUTO_RESOLVED): unpinned query '{}' auto-resolved to {}@{}:{} (filtered superseded edition(s): {}); pin '{}@{}:{}' to silence this warning",
+        info.query,
+        info.pack_id,
+        info.edition,
+        info.slug,
+        info.auto_resolved_from.join(", "),
+        info.pack_id,
+        info.edition,
+        info.slug
+    );
+    let exc = exceptions(py)?;
+    let warnings_mod = py.import("warnings")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("stacklevel", 2)?;
+    warnings_mod.call_method("warn", (msg, exc.lint_warning.bind(py)), Some(&kwargs))?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1199,6 +1343,7 @@ fn lookup_outcome_to_py(out: LookupOutcome<'_>) -> PyResult<PyLookupResult> {
         refs: vec![source.clone()],
         source,
         provenance: PyProvenance { inner: report },
+        auto_resolved_from: out.auto_resolved_from,
     })
 }
 
@@ -1647,6 +1792,8 @@ struct PyLookupResult {
     refs: Vec<String>,
     #[pyo3(get)]
     provenance: PyProvenance,
+    #[pyo3(get)]
+    auto_resolved_from: Vec<String>,
 }
 
 #[pymethods]
@@ -1698,6 +1845,10 @@ impl PyLookupResult {
         h.write_json(
             &serde_json::to_value(&self.provenance.inner).unwrap_or(serde_json::Value::Null),
         );
+        h.write_u64(self.auto_resolved_from.len() as u64);
+        for item in &self.auto_resolved_from {
+            h.write_str(item);
+        }
         h.finish_isize()
     }
 
@@ -1720,6 +1871,7 @@ impl PyLookupResult {
             "source": self.source,
             "refs": self.refs,
             "provenance": self.provenance.inner,
+            "auto_resolved_from": self.auto_resolved_from,
         });
         let payload = serde_json::to_string(&val).map_err(|e| invalid_value_err(e.to_string()))?;
         reduce_via_json(py, "LookupResult", payload)
@@ -1733,11 +1885,24 @@ impl PyLookupResult {
     }
 }
 
-/// Validated `xsec-pack/0` physics reference bundle.
+/// Validated `xsec-pack/0` physics reference bundle (thread-safe under free-threaded CPython).
 #[pyclass(frozen, module = "hep_xsec._hep_xsec", name = "Pack")]
-#[derive(Clone)]
 struct PyPack {
-    inner: Pack,
+    inner: RwLock<Pack>,
+}
+
+impl PyPack {
+    fn read_guard(&self) -> PyResult<RwLockReadGuard<'_, Pack>> {
+        self.inner
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Pack lock poisoned"))
+    }
+
+    fn write_guard(&self) -> PyResult<RwLockWriteGuard<'_, Pack>> {
+        self.inner
+            .write()
+            .map_err(|_| PyRuntimeError::new_err("Pack lock poisoned"))
+    }
 }
 
 #[pymethods]
@@ -1752,7 +1917,9 @@ impl PyPack {
         let table_map = tables.unwrap_or_default();
         let pack = Pack::from_toml_str(toml_str, |name| table_map.get(name).map(String::as_str))
             .map_err(map_err)?;
-        Ok(Self { inner: pack })
+        Ok(Self {
+            inner: RwLock::new(pack),
+        })
     }
 
     #[classmethod]
@@ -1765,60 +1932,88 @@ impl PyPack {
         let table_map = tables.unwrap_or_default();
         let pack = Pack::from_json_str(json_str, |name| table_map.get(name).map(String::as_str))
             .map_err(map_err)?;
-        Ok(Self { inner: pack })
+        Ok(Self {
+            inner: RwLock::new(pack),
+        })
     }
 
     /// Load a TOML or JSON pack file, resolving any referenced sibling CSV tables relative to its parent directory.
     #[classmethod]
     fn from_file(_cls: &Bound<'_, PyType>, path: PathBuf) -> PyResult<Self> {
         Ok(Self {
-            inner: load_pack_from_file(&path)?,
+            inner: RwLock::new(load_pack_from_file(&path)?),
         })
     }
 
     #[getter]
-    fn id(&self) -> &str {
-        &self.inner.id
+    fn id(&self) -> PyResult<String> {
+        Ok(self.read_guard()?.id.clone())
     }
 
     #[getter]
-    fn edition(&self) -> &str {
-        &self.inner.edition
+    fn edition(&self) -> PyResult<String> {
+        Ok(self.read_guard()?.edition.clone())
     }
 
     #[getter]
-    fn license(&self) -> &str {
-        &self.inner.license
+    fn license(&self) -> PyResult<String> {
+        Ok(self.read_guard()?.license.clone())
     }
 
     #[getter]
-    fn content_sha256(&self) -> &str {
-        &self.inner.content_sha256
+    fn content_sha256(&self) -> PyResult<String> {
+        Ok(self.read_guard()?.content_sha256.clone())
     }
 
     #[getter]
-    fn superseded_by(&self) -> Option<&str> {
-        self.inner.superseded_by.as_deref()
+    fn superseded_by(&self) -> PyResult<Option<String>> {
+        Ok(self.read_guard()?.superseded_by.clone())
     }
 
     #[getter]
-    fn process_ids(&self) -> Vec<String> {
-        unique_process_ids(&self.inner)
+    fn supersession_scope(&self) -> PyResult<Option<&'static str>> {
+        let guard = self.read_guard()?;
+        Ok(guard
+            .superseded_by
+            .as_ref()
+            .map(|_| supersession_scope_str(&guard.supersession_scope)))
+    }
+
+    #[pyo3(signature = (superseded_by, scope = "all"))]
+    fn set_supersession(&self, superseded_by: &str, scope: &str) -> PyResult<()> {
+        if superseded_by.trim().is_empty() {
+            return Err(invalid_value_err(
+                "superseded_by must be a non-empty string",
+            ));
+        }
+        let parsed_scope = parse_supersession_scope(scope)?;
+        let mut guard = self.write_guard()?;
+        guard.superseded_by = Some(superseded_by.to_string());
+        guard.supersession_scope = parsed_scope;
+        Ok(())
     }
 
     #[getter]
-    fn br_ids(&self) -> Vec<String> {
-        unique_br_ids(&self.inner)
+    fn process_ids(&self) -> PyResult<Vec<String>> {
+        let guard = self.read_guard()?;
+        Ok(unique_process_ids(&guard))
     }
 
-    fn __repr__(&self) -> String {
-        format!(
+    #[getter]
+    fn br_ids(&self) -> PyResult<Vec<String>> {
+        let guard = self.read_guard()?;
+        Ok(unique_br_ids(&guard))
+    }
+
+    fn __repr__(&self) -> PyResult<String> {
+        let guard = self.read_guard()?;
+        Ok(format!(
             "Pack(id={:?}, edition={:?}, processes={}, brs={})",
-            self.inner.id,
-            self.inner.edition,
-            self.inner.processes.len(),
-            self.inner.branching_ratios.len()
-        )
+            guard.id,
+            guard.edition,
+            guard.processes.len(),
+            guard.branching_ratios.len()
+        ))
     }
 }
 
@@ -1849,6 +2044,7 @@ struct PackMetadataSnapshot {
     license: String,
     content_sha256: String,
     superseded_by: Option<String>,
+    supersession_scope: Option<&'static str>,
     sources: Vec<String>,
     process_count: usize,
     br_count: usize,
@@ -1873,9 +2069,29 @@ impl PyPackRegistry {
     }
 
     fn mount(&self, pack: &PyPack) -> PyResult<()> {
-        let cloned = pack.inner.clone();
+        let cloned = pack.read_guard()?.clone();
         let mut guard = self.write_guard()?;
         guard.mount(cloned).map_err(map_err)
+    }
+
+    #[pyo3(signature = (pack_id, edition, superseded_by, scope = "all"))]
+    fn set_supersession(
+        &self,
+        pack_id: &str,
+        edition: &str,
+        superseded_by: &str,
+        scope: &str,
+    ) -> PyResult<()> {
+        if superseded_by.trim().is_empty() {
+            return Err(invalid_value_err(
+                "superseded_by must be a non-empty string",
+            ));
+        }
+        let parsed_scope = parse_supersession_scope(scope)?;
+        let mut guard = self.write_guard()?;
+        guard
+            .set_supersession(pack_id, edition, superseded_by, parsed_scope)
+            .map_err(map_err)
     }
 
     fn check_alias_uniqueness(&self) -> PyResult<()> {
@@ -1886,42 +2102,89 @@ impl PyPackRegistry {
     #[pyo3(signature = (process, *, sqrt_s, **params))]
     fn lookup(
         &self,
+        py: Python<'_>,
         process: &str,
         sqrt_s: f64,
         params: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyLookupResult> {
         let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
         let param_map = extract_params(params)?;
-        let guard = self.read_guard()?;
-        let out = guard.lookup(process, e, &param_map).map_err(map_err)?;
-        lookup_outcome_to_py(out)
+        let (res, warn_info) = {
+            let guard = self.read_guard()?;
+            let out = guard.lookup(process, e, &param_map).map_err(map_err)?;
+            let warn_info = (!out.auto_resolved_from.is_empty()).then(|| AutoResolveWarningInfo {
+                query: process.to_string(),
+                pack_id: out.pack.id.clone(),
+                edition: out.pack.edition.clone(),
+                slug: out.process.id.slug.clone(),
+                auto_resolved_from: out.auto_resolved_from.clone(),
+            });
+            (lookup_outcome_to_py(out)?, warn_info)
+        };
+        maybe_warn_auto_resolved(py, warn_info)?;
+        Ok(res)
     }
 
     #[pyo3(signature = (process, *, sqrt_s, **params))]
     fn explain_process(
         &self,
+        py: Python<'_>,
         process: &str,
         sqrt_s: f64,
         params: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyProvenance> {
         let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
         let param_map = extract_params(params)?;
-        let guard = self.read_guard()?;
-        let report = guard
-            .explain_process(process, e, &param_map)
-            .map_err(map_err)?;
+        let (report, warn_info) = {
+            let guard = self.read_guard()?;
+            let warn_info = guard
+                .resolve_process_detailed(process, e, None)
+                .ok()
+                .and_then(|(pack, proc, auto)| {
+                    (!auto.is_empty()).then(|| AutoResolveWarningInfo {
+                        query: process.to_string(),
+                        pack_id: pack.id.clone(),
+                        edition: pack.edition.clone(),
+                        slug: proc.id.slug.clone(),
+                        auto_resolved_from: auto,
+                    })
+                });
+            let report = guard
+                .explain_process(process, e, &param_map)
+                .map_err(map_err)?;
+            (report, warn_info)
+        };
+        maybe_warn_auto_resolved(py, warn_info)?;
         Ok(PyProvenance { inner: report })
     }
 
     #[pyo3(signature = (br_id, **params))]
     fn explain_br(
         &self,
+        py: Python<'_>,
         br_id: &str,
         params: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<PyProvenance> {
         let param_map = extract_params(params)?;
-        let guard = self.read_guard()?;
-        let report = guard.explain_br(br_id, &param_map).map_err(map_err)?;
+        let (report, warn_info) = {
+            let guard = self.read_guard()?;
+            let warn_info =
+                guard
+                    .resolve_br_detailed(br_id, None)
+                    .ok()
+                    .and_then(|(pack, br, auto)| {
+                        (!auto.is_empty()).then(|| AutoResolveWarningInfo {
+                            query: br_id.to_string(),
+                            pack_id: pack.id.clone(),
+                            edition: pack.edition.clone(),
+                            slug: br.id.slug.clone(),
+                            auto_resolved_from: auto,
+                        })
+                    });
+            let report = guard.explain_br(br_id, &param_map).map_err(map_err)?;
+            (report, warn_info)
+        };
+        maybe_warn_auto_resolved(py, warn_info)?;
         Ok(PyProvenance { inner: report })
     }
 
@@ -1945,6 +2208,10 @@ impl PyPackRegistry {
                     license: pack.license.clone(),
                     content_sha256: pack.content_sha256.clone(),
                     superseded_by: pack.superseded_by.clone(),
+                    supersession_scope: pack
+                        .superseded_by
+                        .as_ref()
+                        .map(|_| supersession_scope_str(&pack.supersession_scope)),
                     sources: pack.sources.keys().cloned().collect(),
                     process_count: pack.processes.len(),
                     br_count: pack.branching_ratios.len(),
@@ -1962,6 +2229,7 @@ impl PyPackRegistry {
             d.set_item("license", snap.license)?;
             d.set_item("content_sha256", snap.content_sha256)?;
             d.set_item("superseded_by", snap.superseded_by)?;
+            d.set_item("supersession_scope", snap.supersession_scope)?;
             d.set_item("sources", snap.sources)?;
             d.set_item("process_count", snap.process_count)?;
             d.set_item("br_count", snap.br_count)?;
@@ -2506,18 +2774,33 @@ impl PyCatalog {
         export_correctionlib_lock(&self.lock, reg.as_deref()).map_err(map_err)
     }
 
-    #[pyo3(signature = (*, registry = None, datacard = false, bin_name = "ch1", signal_processes = None))]
+    #[pyo3(signature = (*, registry = None, datacard = false, bin_name = "ch1", signal_processes = None, process_map = None, era_bins = false, nuisance_only = false, nuisance_preset = "default", nuisance_rename = None))]
+    #[allow(clippy::too_many_arguments)]
     fn export_combine(
         &self,
         registry: Option<&PyPackRegistry>,
         datacard: bool,
         bin_name: &str,
         signal_processes: Option<Vec<String>>,
+        process_map: Option<&Bound<'_, PyAny>>,
+        era_bins: bool,
+        nuisance_only: bool,
+        nuisance_preset: &str,
+        nuisance_rename: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<String> {
-        let opts = build_combine_options(bin_name, signal_processes);
-        if datacard && opts.signal_processes.is_empty() {
+        let opts = build_combine_options(
+            bin_name,
+            signal_processes,
+            process_map,
+            era_bins,
+            nuisance_only,
+            nuisance_preset,
+            nuisance_rename,
+        )?;
+        if datacard && !opts.nuisance_only && opts.signal_processes.is_empty() {
             return Err(map_err(XsecError::ExportError(
-                "Combine datacard export requires non-empty signal_processes".to_string(),
+                "Combine datacard export requires non-empty signal_processes unless nuisance_only=True"
+                    .to_string(),
             )));
         }
         let reg = resolve_optional_lock_registry(&self.lock, registry)?;
@@ -2905,6 +3188,26 @@ impl PyLedgerSample {
     }
 
     #[getter]
+    fn sum_gen_weights_sq(&self) -> Option<f64> {
+        self.inner.sum_gen_weights_sq
+    }
+
+    #[getter]
+    fn mc_stat_yield(&self) -> Option<f64> {
+        self.inner.mc_stat_yield
+    }
+
+    #[getter]
+    fn mc_stat_rel(&self) -> Option<f64> {
+        self.inner.mc_stat_rel
+    }
+
+    #[getter]
+    fn input_digest(&self) -> Option<&str> {
+        self.inner.input_digest.as_deref()
+    }
+
+    #[getter]
     fn lumi_weight(&self) -> f64 {
         self.inner.lumi_weight.weight()
     }
@@ -2976,6 +3279,23 @@ impl PyLedgerSample {
         let report = self
             .ledger
             .explain_yield(&self.inner.name, &lock.lock, reg.as_deref())
+            .map_err(map_err)?;
+        Ok(PyProvenance { inner: report })
+    }
+
+    #[pyo3(signature = (lock = None, registry = None))]
+    fn explain_mc_stat(
+        &self,
+        lock: Option<&PyCatalog>,
+        registry: Option<&PyPackRegistry>,
+    ) -> PyResult<PyProvenance> {
+        let reg = match lock {
+            Some(lf) => resolve_optional_lock_registry(&lf.lock, registry)?,
+            None => None,
+        };
+        let report = self
+            .ledger
+            .explain_mc_stat(&self.inner.name, lock.map(|c| &*c.lock), reg.as_deref())
             .map_err(map_err)?;
         Ok(PyProvenance { inner: report })
     }
@@ -3059,6 +3379,11 @@ impl PyNormLedger {
     }
 
     #[getter]
+    fn total_mc_stat_yield(&self) -> Option<f64> {
+        self.ledger.payload.total_mc_stat_yield
+    }
+
+    #[getter]
     fn correlated_yield_shifts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (k, v) in &self.ledger.payload.correlated_yield_shifts {
@@ -3125,6 +3450,10 @@ impl PyNormLedger {
             d.set_item("n_events_raw", s.n_events_raw)?;
             d.set_item("f_neg", s.f_neg)?;
             d.set_item("n_eff", s.n_eff)?;
+            d.set_item("sum_gen_weights_sq", s.sum_gen_weights_sq)?;
+            d.set_item("mc_stat_yield", s.mc_stat_yield)?;
+            d.set_item("mc_stat_rel", s.mc_stat_rel)?;
+            d.set_item("input_digest", s.input_digest.as_deref())?;
             d.set_item("lumi_weight", s.lumi_weight.weight())?;
             d.set_item("expected_yield", s.expected_yield)?;
             d.set_item("signed", s.signed)?;
@@ -3162,17 +3491,32 @@ impl PyNormLedger {
         export_correctionlib_ledger(&self.ledger).map_err(map_err)
     }
 
-    #[pyo3(signature = (*, datacard = false, bin_name = "ch1", signal_processes = None))]
+    #[pyo3(signature = (*, datacard = false, bin_name = "ch1", signal_processes = None, process_map = None, era_bins = false, nuisance_only = false, nuisance_preset = "default", nuisance_rename = None))]
+    #[allow(clippy::too_many_arguments)]
     fn export_combine(
         &self,
         datacard: bool,
         bin_name: &str,
         signal_processes: Option<Vec<String>>,
+        process_map: Option<&Bound<'_, PyAny>>,
+        era_bins: bool,
+        nuisance_only: bool,
+        nuisance_preset: &str,
+        nuisance_rename: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<String> {
-        let opts = build_combine_options(bin_name, signal_processes);
-        if datacard && opts.signal_processes.is_empty() {
+        let opts = build_combine_options(
+            bin_name,
+            signal_processes,
+            process_map,
+            era_bins,
+            nuisance_only,
+            nuisance_preset,
+            nuisance_rename,
+        )?;
+        if datacard && !opts.nuisance_only && opts.signal_processes.is_empty() {
             return Err(map_err(XsecError::ExportError(
-                "Combine datacard export requires non-empty signal_processes".to_string(),
+                "Combine datacard export requires non-empty signal_processes unless nuisance_only=True"
+                    .to_string(),
             )));
         }
         let cb = build_combine_from_ledger(&self.ledger, &opts).map_err(map_err)?;
@@ -3222,6 +3566,30 @@ impl PyNormLedger {
         self.explain(sample, lock, true, registry)
     }
 
+    #[pyo3(signature = (sample, lock = None, registry = None))]
+    fn explain_mc_stat(
+        &self,
+        sample: &str,
+        lock: Option<&PyCatalog>,
+        registry: Option<&PyPackRegistry>,
+    ) -> PyResult<PyProvenance> {
+        if let Some(lf) = lock {
+            self.ledger.verify_against_lock(&lf.lock).map_err(map_err)?;
+        }
+        if !self.ledger.payload.samples.contains_key(sample) {
+            return Err(PyKeyError::new_err(sample.to_string()));
+        }
+        let reg = match lock {
+            Some(lf) => resolve_optional_lock_registry(&lf.lock, registry)?,
+            None => None,
+        };
+        let report = self
+            .ledger
+            .explain_mc_stat(sample, lock.map(|c| &*c.lock), reg.as_deref())
+            .map_err(map_err)?;
+        Ok(PyProvenance { inner: report })
+    }
+
     fn __hash__(&self) -> isize {
         let val = serde_json::to_value(&*self.ledger).unwrap_or(serde_json::Value::Null);
         hash_tagged_json("NormLedger", &val)
@@ -3265,6 +3633,11 @@ impl PyReweightEntry {
     #[getter]
     fn name(&self) -> &str {
         &self.inner.name
+    }
+
+    #[getter]
+    fn old_name(&self) -> Option<&str> {
+        self.inner.old_name.as_deref()
     }
 
     #[getter]
@@ -3457,35 +3830,107 @@ impl PyReweightPlan {
         export_correctionlib_reweight(&self.plan, allow_partial).map_err(map_err)
     }
 
-    #[pyo3(signature = (sample, *, old_lock = None, new_lock = None, registry = None))]
+    #[pyo3(signature = (sample, *, old_lock = None, new_lock = None, registry = None, old_registry = None, new_registry = None))]
     fn explain(
         &self,
         sample: &str,
         old_lock: Option<&PyCatalog>,
         new_lock: Option<&PyCatalog>,
         registry: Option<&PyPackRegistry>,
+        old_registry: Option<&PyPackRegistry>,
+        new_registry: Option<&PyPackRegistry>,
+    ) -> PyResult<PyProvenance> {
+        self.explain_sample(
+            sample,
+            old_lock,
+            new_lock,
+            registry,
+            old_registry,
+            new_registry,
+        )
+    }
+
+    #[pyo3(signature = (sample, *, old_lock = None, new_lock = None, registry = None, old_registry = None, new_registry = None))]
+    fn explain_sample(
+        &self,
+        sample: &str,
+        old_lock: Option<&PyCatalog>,
+        new_lock: Option<&PyCatalog>,
+        registry: Option<&PyPackRegistry>,
+        old_registry: Option<&PyPackRegistry>,
+        new_registry: Option<&PyPackRegistry>,
     ) -> PyResult<PyProvenance> {
         self.plan.verify_hash().map_err(map_reweight_parse_err)?;
         if !self.plan.payload.entries.contains_key(sample) {
             return Err(PyKeyError::new_err(sample.to_string()));
         }
-        let mut locks: Vec<&LockFile> = Vec::with_capacity(2);
-        if let Some(c) = old_lock {
-            locks.push(&c.lock);
-        }
-        if let Some(c) = new_lock {
-            locks.push(&c.lock);
-        }
-        let reg = resolve_optional_locks_registry(&locks, registry)?;
-        let report = self
-            .plan
-            .explain_sample(
-                sample,
-                old_lock.map(|c| &*c.lock),
-                new_lock.map(|c| &*c.lock),
-                reg.as_deref(),
-            )
-            .map_err(map_err)?;
+        let eff_old = old_registry.or(registry);
+        let eff_new = new_registry.or(registry);
+        let old_lf = old_lock.map(|c| &*c.lock);
+        let new_lf = new_lock.map(|c| &*c.lock);
+
+        let report = match (eff_old, eff_new) {
+            (Some(a), Some(b)) if std::ptr::eq(a, b) => {
+                let guard = a.read_guard()?;
+                self.plan
+                    .explain_sample_with_registries(
+                        sample,
+                        old_lf,
+                        new_lf,
+                        Some(&*guard),
+                        Some(&*guard),
+                    )
+                    .map_err(map_err)?
+            }
+            (Some(a), Some(b)) => {
+                if (std::ptr::from_ref(a) as usize) < (std::ptr::from_ref(b) as usize) {
+                    let ga = a.read_guard()?;
+                    let gb = b.read_guard()?;
+                    self.plan
+                        .explain_sample_with_registries(
+                            sample,
+                            old_lf,
+                            new_lf,
+                            Some(&*ga),
+                            Some(&*gb),
+                        )
+                        .map_err(map_err)?
+                } else {
+                    let gb = b.read_guard()?;
+                    let ga = a.read_guard()?;
+                    self.plan
+                        .explain_sample_with_registries(
+                            sample,
+                            old_lf,
+                            new_lf,
+                            Some(&*ga),
+                            Some(&*gb),
+                        )
+                        .map_err(map_err)?
+                }
+            }
+            (old_opt, new_opt) => {
+                let old_reg = match (old_lf, old_opt) {
+                    (_, Some(r)) => Some(RegistryRef::Guarded(r.read_guard()?)),
+                    (Some(lf), None) => resolve_optional_lock_registry(lf, None)?,
+                    (None, None) => None,
+                };
+                let new_reg = match (new_lf, new_opt) {
+                    (_, Some(r)) => Some(RegistryRef::Guarded(r.read_guard()?)),
+                    (Some(lf), None) => resolve_optional_lock_registry(lf, None)?,
+                    (None, None) => None,
+                };
+                self.plan
+                    .explain_sample_with_registries(
+                        sample,
+                        old_lf,
+                        new_lf,
+                        old_reg.as_deref(),
+                        new_reg.as_deref(),
+                    )
+                    .map_err(map_err)?
+            }
+        };
         Ok(PyProvenance { inner: report })
     }
 
@@ -3681,6 +4126,13 @@ fn validate_reweight_entry_strict(inner: &ReweightEntry) -> PyResult<()> {
             "reweight entry 'name' must be non-empty",
         ));
     }
+    if let Some(old_name) = &inner.old_name {
+        if old_name.trim().is_empty() {
+            return Err(invalid_reweight_plan_err(
+                "reweight entry 'old_name' must be non-empty when present",
+            ));
+        }
+    }
     inner.validate().map_err(map_reweight_parse_err)?;
     if inner.must_reskim {
         if inner.reasons.is_empty() {
@@ -3848,6 +4300,25 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
                         .ok_or_else(|| invalid_value_err("malformed LookupResult pickle: bad ref"))
                 })
                 .collect::<PyResult<_>>()?;
+            let auto_resolved_from: Vec<String> = match v.get("auto_resolved_from") {
+                None | Some(serde_json::Value::Null) => Vec::new(),
+                Some(val) => val
+                    .as_array()
+                    .ok_or_else(|| {
+                        invalid_value_err(
+                            "malformed LookupResult pickle: 'auto_resolved_from' must be a list",
+                        )
+                    })?
+                    .iter()
+                    .map(|item| {
+                        item.as_str().map(str::to_string).ok_or_else(|| {
+                            invalid_value_err(
+                                "malformed LookupResult pickle: bad auto_resolved_from entry",
+                            )
+                        })
+                    })
+                    .collect::<PyResult<_>>()?,
+            };
             let res = PyLookupResult {
                 process,
                 edition,
@@ -3866,6 +4337,7 @@ fn _unpickle(py: Python<'_>, tag: &str, payload_json: &str) -> PyResult<Py<PyAny
                 source: json_str_field(&v, "source")?.to_string(),
                 refs,
                 provenance: PyProvenance { inner: provenance },
+                auto_resolved_from,
             };
             Ok(Py::new(py, res)?.into_any())
         }
@@ -4059,8 +4531,23 @@ fn _run_cli(argv: Vec<String>) -> i32 {
 }
 
 #[pyfunction]
+fn _reset_auto_resolve_warnings() -> PyResult<()> {
+    let mut set = auto_resolve_warned_set()
+        .write()
+        .map_err(|_| PyRuntimeError::new_err("auto-resolve warning cache poisoned"))?;
+    set.clear();
+    Ok(())
+}
+
+#[pyfunction]
+fn compute_input_digest(items: Vec<String>) -> String {
+    hep_xsec::compute_input_digest(&items)
+}
+
+#[pyfunction]
 #[pyo3(signature = (process, *, sqrt_s, **params))]
 fn lookup(
+    py: Python<'_>,
     process: &str,
     sqrt_s: f64,
     params: Option<&Bound<'_, PyDict>>,
@@ -4069,12 +4556,22 @@ fn lookup(
     let param_map = extract_params(params)?;
     let reg = cached_bundled_registry()?;
     let out = reg.lookup(process, e, &param_map).map_err(map_err)?;
-    lookup_outcome_to_py(out)
+    let warn_info = (!out.auto_resolved_from.is_empty()).then(|| AutoResolveWarningInfo {
+        query: process.to_string(),
+        pack_id: out.pack.id.clone(),
+        edition: out.pack.edition.clone(),
+        slug: out.process.id.slug.clone(),
+        auto_resolved_from: out.auto_resolved_from.clone(),
+    });
+    let res = lookup_outcome_to_py(out)?;
+    maybe_warn_auto_resolved(py, warn_info)?;
+    Ok(res)
 }
 
 #[pyfunction]
 #[pyo3(signature = (process, *, sqrt_s, registry = None, **params))]
 fn explain_process(
+    py: Python<'_>,
     process: &str,
     sqrt_s: f64,
     registry: Option<&PyPackRegistry>,
@@ -4082,29 +4579,62 @@ fn explain_process(
 ) -> PyResult<PyProvenance> {
     let e = SqrtSGeV::from_tev(sqrt_s).map_err(map_err)?;
     let param_map = extract_params(params)?;
-    let reg = match registry {
-        Some(r) => RegistryRef::Guarded(r.read_guard()?),
-        None => RegistryRef::Static(cached_bundled_registry()?),
+    let (report, warn_info) = {
+        let reg = match registry {
+            Some(r) => RegistryRef::Guarded(r.read_guard()?),
+            None => RegistryRef::Static(cached_bundled_registry()?),
+        };
+        let warn_info = reg
+            .resolve_process_detailed(process, e, None)
+            .ok()
+            .and_then(|(pack, proc, auto)| {
+                (!auto.is_empty()).then(|| AutoResolveWarningInfo {
+                    query: process.to_string(),
+                    pack_id: pack.id.clone(),
+                    edition: pack.edition.clone(),
+                    slug: proc.id.slug.clone(),
+                    auto_resolved_from: auto,
+                })
+            });
+        let report = reg
+            .explain_process(process, e, &param_map)
+            .map_err(map_err)?;
+        (report, warn_info)
     };
-    let report = reg
-        .explain_process(process, e, &param_map)
-        .map_err(map_err)?;
+    maybe_warn_auto_resolved(py, warn_info)?;
     Ok(PyProvenance { inner: report })
 }
 
 #[pyfunction]
 #[pyo3(signature = (br_id, *, registry = None, **params))]
 fn explain_br(
+    py: Python<'_>,
     br_id: &str,
     registry: Option<&PyPackRegistry>,
     params: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PyProvenance> {
     let param_map = extract_params(params)?;
-    let reg = match registry {
-        Some(r) => RegistryRef::Guarded(r.read_guard()?),
-        None => RegistryRef::Static(cached_bundled_registry()?),
+    let (report, warn_info) = {
+        let reg = match registry {
+            Some(r) => RegistryRef::Guarded(r.read_guard()?),
+            None => RegistryRef::Static(cached_bundled_registry()?),
+        };
+        let warn_info = reg
+            .resolve_br_detailed(br_id, None)
+            .ok()
+            .and_then(|(pack, br, auto)| {
+                (!auto.is_empty()).then(|| AutoResolveWarningInfo {
+                    query: br_id.to_string(),
+                    pack_id: pack.id.clone(),
+                    edition: pack.edition.clone(),
+                    slug: br.id.slug.clone(),
+                    auto_resolved_from: auto,
+                })
+            });
+        let report = reg.explain_br(br_id, &param_map).map_err(map_err)?;
+        (report, warn_info)
     };
-    let report = reg.explain_br(br_id, &param_map).map_err(map_err)?;
+    maybe_warn_auto_resolved(py, warn_info)?;
     Ok(PyProvenance { inner: report })
 }
 
@@ -4206,7 +4736,7 @@ fn build_ledger_manifest(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old_lock, new_lock, *, registry = None, old_registry = None, new_registry = None, allow_anchor_change = None, trust_sample_names = false, allow_sumw_change = false))]
+#[pyo3(signature = (old_lock, new_lock, *, registry = None, old_registry = None, new_registry = None, allow_anchor_change = None, trust_sample_names = false, allow_sumw_change = false, match_by = "name"))]
 #[allow(clippy::too_many_arguments)]
 fn plan_reweight_locks(
     old_lock: &PyCatalog,
@@ -4217,6 +4747,7 @@ fn plan_reweight_locks(
     allow_anchor_change: Option<Vec<String>>,
     trust_sample_names: bool,
     allow_sumw_change: bool,
+    match_by: &str,
 ) -> PyResult<PyReweightPlan> {
     let opts = ReweightOptions::new()
         .with_allow_anchor_change(
@@ -4226,7 +4757,8 @@ fn plan_reweight_locks(
                 .collect(),
         )
         .with_trust_sample_names(trust_sample_names)
-        .with_allow_sumw_change(allow_sumw_change);
+        .with_allow_sumw_change(allow_sumw_change)
+        .with_match_by(parse_match_mode(match_by)?);
 
     let eff_old = old_registry.or(registry);
     let eff_new = new_registry.or(registry);
@@ -4287,13 +4819,14 @@ fn plan_reweight_locks(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old_ledger, new_ledger, *, allow_anchor_change = None, trust_sample_names = false, allow_sumw_change = false))]
+#[pyo3(signature = (old_ledger, new_ledger, *, allow_anchor_change = None, trust_sample_names = false, allow_sumw_change = false, match_by = "name"))]
 fn plan_reweight_ledgers(
     old_ledger: &PyNormLedger,
     new_ledger: &PyNormLedger,
     allow_anchor_change: Option<Vec<String>>,
     trust_sample_names: bool,
     allow_sumw_change: bool,
+    match_by: &str,
 ) -> PyResult<PyReweightPlan> {
     let opts = ReweightOptions::new()
         .with_allow_anchor_change(
@@ -4303,7 +4836,8 @@ fn plan_reweight_ledgers(
                 .collect(),
         )
         .with_trust_sample_names(trust_sample_names)
-        .with_allow_sumw_change(allow_sumw_change);
+        .with_allow_sumw_change(allow_sumw_change)
+        .with_match_by(parse_match_mode(match_by)?);
     let plan = plan_ledger_reweight_with_options(&old_ledger.ledger, &new_ledger.ledger, &opts)
         .map_err(map_err)?;
     Ok(PyReweightPlan {
@@ -4443,13 +4977,17 @@ fn sum_lookup_results(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old_lock, new_lock, *, format = "text", return_changed = false))]
+#[pyo3(signature = (old_lock, new_lock, *, format = "text", return_changed = false, match_by = "name", old_registry = None, new_registry = None))]
+#[allow(clippy::too_many_arguments)]
 fn diff<'py>(
     py: Python<'py>,
     old_lock: &PyCatalog,
     new_lock: &PyCatalog,
     format: &str,
     return_changed: bool,
+    match_by: &str,
+    old_registry: Option<&PyPackRegistry>,
+    new_registry: Option<&PyPackRegistry>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let diff_fmt = match format.to_ascii_lowercase().as_str() {
         "text" => DiffFormat::Text,
@@ -4461,7 +4999,16 @@ fn diff<'py>(
             )))
         }
     };
-    let d = diff_locks(&old_lock.lock, &new_lock.lock);
+    let match_mode = parse_match_mode(match_by)?;
+    if let Some(reg) = old_registry {
+        let guard = reg.read_guard()?;
+        old_lock.lock.verify_lock_packs(&guard).map_err(map_err)?;
+    }
+    if let Some(reg) = new_registry {
+        let guard = reg.read_guard()?;
+        new_lock.lock.verify_lock_packs(&guard).map_err(map_err)?;
+    }
+    let d = diff_locks_with_options(&old_lock.lock, &new_lock.lock, match_mode).map_err(map_err)?;
     let changed = !d.is_empty();
     let rendered = d.format(diff_fmt).map_err(map_err)?;
     if return_changed {
@@ -4607,6 +5154,8 @@ fn _hep_xsec(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Functions
     m.add_function(wrap_pyfunction!(_unpickle, m)?)?;
     m.add_function(wrap_pyfunction!(_run_cli, m)?)?;
+    m.add_function(wrap_pyfunction!(_reset_auto_resolve_warnings, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_input_digest, m)?)?;
     m.add_function(wrap_pyfunction!(lookup, m)?)?;
     m.add_function(wrap_pyfunction!(explain_process, m)?)?;
     m.add_function(wrap_pyfunction!(explain_br, m)?)?;

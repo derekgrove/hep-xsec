@@ -180,7 +180,7 @@ class TestLookupAndUnits(unittest.TestCase):
         with self.assertRaises(ValueError):
             hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6)
 
-        exact = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.09)
+        exact = hx.lookup("lhc-higgs-wg@interim-2024:ggf", sqrt_s=13.6, m_h=125.09)
         self.assertEqual(exact.pb, 52.17)
         self.assertTrue(exact.exact_node)
         self.assertNotIn("scale", exact.unc.components)
@@ -189,7 +189,7 @@ class TestLookupAndUnits(unittest.TestCase):
         self.assertEqual(exact.unc.components["thu"].correlation, "higgs_ggf_thu")
 
         # Off-node interpolation between 125.00 and 125.09.
-        interp = hx.lookup("lhc-higgs-wg:ggf", sqrt_s=13.6, m_h=125.045)
+        interp = hx.lookup("lhc-higgs-wg@interim-2024:ggf", sqrt_s=13.6, m_h=125.045)
         self.assertFalse(interp.exact_node)
         self.assertGreater(interp.pb, 52.17)
         self.assertLess(interp.pb, 52.23)
@@ -820,7 +820,7 @@ sqrt_s_tev = 13.6
 [[sample]]
 name = "ggF_offnode"
 campaign = "Summer22EE"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
 """
@@ -1153,7 +1153,7 @@ class TestCliModule(unittest.TestCase):
 
         lk_json = self._run_cli(
             "lookup",
-            "lhc-higgs-wg:ggf",
+            "lhc-higgs-wg@interim-2024:ggf",
             "--sqrt-s",
             "13.6",
             "--param",

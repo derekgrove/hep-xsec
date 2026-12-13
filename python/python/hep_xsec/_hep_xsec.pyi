@@ -7,6 +7,7 @@ from typing import (
     Iterable,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -34,6 +35,7 @@ class ReweightBlockedError(XsecError):
     def __init__(
         self, message: str = ..., *, blocked_samples: Optional[Sequence[str]] = None
     ) -> None: ...
+    def __setstate__(self, state: Dict[str, Any]) -> None: ...
 
 class ExportError(XsecError): ...
 
@@ -42,12 +44,14 @@ class LintDeniedError(XsecError):
     def __init__(
         self, message: str = ..., *, report: Optional[LintReport] = None
     ) -> None: ...
+    def __setstate__(self, state: Dict[str, Any]) -> None: ...
 
 class TableAuditError(XsecError):
     report: str
     def __init__(
         self, message: str = ..., *, report: Optional[str] = None
     ) -> None: ...
+    def __setstate__(self, state: Dict[str, Any]) -> None: ...
 
 class XsecLintWarning(UserWarning): ...
 
@@ -175,6 +179,8 @@ class LookupResult:
     def refs(self) -> List[str]: ...
     @property
     def provenance(self) -> Provenance: ...
+    @property
+    def auto_resolved_from(self) -> List[str]: ...
     def to_combine_lnn(self) -> Tuple[float, float]: ...
     def to_pyhf_normsys(self) -> Dict[str, float]: ...
     def __eq__(self, other: object) -> bool: ...
@@ -203,6 +209,11 @@ class Pack:
     @property
     def superseded_by(self) -> Optional[str]: ...
     @property
+    def supersession_scope(self) -> Optional[str]: ...
+    def set_supersession(
+        self, superseded_by: str, scope: str = "all"
+    ) -> None: ...
+    @property
     def process_ids(self) -> List[str]: ...
     @property
     def br_ids(self) -> List[str]: ...
@@ -214,6 +225,13 @@ class PackRegistry:
     @classmethod
     def empty(cls) -> PackRegistry: ...
     def mount(self, pack: Pack) -> None: ...
+    def set_supersession(
+        self,
+        pack_id: str,
+        edition: str,
+        superseded_by: str,
+        scope: str = "all",
+    ) -> None: ...
     def check_alias_uniqueness(self) -> None: ...
     def lookup(
         self, process: str, *, sqrt_s: float, **params: float
@@ -331,6 +349,11 @@ class Catalog:
         datacard: bool = False,
         bin_name: str = "ch1",
         signal_processes: Optional[Sequence[str]] = None,
+        process_map: Optional[Mapping[str, str]] = None,
+        era_bins: bool = False,
+        nuisance_only: bool = False,
+        nuisance_preset: str = "default",
+        nuisance_rename: Optional[Mapping[str, str]] = None,
     ) -> str: ...
     def export_fig(
         self,
@@ -453,6 +476,14 @@ class LedgerSample:
     @property
     def n_eff(self) -> Optional[float]: ...
     @property
+    def sum_gen_weights_sq(self) -> Optional[float]: ...
+    @property
+    def mc_stat_yield(self) -> Optional[float]: ...
+    @property
+    def mc_stat_rel(self) -> Optional[float]: ...
+    @property
+    def input_digest(self) -> Optional[str]: ...
+    @property
     def lumi_weight(self) -> float: ...
     @property
     def expected_yield(self) -> float: ...
@@ -474,6 +505,11 @@ class LedgerSample:
     def explain_yield(
         self, lock: Catalog, registry: Optional[PackRegistry] = None
     ) -> Provenance: ...
+    def explain_mc_stat(
+        self,
+        lock: Optional[Catalog] = None,
+        registry: Optional[PackRegistry] = None,
+    ) -> Provenance: ...
     def __eq__(self, other: object) -> bool: ...
     def __hash__(self) -> int: ...
 
@@ -491,6 +527,8 @@ class NormLedger:
     def eras_inv_pb(self) -> Dict[str, float]: ...
     @property
     def total_expected_yield(self) -> float: ...
+    @property
+    def total_mc_stat_yield(self) -> Optional[float]: ...
     @property
     def correlated_yield_shifts(self) -> Dict[str, CorrelatedYieldShift]: ...
     @property
@@ -515,6 +553,11 @@ class NormLedger:
         datacard: bool = False,
         bin_name: str = "ch1",
         signal_processes: Optional[Sequence[str]] = None,
+        process_map: Optional[Mapping[str, str]] = None,
+        era_bins: bool = False,
+        nuisance_only: bool = False,
+        nuisance_preset: str = "default",
+        nuisance_rename: Optional[Mapping[str, str]] = None,
     ) -> str: ...
     def explain(
         self,
@@ -531,6 +574,12 @@ class NormLedger:
         *,
         registry: Optional[PackRegistry] = None,
     ) -> Provenance: ...
+    def explain_mc_stat(
+        self,
+        sample: str,
+        lock: Optional[Catalog] = None,
+        registry: Optional[PackRegistry] = None,
+    ) -> Provenance: ...
     def __eq__(self, other: object) -> bool: ...
     def __hash__(self) -> int: ...
 
@@ -538,6 +587,8 @@ class NormLedger:
 class ReweightEntry:
     @property
     def name(self) -> str: ...
+    @property
+    def old_name(self) -> Optional[str]: ...
     @property
     def status(self) -> str: ...
     @property
@@ -601,12 +652,26 @@ class ReweightPlan:
         old_lock: Optional[Catalog] = None,
         new_lock: Optional[Catalog] = None,
         registry: Optional[PackRegistry] = None,
+        old_registry: Optional[PackRegistry] = None,
+        new_registry: Optional[PackRegistry] = None,
+    ) -> Provenance: ...
+    def explain_sample(
+        self,
+        sample: str,
+        *,
+        old_lock: Optional[Catalog] = None,
+        new_lock: Optional[Catalog] = None,
+        registry: Optional[PackRegistry] = None,
+        old_registry: Optional[PackRegistry] = None,
+        new_registry: Optional[PackRegistry] = None,
     ) -> Provenance: ...
     def __eq__(self, other: object) -> bool: ...
     def __hash__(self) -> int: ...
 
 def _unpickle(tag: str, payload_json: str) -> Any: ...
 def _run_cli(argv: List[str]) -> int: ...
+def _reset_auto_resolve_warnings() -> None: ...
+def compute_input_digest(items: Sequence[str]) -> str: ...
 def lookup(process: str, *, sqrt_s: float, **params: float) -> LookupResult: ...
 def explain_process(
     process: str,
@@ -647,6 +712,7 @@ def plan_reweight_locks(
     allow_anchor_change: Optional[Sequence[str]] = None,
     trust_sample_names: bool = False,
     allow_sumw_change: bool = False,
+    match_by: str = "name",
 ) -> ReweightPlan: ...
 def plan_reweight_ledgers(
     old_ledger: NormLedger,
@@ -655,6 +721,7 @@ def plan_reweight_ledgers(
     allow_anchor_change: Optional[Sequence[str]] = None,
     trust_sample_names: bool = False,
     allow_sumw_change: bool = False,
+    match_by: str = "name",
 ) -> ReweightPlan: ...
 def export_fig_process(
     process: str,
@@ -688,6 +755,9 @@ def diff(
     *,
     format: str = "text",
     return_changed: Literal[False] = False,
+    match_by: str = "name",
+    old_registry: Optional[PackRegistry] = None,
+    new_registry: Optional[PackRegistry] = None,
 ) -> str: ...
 @overload
 def diff(
@@ -696,14 +766,10 @@ def diff(
     *,
     format: str = "text",
     return_changed: Literal[True],
+    match_by: str = "name",
+    old_registry: Optional[PackRegistry] = None,
+    new_registry: Optional[PackRegistry] = None,
 ) -> Tuple[str, bool]: ...
-def diff(
-    old_lock: Catalog,
-    new_lock: Catalog,
-    *,
-    format: str = "text",
-    return_changed: bool = False,
-) -> Union[str, Tuple[str, bool]]: ...
 def check_table(
     table_str: str,
     *,

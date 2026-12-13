@@ -1,9 +1,9 @@
 # Release workflow for `hep-xsec`: verify Rust + Python + packs + schemas, build multi-platform
 # cp39-abi3 wheels AND free-threaded cp314t wheels (Linux manylinux_2_28 x86_64/aarch64,
 # macOS universal2) plus sdist, test wheels across Python 3.9-3.14 and 3.14t on Linux &
-# macOS, validate dist metadata with `twine check --strict`, and publish via OIDC Trusted
-# Publishing to crates.io (`hep-xsec-data` before `hep-xsec`), PyPI (only after crates.io
-# succeeds on tag pushes), and GitHub Releases.
+# macOS, validate dist metadata with `twine check --strict`, and publish directly via OIDC
+# Trusted Publishing to crates.io (`hep-xsec-data` before `hep-xsec`), PyPI (only after
+# crates.io succeeds), and GitHub Releases (on tag pushes).
 #
 # Platform compatibility note: Linux wheels target `manylinux_2_28` (not EOL `manylinux2014` /
 # CentOS 7) for modern wheel compatibility and free-threaded CPython 3.14t toolchain availability
@@ -11,7 +11,8 @@
 # `#[pymodule(gil_used = false)]`; PEP 803 `abi3t` (`--features abi3t`) is ready for CPython
 # 3.15t once 3.15t release runners are available.
 #
-# Run manually via `workflow_dispatch` to rehearse on TestPyPI only (no tag is pushed).
+# Run manually via `workflow_dispatch` with `publish: false` (default) for a full build, test,
+# and `twine check --strict` dry run, or `publish: true` to publish directly to crates.io and PyPI.
 name: release
 
 on:
@@ -19,15 +20,16 @@ on:
     tags: ["v[0-9]*"]
   workflow_dispatch:
     inputs:
-      version:
-        description: "vX.Y.Z, the release to come: builds main as it is and publishes to TestPyPI only (no tag is pushed)"
-        required: true
+      publish:
+        description: "Publish directly to crates.io and PyPI (false = full build, test, and twine check dry run)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
 
 env:
-  TAG: ${{ inputs.version || github.ref_name }}
   HEP_XSEC_GIT_SHA: ${{ github.sha }}
   RUST: "1.91"
   MATURIN: "1.15.0"
@@ -35,16 +37,18 @@ env:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version-check.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify tagged commit is on main
-        if: github.event_name == 'push'
+      - name: Verify release commit is on main
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "Error: tagged commit $GITHUB_SHA is not an ancestor of origin/main" >&2
+            echo "Error: commit $GITHUB_SHA is not an ancestor of origin/main" >&2
             exit 1
           fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -60,14 +64,10 @@ jobs:
           rustup default "$RUST"
           rustup target add wasm32-unknown-unknown
       - name: Verify version consistency across workspace crates, python/Cargo.toml, and git tag
+        id: version-check
         run: |
           python3 - <<'PY'
           import json, os, subprocess, tomllib
-
-          tag = os.environ["TAG"]
-          if not tag.startswith("v"):
-              raise SystemExit(f"TAG must start with 'v', got {tag!r}")
-          expected = tag.removeprefix("v")
 
           with open("Cargo.toml", "rb") as fh:
               root_toml = tomllib.load(fh)
@@ -102,8 +102,23 @@ jobs:
                   f"Workspace Cargo.toml ({ws_ver}) and python/Cargo.toml ({py_ver}) disagree"
               )
 
-          if os.environ.get("GITHUB_EVENT_NAME") == "push" and py_ver != expected:
-              raise SystemExit(f"Tag {tag} does not match crate version {py_ver}")
+          event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if event_name == "push" or ref_type == "tag":
+              tag = ref_name
+              if not tag.startswith("v"):
+                  raise SystemExit(f"Tag must start with 'v', got {tag!r}")
+              expected = tag.removeprefix("v")
+              if py_ver != expected:
+                  raise SystemExit(f"Tag {tag} does not match crate version {py_ver}")
+          else:
+              tag = f"v{ws_ver}"
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as out:
+                  out.write(f"tag={tag}\n")
 
           print(f"Release version check OK: tag={tag}, version={py_ver}")
           PY
@@ -373,11 +388,13 @@ jobs:
           python -m pip install --upgrade pip twine
           python -m twine check --strict dist/*
 
-  # Publish crates.io BEFORE PyPI on tag pushes so a crates.io failure never leaves a half-published release.
+  # Publish directly to crates.io BEFORE PyPI (on tag pushes or workflow_dispatch with publish=true)
+  # so a crates.io failure never leaves a half-published release.
   crates-io:
     needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist]
     if: >-
-      !cancelled() && github.event_name == 'push' &&
+      !cancelled() &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&
@@ -449,20 +466,21 @@ jobs:
             cargo publish -p hep-xsec --locked
           fi
 
-  # Nothing is published to PyPI until every check, wheel test, sdist build, twine check, AND (on
-  # tag pushes) crates.io publish has succeeded; workflow_dispatch TestPyPI rehearsals still run cleanly.
+  # Publish directly to PyPI only after every check, wheel test, sdist build, twine check,
+  # AND crates.io publish has succeeded (on tag pushes or workflow_dispatch with publish=true).
   pypi:
     needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io]
     if: >-
       !cancelled() &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&
       needs.sdist.result == 'success' &&
       needs.check-dist.result == 'success' &&
-      (github.event_name != 'push' || needs.crates-io.result == 'success')
+      needs.crates-io.result == 'success'
     runs-on: ubuntu-24.04
-    environment: ${{ github.event_name == 'push' && 'pypi' || 'testpypi' }}
+    environment: pypi
     permissions: { id-token: write }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -471,8 +489,8 @@ jobs:
         with: { name: sdist, path: dist }
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
-          repository-url: ${{ github.event_name == 'push' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
-          skip-existing: ${{ github.event_name != 'push' || github.run_attempt > 1 }}
+          repository-url: https://upload.pypi.org/legacy/
+          skip-existing: ${{ github.run_attempt > 1 }}
 
   github-release:
     needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io, pypi]
@@ -494,6 +512,7 @@ jobs:
         with: { name: sdist, path: dist }
       - env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "GitHub release $TAG exists already"
