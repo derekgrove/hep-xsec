@@ -6,7 +6,6 @@ version = "0.3.0"
 description = "Python bindings (abi3-py39 + free-threaded/abi3t ready) for hep-xsec"
 authors = ["Derek Grove <derek.william.grove@cern.ch>"]
 repository = "https://github.com/derekgrove/hep-xsec"
-homepage = "https://github.com/derekgrove/hep-xsec"
 documentation = "https://github.com/derekgrove/hep-xsec#readme"
 edition = "2021"
 rust-version = "1.91"

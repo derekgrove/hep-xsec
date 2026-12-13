@@ -815,10 +815,8 @@ fn validate_entry_origin(label: &str, origin: Option<&EntryOrigin>) -> Result<()
                 return Err(format!("transcribed entry '{label}' has empty origin.printed").into());
             }
         }
-        EntryOrigin::Derived { inputs, .. } => {
-            if inputs.is_empty() {
-                return Err(format!("derived entry '{label}' must declare origin.inputs").into());
-            }
+        EntryOrigin::Derived { inputs, .. } if inputs.is_empty() => {
+            return Err(format!("derived entry '{label}' must declare origin.inputs").into());
         }
         EntryOrigin::Imported {
             file,
@@ -826,16 +824,12 @@ fn validate_entry_origin(label: &str, origin: Option<&EntryOrigin>) -> Result<()
             location,
             importer,
             ..
-        } => {
-            if file.trim().is_empty()
-                || sha256.trim().is_empty()
-                || location.trim().is_empty()
-                || importer.trim().is_empty()
-            {
-                return Err(
-                    format!("imported entry '{label}' has incomplete origin metadata").into(),
-                );
-            }
+        } if file.trim().is_empty()
+            || sha256.trim().is_empty()
+            || location.trim().is_empty()
+            || importer.trim().is_empty() =>
+        {
+            return Err(format!("imported entry '{label}' has incomplete origin metadata").into());
         }
         _ => {}
     }

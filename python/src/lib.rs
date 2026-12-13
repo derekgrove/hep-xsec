@@ -414,7 +414,7 @@ impl FnvHasher {
                 self.write_u64(map.len() as u64);
                 let mut entries: Vec<(&str, &serde_json::Value)> =
                     map.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+                entries.sort_unstable_by_key(|(k, _)| *k);
                 for (k, v) in entries {
                     self.write_str(k);
                     self.write_json(v);
