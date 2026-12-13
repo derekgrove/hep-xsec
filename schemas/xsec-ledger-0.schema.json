@@ -190,11 +190,11 @@
           "$ref": "#/$defs/LumiWeight"
         },
         "mc_stat_rel": {
-          "minimum": 0,
+          "exclusiveMinimum": 0,
           "type": "number"
         },
         "mc_stat_yield": {
-          "minimum": 0,
+          "exclusiveMinimum": 0,
           "type": "number"
         },
         "n_eff": {
@@ -478,7 +478,7 @@
         },
         "total_mc_stat_yield": {
           "description": "Optional quadrature-combined MC-statistical uncertainty on `total_expected_yield` (present when every sample provides `sum_gen_weights_sq`).",
-          "minimum": 0,
+          "exclusiveMinimum": 0,
           "type": "number"
         }
       },

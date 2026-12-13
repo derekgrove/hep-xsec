@@ -1895,6 +1895,25 @@ fn validate_lock_semantics(lock: &LockFile) -> Result<()> {
                     )));
                 }
             }
+            if let Some(f) = &s.factors {
+                if !s.overridden {
+                    let prod =
+                        f.anchor_pb * f.br * f.filter_eff * f.multiplicity * f.k_factor * f.k_ew;
+                    if !prod.is_finite() {
+                        return Err(XsecError::InvalidLock(format!(
+                            "sample '{}' factors product overflowed finite range",
+                            s.name
+                        )));
+                    }
+                    let denom = xs.abs().max(prod.abs()).max(1e-30);
+                    if (xs - prod).abs() / denom > 1e-12 {
+                        return Err(XsecError::InvalidLock(format!(
+                            "sample '{}' xsec_pb ({xs}) disagrees with product of factors ({prod})",
+                            s.name
+                        )));
+                    }
+                }
+            }
         }
         if let Some(db) = &s.deferred_brackets {
             if let Some(pb_b) = &db.process {

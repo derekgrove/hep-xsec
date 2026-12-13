@@ -318,7 +318,7 @@ pub fn write_verification_report() -> Result<String, Box<dyn Error>> {
     )?;
     writeln!(
         md,
-        "- **LHCHWG `ZH`/`ggZH` overlap guard & `ttH` additive EW (`lhc-higgs-wg@{{yr4,interim-2024}}`):** Inclusive `zh` declares `includes = [\"subprocess:lhc-higgs-wg:ggzh\"]` so binding both inclusive `zh` and `ggzh` in one analysis scope automatically triggers `XS014 DATASET_OVERLAP_DOUBLE_COUNT`. `tth` declares `ew = \"included:additive\"`."
+        "- **LHCHWG `ZH`/`ggZH` overlap guard & `ttH` additive EW (`lhc-higgs-wg@{{yr4,interim-2024,r5-2026}}`):** Inclusive `zh` declares `includes = [\"subprocess:lhc-higgs-wg:ggzh\"]` so binding both inclusive `zh` and `ggzh` in one analysis scope automatically triggers `XS014 DATASET_OVERLAP_DOUBLE_COUNT`. `tth` declares `ew = \"included:additive\"`."
     )?;
     writeln!(
         md,

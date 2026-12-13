@@ -1838,8 +1838,22 @@ fn cmd_reweight(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let content = match format.as_str() {
         "text" => plan.format_text(),
         "json" => plan.to_json_pretty()?,
-        "csv" => plan.to_csv(allow_partial)?,
-        "correctionlib" => export_correctionlib_reweight(&plan, allow_partial)?,
+        "csv" => match plan.to_csv(allow_partial) {
+            Ok(s) => s,
+            Err(err @ XsecError::ReweightBlocked { .. }) => {
+                io.err_fmtln(format_args!("error: {err}"));
+                return Err(CliError::Exit(2));
+            }
+            Err(err) => return Err(err.into()),
+        },
+        "correctionlib" => match export_correctionlib_reweight(&plan, allow_partial) {
+            Ok(s) => s,
+            Err(err @ XsecError::ReweightBlocked { .. }) => {
+                io.err_fmtln(format_args!("error: {err}"));
+                return Err(CliError::Exit(2));
+            }
+            Err(err) => return Err(err.into()),
+        },
         _ => unreachable!(),
     };
 

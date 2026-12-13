@@ -595,6 +595,20 @@ fn build_combine_core(
                 .all(|k| matches!(k.as_str(), "pdf" | "alphas" | "pdf_alphas"))
         {
             "pdf_alphas".to_string()
+        } else if acc.component_kinds.contains("thu")
+            && acc
+                .component_kinds
+                .iter()
+                .all(|k| matches!(k.as_str(), "thu" | "pdf_th" | "scale"))
+        {
+            "thu".to_string()
+        } else if acc.component_kinds.contains("scale")
+            && acc
+                .component_kinds
+                .iter()
+                .all(|k| matches!(k.as_str(), "scale" | "pdf_th"))
+        {
+            "scale".to_string()
         } else {
             acc.component_kinds
                 .into_iter()
@@ -1095,7 +1109,7 @@ pub fn export_combine_datacard(export: &CombineExport, opts: &CombineOptions) ->
     if shares_pdf4lhc15 {
         let _ = writeln!(
             &mut out,
-            "# Note: xsec_pdf4lhc15 is shared across gg and qqbar Higgs production modes in yr4/interim-2024 (to be split in r5)."
+            "# Note: xsec_pdf4lhc15 is shared across gg and qqbar Higgs production modes in yr4/interim-2024 (use lhc-higgs-wg@r5-2026 or --nuisance-preset cms-run3|lhchwg to split gg/qqbar/ttH PDFs)."
         );
     }
 

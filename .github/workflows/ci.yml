@@ -152,7 +152,7 @@ jobs:
               res: hx.LookupResult = hx.lookup("lhc-top:ttbar", sqrt_s=13.6)
               pb: float = res.pb
               auto: List[str] = res.auto_resolved_from
-              _ = (pb, auto)
+              _r1 = (pb, auto)
 
               digest: str = hx.compute_input_digest(["a.root", "b.root"])
               pack: hx.Pack = hx.Pack.from_toml_str(manifest_toml)
@@ -163,12 +163,21 @@ jobs:
               reg.set_supersession("lhc-higgs-wg", "yr4", "r5-2026", scope="processes_only")
 
               cat, report = hx.lock(manifest_toml, packs=reg, strict=True)
-              led, _ = hx.ledger(ledger_toml, cat, strict=True)
+              led, led_report = hx.ledger(ledger_toml, cat, strict=True)
               sample: hx.LedgerSample = led["TT_2L"]
               mc_rel: Optional[float] = sample.mc_stat_rel
               tot_stat: Optional[float] = led.total_mc_stat_yield
               prov: hx.Provenance = led.explain_mc_stat("TT_2L", cat)
-              _ = (digest, scope, report.denied_count, mc_rel, tot_stat, prov.check_exact)
+              _r2 = (
+                  _r1,
+                  digest,
+                  scope,
+                  report.denied_count,
+                  led_report.denied_count,
+                  mc_rel,
+                  tot_stat,
+                  prov.check_exact,
+              )
 
               diff_text, changed = hx.diff(
                   cat,
@@ -187,7 +196,8 @@ jobs:
                   old_registry=reg,
                   new_registry=reg,
               )
-              _ = (changed, old_name, rw_prov.to_text())
+              _r3 = (_r2, changed, old_name, rw_prov.to_text())
+              assert _r3 is not None
 
               pmap: Dict[str, str] = {"TT_2L": "ttbar"}
               renames: Dict[str, str] = {"xsec_top_ttbar_scale": "QCDscale_ttbar"}

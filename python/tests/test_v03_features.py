@@ -600,22 +600,28 @@ n_events_raw = 1000
                 return
             r_params = list(sig.parameters.values())
             args = stub_def.args
-            s_pos = list(args.posonlyargs) + list(args.args)
-            if is_method and s_pos and s_pos[0].arg in ("self", "cls"):
-                s_pos = s_pos[1:]
+            s_posonly = list(args.posonlyargs)
+            s_poskw = list(args.args)
+            if is_method:
+                if s_posonly and s_posonly[0].arg in ("self", "cls"):
+                    s_posonly = s_posonly[1:]
+                elif not s_posonly and s_poskw and s_poskw[0].arg in ("self", "cls"):
+                    s_poskw = s_poskw[1:]
+            s_pos = s_posonly + s_poskw
             s_kwonly = list(args.kwonlyargs)
 
-            r_pos = [
-                p
-                for p in r_params
-                if p.kind
-                in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                )
+            r_posonly = [
+                p for p in r_params if p.kind == inspect.Parameter.POSITIONAL_ONLY
             ]
-            if is_method and r_pos and r_pos[0].name in ("self", "cls"):
-                r_pos = r_pos[1:]
+            r_poskw = [
+                p for p in r_params if p.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+            ]
+            if is_method:
+                if r_posonly and r_posonly[0].name in ("self", "cls"):
+                    r_posonly = r_posonly[1:]
+                elif not r_posonly and r_poskw and r_poskw[0].name in ("self", "cls"):
+                    r_poskw = r_poskw[1:]
+            r_pos = r_posonly + r_poskw
             r_kwonly = [
                 p for p in r_params if p.kind == inspect.Parameter.KEYWORD_ONLY
             ]
@@ -624,9 +630,19 @@ n_events_raw = 1000
             )
 
             self.assertEqual(
-                [p.name for p in r_pos],
-                [a.arg for a in s_pos],
-                f"{label}: positional params mismatch",
+                len(r_posonly),
+                len(s_posonly),
+                f"{label}: positional-only param count mismatch (runtime={len(r_posonly)}, stub={len(s_posonly)})",
+            )
+            self.assertEqual(
+                [p.name for p in r_poskw],
+                [a.arg for a in s_poskw],
+                f"{label}: positional-or-keyword params mismatch",
+            )
+            self.assertEqual(
+                len(r_pos),
+                len(s_pos),
+                f"{label}: total positional param count mismatch",
             )
             self.assertEqual(
                 [p.name for p in r_kwonly],
@@ -653,7 +669,7 @@ n_events_raw = 1000
             if len(defs) == 1:
                 _check_sig_compat(fname, getattr(_hep_xsec, fname), defs[0], False)
 
-        # Verify every class member & signature matches runtime
+        # Verify every class member & signature matches runtime (including __eq__, __getitem__, __contains__)
         for cname, cls_node in stub_classes.items():
             rt_cls = getattr(_hep_xsec, cname)
             is_exc = issubclass(rt_cls, BaseException)
@@ -673,11 +689,8 @@ n_events_raw = 1000
                     f"{cname}.{mname} present in stub but missing at runtime",
                 )
                 if len(mdefs) == 1 and mname not in (
-                    "__eq__",
                     "__hash__",
                     "__new__",
-                    "__getitem__",
-                    "__contains__",
                     "__len__",
                 ):
                     mdef = mdefs[0]

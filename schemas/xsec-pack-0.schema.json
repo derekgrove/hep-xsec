@@ -154,7 +154,8 @@
         "scale",
         "one_minus",
         "ratio",
-        "linear_plus_quadrature"
+        "linear_plus_quadrature",
+        "sqrt"
       ],
       "type": "string"
     },

@@ -137,7 +137,7 @@ fn def_source_entry() -> Value {
 fn def_derived_op() -> Value {
     json!({
         "type": "string",
-        "enum": ["sum", "product", "scale", "one_minus", "ratio", "linear_plus_quadrature"],
+        "enum": ["sum", "product", "scale", "one_minus", "ratio", "linear_plus_quadrature", "sqrt"],
         "description": "Mathematical operation relating a derived pack entry to its declared inputs."
     })
 }
@@ -1302,8 +1302,8 @@ fn def_ledger_sample() -> Value {
             "f_neg": { "type": "number", "minimum": 0, "maximum": 1 },
             "n_eff": { "type": "number", "exclusiveMinimum": 0 },
             "sum_gen_weights_sq": { "type": "number", "exclusiveMinimum": 0 },
-            "mc_stat_yield": { "type": "number", "minimum": 0 },
-            "mc_stat_rel": { "type": "number", "minimum": 0 },
+            "mc_stat_yield": { "type": "number", "exclusiveMinimum": 0 },
+            "mc_stat_rel": { "type": "number", "exclusiveMinimum": 0 },
             "input_digest": { "type": "string", "pattern": SHA256_HEX_PATTERN },
             "lumi_weight": { "$ref": "#/$defs/LumiWeight" },
             "expected_yield": { "type": "number" },
@@ -1352,7 +1352,7 @@ fn def_norm_ledger_payload() -> Value {
             "total_expected_yield": { "type": "number" },
             "total_mc_stat_yield": {
                 "type": "number",
-                "minimum": 0,
+                "exclusiveMinimum": 0,
                 "description": "Optional quadrature-combined MC-statistical uncertainty on `total_expected_yield` (present when every sample provides `sum_gen_weights_sq`)."
             },
             "correlated_yield_shifts": {

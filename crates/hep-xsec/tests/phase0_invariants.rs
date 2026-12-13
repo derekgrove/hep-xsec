@@ -996,8 +996,36 @@ fn b1_product_factors_variance_invariant_across_all_bundled_processes_and_brs() 
             ])
             .unwrap_or_else(|e| panic!("product_factors failed for {p_ref} x {b_ref}: {e}"));
 
-            assert_eq!(prod.total_rule, TotalRule::Quadrature);
-            assert!(prod.given_total.is_none());
+            if p_ref == "lhc-higgs-wg@r5-2026:ggf" {
+                // Report 5 ggF has intra-factor shared correlation tag `higgs_ggf_thu`
+                // (`thu` + `pdf_th` added linearly in quadrature with `pdf` + `alphas`),
+                // so product_factors preserves `TotalRule::Given` with exact `given_total`
+                // and keeps all components decomposed (never collapsing into `"anchor"`).
+                assert_eq!(prod.total_rule, TotalRule::Given);
+                assert!(prod.given_total.is_some());
+                assert!(
+                    !prod.components.contains_key("anchor"),
+                    "{p_ref} x {b_ref} must not collapse into opaque 'anchor'"
+                );
+                for key in ["thu", "pdf_th", "pdf", "alphas"] {
+                    assert!(
+                        prod.components.contains_key(key),
+                        "{p_ref} x {b_ref} missing decomposed component '{key}'"
+                    );
+                }
+                let eff =
+                    hep_xsec::effective_nuisance_components(Some(p_ref.as_str()), &prod).unwrap();
+                assert!(
+                    !eff.iter().any(|n| matches!(
+                        n.component_name.as_str(),
+                        "anchor" | "total" | "residual"
+                    )),
+                    "{p_ref} x {b_ref} emitted unexpected collapsed/residual nuisance: {eff:?}"
+                );
+            } else {
+                assert_eq!(prod.total_rule, TotalRule::Quadrature);
+                assert!(prod.given_total.is_none());
+            }
 
             let exp_dn = libm::sqrt(p_tot.down * p_tot.down + b_tot.down * b_tot.down);
             let exp_up = libm::sqrt(p_tot.up * p_tot.up + b_tot.up * b_tot.up);
@@ -1751,4 +1779,153 @@ generator = { xsec_pb = 28.18, source = "genxsec", matching = "none" }
         Err(XsecError::AmbiguousMatch { candidates, .. })
             if candidates == vec!["synth-wg@ed2:ggf", "synth-wg@ed3:ggf"]
     ));
+}
+
+#[test]
+fn v03_r5_ggf_sum_processes_no_intra_term_double_count_and_factors_tamper_rejected() {
+    use hep_xsec::{ProcessSumTerm, SqrtSGeV};
+
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let e13p6 = SqrtSGeV::from_tev(13.6).unwrap();
+    let e13 = SqrtSGeV::from_tev(13.0).unwrap();
+    let mh = BTreeMap::from([("m_h".to_string(), 125.09)]);
+
+    let ggf_13p6 = reg.lookup("lhc-higgs-wg@r5-2026:ggf", e13p6, &mh).unwrap();
+    let vbf_13p6 = reg.lookup("lhc-higgs-wg@r5-2026:vbf", e13p6, &mh).unwrap();
+    let ggf_13 = reg.lookup("lhc-higgs-wg@r5-2026:ggf", e13, &mh).unwrap();
+
+    // 1. Single-term sum of `r5-2026:ggf` must match printed total (+4.70% / -7.42%) to machine precision.
+    let (sum1_xs, sum1_unc) = TheoryUnc::sum_processes(
+        &[ProcessSumTerm {
+            pack_id: "lhc-higgs-wg",
+            xsec: ggf_13p6.eval.xsec,
+            unc: &ggf_13p6.eval.unc,
+        }],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    assert!((sum1_xs.pb() - ggf_13p6.eval.xsec.pb()).abs() < 1e-12);
+    let t1 = sum1_unc.total().unwrap();
+    let g1 = ggf_13p6.eval.unc.total().unwrap();
+    assert!(
+        (t1.down - g1.down).abs() < 1e-12 && (t1.up - g1.up).abs() < 1e-12,
+        "1-term sum_processes drifted: got ({}, {}), expected ({}, {})",
+        t1.down,
+        t1.up,
+        g1.down,
+        g1.up
+    );
+
+    // 2. Two-term sum `ggf + vbf` shares only `alphas` across terms; exact correlated total:
+    //    sqrt((x_g*tot_g)^2 + (x_v*tot_v)^2 + 2*(x_g*as_g)*(x_v*as_v)) / (x_g + x_v).
+    let (sum2_xs, sum2_unc) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "lhc-higgs-wg",
+                xsec: ggf_13p6.eval.xsec,
+                unc: &ggf_13p6.eval.unc,
+            },
+            ProcessSumTerm {
+                pack_id: "lhc-higgs-wg",
+                xsec: vbf_13p6.eval.xsec,
+                unc: &vbf_13p6.eval.unc,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    let xg = ggf_13p6.eval.xsec.pb();
+    let xv = vbf_13p6.eval.xsec.pb();
+    let tv = vbf_13p6.eval.unc.total().unwrap();
+    let as_g = &ggf_13p6.eval.unc.components["alphas"];
+    let as_v = &vbf_13p6.eval.unc.components["alphas"];
+    let exp2_dn = ((xg * g1.down).powi(2)
+        + (xv * tv.down).powi(2)
+        + 2.0 * (xg * as_g.down) * (xv * as_v.down))
+        .sqrt()
+        / (xg + xv);
+    let exp2_up =
+        ((xg * g1.up).powi(2) + (xv * tv.up).powi(2) + 2.0 * (xg * as_g.up) * (xv * as_v.up))
+            .sqrt()
+            / (xg + xv);
+    let t2 = sum2_unc.total().unwrap();
+    assert!((sum2_xs.pb() - (xg + xv)).abs() < 1e-12);
+    assert!(
+        (t2.down - exp2_dn).abs() < 1e-12 && (t2.up - exp2_up).abs() < 1e-12,
+        "ggf+vbf sum_processes drifted: got ({}, {}), expected ({}, {})",
+        t2.down,
+        t2.up,
+        exp2_dn,
+        exp2_up
+    );
+
+    // 3. Two-term sum `ggf@13 + ggf@13.6` correlates `(thu + pdf_th)`, `pdf_Higgs_gg`, and `alphas`
+    //    between the two terms without double-counting intra-term `2 * thu * pdf_th`.
+    let (_, sum3_unc) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "lhc-higgs-wg",
+                xsec: ggf_13.eval.xsec,
+                unc: &ggf_13.eval.unc,
+            },
+            ProcessSumTerm {
+                pack_id: "lhc-higgs-wg",
+                xsec: ggf_13p6.eval.xsec,
+                unc: &ggf_13p6.eval.unc,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+    let x0 = ggf_13.eval.xsec.pb();
+    let g0 = ggf_13.eval.unc.total().unwrap();
+    let thu0_d =
+        x0 * (ggf_13.eval.unc.components["thu"].down + ggf_13.eval.unc.components["pdf_th"].down);
+    let thu1_d = xg
+        * (ggf_13p6.eval.unc.components["thu"].down + ggf_13p6.eval.unc.components["pdf_th"].down);
+    let pdf0_d = x0 * ggf_13.eval.unc.components["pdf"].down;
+    let pdf1_d = xg * ggf_13p6.eval.unc.components["pdf"].down;
+    let as0_d = x0 * ggf_13.eval.unc.components["alphas"].down;
+    let as1_d = xg * ggf_13p6.eval.unc.components["alphas"].down;
+    let exp3_dn = ((x0 * g0.down).powi(2)
+        + (xg * g1.down).powi(2)
+        + 2.0 * (thu0_d * thu1_d + pdf0_d * pdf1_d + as0_d * as1_d))
+        .sqrt()
+        / (x0 + xg);
+    let t3 = sum3_unc.total().unwrap();
+    assert!(
+        (t3.down - exp3_dn).abs() < 1e-12,
+        "ggf(13)+ggf(13.6) sum_processes down drifted: got {}, expected {}",
+        t3.down,
+        exp3_dn
+    );
+
+    // 4. Resealed lock with cleared `terms` and tampered `factors` product MUST be rejected!
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT"
+process = "lhc-top@2026.12:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::default())
+        .unwrap()
+        .lock;
+    let mut forged_payload = lock.payload.clone();
+    let s = forged_payload.samples.get_mut("TT").unwrap();
+    s.terms.clear();
+    s.xsec_pb = Some(9999.0);
+    let forged_json = hep_xsec::LockFile::from_payload(forged_payload)
+        .unwrap()
+        .to_pretty_json()
+        .unwrap();
+    let forged = hep_xsec::LockFile::from_json_str(&forged_json);
+    assert!(
+        matches!(forged, Err(XsecError::InvalidLock(ref msg)) if msg.contains("product of factors")),
+        "expected InvalidLock on tampered factors product, got {forged:?}"
+    );
 }

@@ -289,6 +289,38 @@ fn public_fixtures_packs_provenance_and_docs_contain_zero_internal_strings_or_pr
             );
         }
     }
+
+    // Also scan Rust and Python test suites for CMS-internal paths/strings (excluding this hygiene
+    // file itself; note `public_import_xsdb.rs` legitimately tests the `mcm_prepid` schema field).
+    let test_forbidden = [concat!("/store", "/mc/"), concat!("cms-", "internal")];
+    let mut test_files = Vec::new();
+    test_files.extend(collect_files_skipping(
+        &root.join("crates/hep-xsec/tests"),
+        &["internal", "target"],
+    ));
+    test_files.extend(collect_files_skipping(
+        &root.join("python/tests"),
+        &["__pycache__", "target"],
+    ));
+    for path in test_files {
+        if path.file_name().and_then(|s| s.to_str()) == Some("public_repo_hygiene.rs") {
+            continue;
+        }
+        if !matches!(path.extension().and_then(|s| s.to_str()), Some("rs" | "py")) {
+            continue;
+        }
+        let rel = path.strip_prefix(&root).unwrap_or(&path);
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", rel.display()));
+        let lower = content.to_ascii_lowercase();
+        for needle in test_forbidden {
+            assert!(
+                !lower.contains(needle),
+                "forbidden internal string '{needle}' found in test file {}",
+                rel.display()
+            );
+        }
+    }
 }
 
 /// Return true if `haystack` contains `needle` starting at an identifier word boundary

@@ -232,6 +232,16 @@ impl ReweightEntry {
                     self.name
                 )));
             }
+            for reason in &self.reasons {
+                if let ReskimReason::InputDigestChanged { old, new } = reason {
+                    if !is_valid_sha256(old) || !is_valid_sha256(new) || old == new {
+                        return Err(XsecError::InvalidReweightPlan(format!(
+                            "reweight entry '{}' has invalid InputDigestChanged reason (old='{old}', new='{new}'): both must be distinct 64-character lowercase SHA-256 hex digests",
+                            self.name
+                        )));
+                    }
+                }
+            }
         } else {
             if !self.reasons.is_empty() {
                 return Err(XsecError::InvalidReweightPlan(format!(

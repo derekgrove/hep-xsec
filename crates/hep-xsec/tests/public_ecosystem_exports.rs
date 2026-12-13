@@ -4078,8 +4078,8 @@ n_events_raw = 1200000
     // 1. All samples carry sum_gen_weights_sq, mc_stat_yield, mc_stat_rel, input_digest.
     let mut full_payload = base_ledger.payload.clone();
     let mut tot_var = 0.0;
-    let tt_digest = compute_input_digest(&["/store/tt_1.root", "/store/tt_2.root"]);
-    let ggf_digest = compute_input_digest(&["/store/ggf_1.root"]);
+    let tt_digest = compute_input_digest(&["sim://run3/tt_1.root", "sim://run3/tt_2.root"]);
+    let ggf_digest = compute_input_digest(&["sim://run3/ggf_1.root"]);
     for (name, s) in &mut full_payload.samples {
         let sum_w2: f64 = if name == "TT_22" { 5.0e6 } else { 2.5e6 };
         let mc_rel = sum_w2.sqrt() / s.sum_gen_weights.abs();
@@ -4443,4 +4443,177 @@ process = "lhc-top:ttbar"
             );
         }
     }
+}
+
+#[test]
+fn v03_r5_ggf_times_br_preserves_decomposed_nuisances_and_theory_thu_group() {
+    // Regression test for Wave 2 Physics Audit P-BLOCKER 1 & P-MAJOR 1:
+    // `lhc-higgs-wg@r5-2026:ggf` multiplied by `lhc-higgs-wg@yr4:br_h_to_4l` (the exact README
+    // Quickstart pattern) MUST preserve decomposed nuisances (`QCDscale_ggH`, `pdf_Higgs_gg`,
+    // `alpha_s`, `BR_hzz`) across LockFile, NormLedger, Combine (`CmsRun3`/`Default`), and
+    // `correctionlib`, NEVER collapsing into an opaque `anchor` blob and ALWAYS classifying
+    // `QCDscale_ggH` / `xsec_higgs_ggf_thu` in `theory_thu` (NOT `theory_pdf_th`).
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "ggF_H4l_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@r5-2026:ggf"
+params = { m_h = 125.09 }
+br = ["lhc-higgs-wg@yr4:br_h_to_4l"]
+[[sample]]
+name = "VBF_H4l_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@r5-2026:vbf"
+params = { m_h = 125.09 }
+br = ["lhc-higgs-wg@yr4:br_h_to_4l"]
+[[sample]]
+name = "TTto2L2Nu_22EE"
+campaign = "Summer22EE"
+process = "lhc-top@2026.12:ttbar"
+br = ["pdg-br@2026:w_to_lnu", "pdg-br@2026:w_to_lnu"]
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::default())
+        .unwrap()
+        .lock;
+
+    // 1. LockFile sample unc keeps `thu`, `pdf_th`, `pdf`, `alphas`, `br_h_to_4l` (NO `anchor`).
+    let ggf_s = &lock.payload.samples["ggF_H4l_22EE"];
+    let ggf_u = ggf_s.unc.as_ref().unwrap();
+    assert!(!ggf_u.components.contains_key("anchor"));
+    for k in ["thu", "pdf_th", "pdf", "alphas", "br_h_to_4l"] {
+        assert!(
+            ggf_u.components.contains_key(k),
+            "missing '{k}' on lock unc"
+        );
+    }
+
+    // 2. NormLedger correlates `alpha_s` across ggF + VBF and `lhc-higgs-wg:br_h_to_4l` across ggF + VBF.
+    let lm = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Summer22EE]
+lumi = 26.6717
+unit = "inv_fb"
+[[sample]]
+name = "ggF_H4l_22EE"
+sum_gen_weights = 1000000.0
+n_events_raw = 1000000
+[[sample]]
+name = "VBF_H4l_22EE"
+sum_gen_weights = 500000.0
+n_events_raw = 500000
+[[sample]]
+name = "TTto2L2Nu_22EE"
+sum_gen_weights = 50000000.0
+n_events_raw = 50000000
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+    let ledger = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    assert!(!ledger
+        .payload
+        .correlated_yield_shifts
+        .contains_key("lhc-higgs-wg:ggf/anchor"));
+    assert!(ledger
+        .payload
+        .correlated_yield_shifts
+        .contains_key("higgs_ggf_thu"));
+    assert!(ledger
+        .payload
+        .correlated_yield_shifts
+        .contains_key("pdf_Higgs_gg"));
+    assert_eq!(
+        ledger.payload.correlated_yield_shifts["alphas"].samples,
+        vec!["VBF_H4l_22EE", "ggF_H4l_22EE"]
+    );
+    assert_eq!(
+        ledger.payload.correlated_yield_shifts["lhc-higgs-wg:br_h_to_4l"].samples,
+        vec!["VBF_H4l_22EE", "ggF_H4l_22EE"]
+    );
+
+    // 3. Combine (`CmsRun3`) emits `QCDscale_ggH`, `pdf_Higgs_gg`, `alpha_s`, `BR_hzz`,
+    //    zero `xsec_lhc_higgs_wg_ggf_anchor`, and places `QCDscale_ggH` in `theory_thu` (NOT `theory_pdf_th`).
+    let opts = CombineOptions::new()
+        .with_bin_name("sr")
+        .with_era_bins(true)
+        .with_signal_processes(vec!["ggH".to_string(), "qqH".to_string()])
+        .with_process_map(BTreeMap::from([
+            ("ggF_H4l_22EE".to_string(), "ggH".to_string()),
+            ("VBF_H4l_22EE".to_string(), "qqH".to_string()),
+            ("TTto2L2Nu_22EE".to_string(), "ttbar".to_string()),
+        ]))
+        .with_nuisance_preset(NuisancePreset::CmsRun3);
+    let comb = build_combine_from_ledger(&ledger, &opts).unwrap();
+    let nuis_names: BTreeSet<&str> = comb.nuisances.iter().map(|n| n.name.as_str()).collect();
+    for expected in [
+        "QCDscale_ggH",
+        "QCDscale_qqH",
+        "QCDscale_ttbar",
+        "pdf_Higgs_gg",
+        "pdf_Higgs_qqbar",
+        "alpha_s",
+        "BR_hzz",
+    ] {
+        assert!(
+            nuis_names.contains(expected),
+            "missing '{expected}' in Combine CmsRun3 export: {nuis_names:?}"
+        );
+    }
+    assert!(
+        !nuis_names.iter().any(|n| n.contains("anchor")),
+        "unexpected opaque anchor nuisance in Combine export: {nuis_names:?}"
+    );
+    assert!(
+        comb.groups
+            .get("theory_thu")
+            .is_some_and(|g| g.contains(&"QCDscale_ggH".to_string())),
+        "QCDscale_ggH must be in theory_thu group, got groups: {:?}",
+        comb.groups
+    );
+    assert!(
+        !comb.groups.contains_key("theory_pdf_th"),
+        "theory_pdf_th group must not hijack QCDscale_ggH: {:?}",
+        comb.groups
+    );
+    // `QCDscale_ggH` combines `thu` (-4.65%/+1.65%) + `pdf_th` (-2.36%/+2.36%) linearly = -7.01%/+4.01% -> (0.9299, 1.0401).
+    let qcd_ggh = comb
+        .nuisances
+        .iter()
+        .find(|n| n.name == "QCDscale_ggH")
+        .unwrap();
+    let (k_dn, k_up) = qcd_ggh.effects["ggF_H4l_22EE"];
+    assert!((k_dn - (1.0 - 0.0701)).abs() < 1e-12, "got k_dn={k_dn}");
+    assert!((k_up - (1.0 + 0.0401)).abs() < 1e-12, "got k_up={k_up}");
+
+    // Also verify Default preset classifies `xsec_higgs_ggf_thu` into `theory_thu` (NOT `theory_pdf_th`).
+    let comb_default = build_combine_from_lock(&lock, Some(&reg), &CombineOptions::new()).unwrap();
+    assert!(
+        comb_default
+            .groups
+            .get("theory_thu")
+            .is_some_and(|g| g.contains(&"xsec_higgs_ggf_thu".to_string())),
+        "xsec_higgs_ggf_thu must be in theory_thu group under Default preset: {:?}",
+        comb_default.groups
+    );
+    assert!(!comb_default.groups.contains_key("theory_pdf_th"));
+
+    // 4. `correctionlib` v2 export exposes `xsec_higgs_ggf_thu`, `xsec_pdf_Higgs_gg`, `xsec_alphas`,
+    //    `xsec_lhc_higgs_wg_br_h_to_4l` and zero `anchor` variation keys.
+    let clib_json = export_correctionlib_ledger(&ledger).unwrap();
+    assert!(clib_json.contains("xsec_higgs_ggf_thu_down"));
+    assert!(clib_json.contains("xsec_pdf_Higgs_gg_up"));
+    assert!(clib_json.contains("xsec_alphas_up"));
+    assert!(clib_json.contains("xsec_lhc_higgs_wg_br_h_to_4l_up"));
+    assert!(!clib_json.contains("ggf_anchor"));
 }

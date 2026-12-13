@@ -664,7 +664,7 @@ impl TheoryUnc {
                             *cov_tag_up_sq.entry(tag).or_insert(0.0) += au * au;
                         }
                     }
-                    TotalRule::Linear => {
+                    TotalRule::Linear | TotalRule::Given => {
                         let mut term_tag_dn: BTreeMap<String, f64> = BTreeMap::new();
                         let mut term_tag_up: BTreeMap<String, f64> = BTreeMap::new();
                         for comp in nt.components.values() {
@@ -684,7 +684,7 @@ impl TheoryUnc {
                             *cov_tag_up_sq.entry(tag).or_insert(0.0) += u * u;
                         }
                     }
-                    TotalRule::Quadrature | TotalRule::Given => {
+                    TotalRule::Quadrature => {
                         for comp in nt.components.values() {
                             if let Some(tag) = &comp.correlation {
                                 let d = nt.xsec_pb * comp.down;
@@ -1097,10 +1097,16 @@ impl TheoryUnc {
     /// correlation tags when `entry_ref` is provided.
     ///
     /// - Decomposable factors (`TotalRule::Quadrature` with non-empty components, or `TotalRule::Given`
-    ///   with non-empty components whose component quadrature matches `given_total` within `1e-9`)
+    ///   with non-empty components whose grouped-by-explicit-tag quadrature matches `given_total`
+    ///   within `5e-4` when intra-factor components share an explicit correlation tag — e.g.
+    ///   LHCHWG Report 5 `ggf` where `thu` + `pdf_th` share `higgs_ggf_thu` — or `1e-9` otherwise)
     ///   preserve their per-component breakdown (anchor keeps `comp_name`; BR keys are namespaced
     ///   `br_<slug>_<comp_name>`), preserving explicit correlation tags and attaching implicit
     ///   `<pack>:<slug>/<comp_name>` tags when `entry_ref` yields `(pack, slug)`.
+    ///   When any decomposable `Given` factor relies on intra-factor shared tags or printed-table
+    ///   rounding, the returned [`TheoryUnc`] uses `TotalRule::Given` with exact
+    ///   `given_total = hypot(factor_totals)` so [`TheoryUnc::total`] stays exact while
+    ///   [`effective_nuisance_components`] preserves all decomposed components with zero residual.
     /// - Non-decomposable factors (empty `Given`, mismatched `Given` such as YR4 `br_h_to_bb` or `bbh`,
     ///   `Linear`, `Envelope`) fold into a single component equal to `factor.unc.total()?`:
     ///   `"anchor"` (tag `<pack>:<slug>/anchor`) for anchors, or `"br_<slug>"` (tag `<pack>:<slug>`)
@@ -1109,12 +1115,17 @@ impl TheoryUnc {
     ///   `Err(XsecError::InvalidUncertainty(...))`.
     pub fn product_factors(factors: &[UncFactor<'_>]) -> Result<TheoryUnc> {
         let mut components: BTreeMap<String, UncComponent> = BTreeMap::new();
+        let mut prod_dn2 = 0.0_f64;
+        let mut prod_up2 = 0.0_f64;
+        let mut preserve_given_total = false;
 
         for (idx, factor) in factors.iter().enumerate() {
             let tot = factor.unc.total()?;
             if tot.down == 0.0 && tot.up == 0.0 && factor.unc.components.is_empty() {
                 continue;
             }
+            prod_dn2 += tot.down * tot.down;
+            prod_up2 += tot.up * tot.up;
 
             let canonical_ref = factor.entry_ref.and_then(canonical_pack_slug);
             let br_key_slug = canonical_ref
@@ -1126,23 +1137,55 @@ impl TheoryUnc {
                 })
                 .unwrap_or_else(|| format!("factor{idx}"));
 
-            let is_decomposable = match factor.unc.total_rule {
-                TotalRule::Quadrature => !factor.unc.components.is_empty(),
+            let (is_decomposable, needs_given) = match factor.unc.total_rule {
+                TotalRule::Quadrature => (!factor.unc.components.is_empty(), false),
                 TotalRule::Given if !factor.unc.components.is_empty() => {
-                    let mut sum_dn2 = 0.0_f64;
-                    let mut sum_up2 = 0.0_f64;
+                    let mut grouped_tagged: BTreeMap<&str, (f64, f64, usize)> = BTreeMap::new();
+                    let mut untagged_dn2 = 0.0_f64;
+                    let mut untagged_up2 = 0.0_f64;
                     for c in factor.unc.components.values() {
-                        sum_dn2 += c.down * c.down;
-                        sum_up2 += c.up * c.up;
+                        if let Some(tag) = c
+                            .correlation
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                        {
+                            let entry = grouped_tagged.entry(tag).or_insert((0.0, 0.0, 0));
+                            entry.0 += c.down;
+                            entry.1 += c.up;
+                            entry.2 += 1;
+                        } else {
+                            untagged_dn2 += c.down * c.down;
+                            untagged_up2 += c.up * c.up;
+                        }
                     }
-                    let q_dn = libm::sqrt(sum_dn2);
-                    let q_up = libm::sqrt(sum_up2);
-                    (q_dn - tot.down).abs() <= 1e-9 && (q_up - tot.up).abs() <= 1e-9
+                    let has_shared_tag = grouped_tagged.values().any(|&(_, _, count)| count > 1);
+                    let mut grouped_dn2 = untagged_dn2;
+                    let mut grouped_up2 = untagged_up2;
+                    for &(gd, gu, _) in grouped_tagged.values() {
+                        grouped_dn2 += gd * gd;
+                        grouped_up2 += gu * gu;
+                    }
+                    let gq_dn = libm::sqrt(grouped_dn2);
+                    let gq_up = libm::sqrt(grouped_up2);
+                    let match_tol = if has_shared_tag { 5e-4 } else { 1e-9 };
+                    let decomposable = (gq_dn - tot.down).abs() <= match_tol
+                        && (gq_up - tot.up).abs() <= match_tol
+                        && (tot.down > 0.0 || gq_dn == 0.0)
+                        && (tot.up > 0.0 || gq_up == 0.0);
+                    let needs_given = decomposable
+                        && (has_shared_tag
+                            || (gq_dn - tot.down).abs() > 1e-12
+                            || (gq_up - tot.up).abs() > 1e-12);
+                    (decomposable, needs_given)
                 }
-                _ => false,
+                _ => (false, false),
             };
 
             if is_decomposable {
+                if needs_given {
+                    preserve_given_total = true;
+                }
                 for (comp_name, comp) in &factor.unc.components {
                     let key = match factor.role {
                         UncFactorRole::Anchor => comp_name.clone(),
@@ -1188,7 +1231,12 @@ impl TheoryUnc {
             }
         }
 
-        TheoryUnc::new(TotalRule::Quadrature, None, components)
+        if preserve_given_total {
+            let given = AsymRel::new(libm::sqrt(prod_dn2), libm::sqrt(prod_up2))?;
+            TheoryUnc::new(TotalRule::Given, Some(given), components)
+        } else {
+            TheoryUnc::new(TotalRule::Quadrature, None, components)
+        }
     }
 }
 

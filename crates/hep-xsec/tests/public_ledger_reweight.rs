@@ -4509,8 +4509,8 @@ fn v03_ledger_sum_w2_mc_stat_tamper_rejection_and_explain_mc_stat() {
 
     let (reg, lock) = build_run3_multi_era_lock();
 
-    let digest_tt22 = compute_input_digest(&["/store/mc/TT_22/a.root", "/store/mc/TT_22/b.root"]);
-    let digest_tt22ee = compute_input_digest(&["/store/mc/TT_22EE/a.root"]);
+    let digest_tt22 = compute_input_digest(&["sim://run3/tt_22/a.root", "sim://run3/tt_22/b.root"]);
+    let digest_tt22ee = compute_input_digest(&["sim://run3/tt_22ee/a.root"]);
 
     // 1. All samples provide `sum_gen_weights_sq`:
     //    - `TT_22` omits explicit `n_eff` -> populated from `(sum_w)^2 / sum_w2`!
@@ -5282,4 +5282,61 @@ process = "dual-demo:alt2"
     assert_eq!(plan_reuse.payload.entries.len(), 2);
     assert!(plan_reuse.payload.any_must_reskim);
     assert!(plan_reuse.verify_hash().is_ok());
+
+    // 5. Resealed blocked reweight entry with forged `InputDigestChanged` (non-SHA256 or identical
+    //    old/new digests) MUST be rejected by `ReweightPlan::from_payload` / `from_json_str`!
+    let mut bad_payload = plan_reuse.payload.clone();
+    let first_entry = bad_payload.entries.values_mut().next().unwrap();
+    first_entry.reasons.push(ReskimReason::InputDigestChanged {
+        old: "NOT-A-SHA256".to_string(),
+        new: "NOT-A-SHA256".to_string(),
+    });
+    assert!(matches!(
+        ReweightPlan::from_payload(bad_payload),
+        Err(XsecError::InvalidReweightPlan(msg)) if msg.contains("InputDigestChanged")
+    ));
+
+    let same_sha = "a".repeat(64);
+    let mut same_payload = plan_reuse.payload.clone();
+    same_payload
+        .entries
+        .values_mut()
+        .next()
+        .unwrap()
+        .reasons
+        .push(ReskimReason::InputDigestChanged {
+            old: same_sha.clone(),
+            new: same_sha,
+        });
+    assert!(matches!(
+        ReweightPlan::from_payload(same_payload),
+        Err(XsecError::InvalidReweightPlan(msg)) if msg.contains("InputDigestChanged")
+    ));
+
+    // 6. CLI `hep-xsec reweight` with blocked samples MUST exit with code 2 consistently across
+    //    `text`, `json`, `csv`, AND `correctionlib` formats!
+    let tmp_dir = std::env::temp_dir().join(format!("hep_xsec_rw_exit2_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let old_lock_p = tmp_dir.join("old.lock.json");
+    let new_lock_p = tmp_dir.join("new.lock.json");
+    std::fs::write(&old_lock_p, lock_r_old.to_pretty_json().unwrap()).unwrap();
+    std::fs::write(&new_lock_p, lock_r_new.to_pretty_json().unwrap()).unwrap();
+    for fmt in ["text", "json", "csv", "correctionlib"] {
+        let out_p = tmp_dir.join(format!("out.{fmt}"));
+        let args = vec![
+            "reweight".to_string(),
+            old_lock_p.display().to_string(),
+            new_lock_p.display().to_string(),
+            "--match-by".to_string(),
+            "dataset".to_string(),
+            "--format".to_string(),
+            fmt.to_string(),
+            "-o".to_string(),
+            out_p.display().to_string(),
+        ];
+        let code = hep_xsec::cli::run_cli_args(&args);
+        assert_eq!(code, 2, "blocked reweight --format {fmt} should exit 2");
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
