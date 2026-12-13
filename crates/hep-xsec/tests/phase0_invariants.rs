@@ -1900,7 +1900,7 @@ fn v03_r5_ggf_sum_processes_no_intra_term_double_count_and_factors_tamper_reject
         exp3_dn
     );
 
-    // 4. Resealed lock with cleared `terms` and tampered `factors` product MUST be rejected!
+    // 4. Resealed lock with cleared `terms` MUST be rejected on load!
     let manifest = AnalysisManifest::from_toml_str(
         r#"
 schema = "xsec-analysis/0"
@@ -1915,17 +1915,329 @@ process = "lhc-top@2026.12:ttbar"
     let lock = build_lock(&manifest, &reg, LockOptions::default())
         .unwrap()
         .lock;
-    let mut forged_payload = lock.payload.clone();
-    let s = forged_payload.samples.get_mut("TT").unwrap();
+    let mut empty_terms_payload = lock.payload.clone();
+    let s = empty_terms_payload.samples.get_mut("TT").unwrap();
     s.terms.clear();
     s.xsec_pb = Some(9999.0);
-    let forged_json = hep_xsec::LockFile::from_payload(forged_payload)
+    let empty_terms_json = hep_xsec::LockFile::from_payload(empty_terms_payload)
         .unwrap()
         .to_pretty_json()
         .unwrap();
-    let forged = hep_xsec::LockFile::from_json_str(&forged_json);
+    let empty_terms_res = hep_xsec::LockFile::from_json_str(&empty_terms_json);
     assert!(
-        matches!(forged, Err(XsecError::InvalidLock(ref msg)) if msg.contains("product of factors")),
-        "expected InvalidLock on tampered factors product, got {forged:?}"
+        matches!(empty_terms_res, Err(XsecError::InvalidLock(ref msg)) if msg.contains("empty terms")),
+        "expected InvalidLock on empty terms for exact process sample, got {empty_terms_res:?}"
     );
+
+    // 4b. Resealed lock with non-empty terms whose product disagrees with factors/xsec_pb is rejected!
+    let mut bad_prod_payload = lock.payload.clone();
+    let s2 = bad_prod_payload.samples.get_mut("TT").unwrap();
+    s2.xsec_pb = Some(9999.0);
+    let bad_prod_json = hep_xsec::LockFile::from_payload(bad_prod_payload)
+        .unwrap()
+        .to_pretty_json()
+        .unwrap();
+    let bad_prod_res = hep_xsec::LockFile::from_json_str(&bad_prod_json);
+    assert!(
+        matches!(bad_prod_res, Err(XsecError::InvalidLock(ref msg)) if msg.contains("product of factors") || msg.contains("product of terms")),
+        "expected InvalidLock on tampered product, got {bad_prod_res:?}"
+    );
+
+    // 4c. Self-consistent x10 forged lock (xsec_pb, factors.anchor_pb, and terms all x10)
+    //     is caught as DRIFT by registry `explain` (never EXACT!) and by `audit`!
+    let mut x10_payload = lock.payload.clone();
+    let s10 = x10_payload.samples.get_mut("TT").unwrap();
+    s10.xsec_pb = s10.xsec_pb.map(|v| v * 10.0);
+    if let Some(f) = s10.factors.as_mut() {
+        f.anchor_pb *= 10.0;
+    }
+    for t in &mut s10.terms {
+        if t.role == "anchor" {
+            t.value *= 10.0;
+        }
+    }
+    let x10_lock = hep_xsec::LockFile::from_payload(x10_payload).unwrap();
+    let x10_report = x10_lock.payload.samples["TT"]
+        .explain(&x10_lock, Some(&reg))
+        .unwrap();
+    assert!(
+        !x10_report.check_exact,
+        "registry explain must flag x10 forged lock as DRIFT, got check_exact=true"
+    );
+    let rendered_x10 = x10_report.render_text();
+    assert!(
+        rendered_x10.contains("DRIFT") && !rendered_x10.contains("EXACT"),
+        "expected DRIFT (not EXACT) in explain output:\n{rendered_x10}"
+    );
+
+    // Audit against the forged x10 lock with registry MUST fail!
+    let csv_truth = format!(
+        "sample,xsec_pb\nTT,{}\n",
+        lock.payload.samples["TT"].xsec_pb.unwrap()
+    );
+    let audit_x10 = hep_xsec::import::audit_table_against_lock_full(
+        &csv_truth,
+        hep_xsec::import::TableFormat::Csv,
+        &x10_lock,
+        Some(&reg),
+        1e-4,
+        Some(1e-3),
+    );
+    assert!(
+        matches!(audit_x10, Err(XsecError::InvalidLock(ref msg)) if msg.contains("disagrees with pinned pack")),
+        "audit with registry must reject forged x10 lock, got {audit_x10:?}"
+    );
+
+    // 4d. Resealed uncertainty forgeries (shrunk total, mutated component, retagged correlation,
+    //     or cleared unc) are all rejected by `audit` when the pinned registry is supplied!
+    let make_unc_forged =
+        |mutate: &dyn Fn(&mut hep_xsec::lock::LockedSample)| -> hep_xsec::LockFile {
+            let mut p = lock.payload.clone();
+            mutate(p.samples.get_mut("TT").unwrap());
+            hep_xsec::LockFile::from_payload(p).unwrap()
+        };
+    let unc_forgeries: Vec<(&str, hep_xsec::LockFile)> = vec![
+        (
+            "shrunk_total_given",
+            make_unc_forged(&|s| {
+                if let Some(u) = s.unc.as_mut() {
+                    u.total_rule = hep_xsec::TotalRule::Given;
+                    u.given_total = Some(hep_xsec::AsymRel::new(0.001, 0.001).unwrap());
+                }
+            }),
+        ),
+        (
+            "spurious_given_total",
+            make_unc_forged(&|s| {
+                if let Some(u) = s.unc.as_mut() {
+                    u.given_total = Some(hep_xsec::AsymRel::new(0.001, 0.001).unwrap());
+                }
+            }),
+        ),
+        (
+            "component_1_5",
+            make_unc_forged(&|s| {
+                if let Some(u) = s.unc.as_mut() {
+                    let first_key = u.components.keys().next().unwrap().clone();
+                    u.components.get_mut(&first_key).unwrap().up = 1.5;
+                }
+            }),
+        ),
+        (
+            "retagged_corr",
+            make_unc_forged(&|s| {
+                if let Some(u) = s.unc.as_mut() {
+                    let first_key = u.components.keys().next().unwrap().clone();
+                    u.components.get_mut(&first_key).unwrap().correlation =
+                        Some("forged_tag".to_string());
+                }
+            }),
+        ),
+        (
+            "cleared_unc",
+            make_unc_forged(&|s| {
+                s.unc = None;
+            }),
+        ),
+    ];
+    for (label, bad_lock) in unc_forgeries {
+        let res = hep_xsec::import::audit_table_against_lock_full(
+            &csv_truth,
+            hep_xsec::import::TableFormat::Csv,
+            &bad_lock,
+            Some(&reg),
+            1e-4,
+            Some(1e-3),
+        );
+        assert!(
+            matches!(res, Err(XsecError::InvalidLock(_))),
+            "audit with registry must reject unc forgery '{label}', got {res:?}"
+        );
+    }
+}
+
+#[test]
+fn v03_non_finite_toml_floats_rejected_with_key_path() {
+    // 1. AnalysisManifest optional floats: filter_eff, k_factor, k_ew, multiplicity,
+    //    declared_xsec_pb, and defaults.sqrt_s_tev.
+    for (field_line, expected_key) in [
+        ("filter_eff = nan", "filter_eff"),
+        ("k_factor = inf", "k_factor"),
+        ("k_ew = -inf", "k_ew"),
+        ("multiplicity = nan", "multiplicity"),
+        ("declared_xsec_pb = inf", "declared_xsec_pb"),
+    ] {
+        let toml = format!(
+            "schema = \"xsec-analysis/0\"\n[defaults]\nsqrt_s_tev = 13.6\n[[sample]]\nname = \"S\"\nprocess = \"lhc-top:ttbar\"\n{field_line}\n"
+        );
+        let err = AnalysisManifest::from_toml_str(&toml).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected_key) && msg.contains("non-finite"),
+            "expected non-finite error naming '{expected_key}', got: {msg}"
+        );
+    }
+
+    let bad_energy = "schema = \"xsec-analysis/0\"\n[defaults]\nsqrt_s_tev = nan\n[[sample]]\nname = \"S\"\nprocess = \"lhc-top:ttbar\"\n";
+    let err = AnalysisManifest::from_toml_str(bad_energy).unwrap_err();
+    assert!(
+        err.to_string().contains("sqrt_s_tev"),
+        "expected sqrt_s_tev error, got: {err}"
+    );
+
+    // 2. LedgerManifest optional float: sum_gen_weights_sq.
+    let bad_ledger = r#"
+schema = "xsec-ledger/0"
+lumi = 100.0
+lumi_unit = "inv_pb"
+[[sample]]
+name = "S"
+sum_gen_weights = 1000.0
+n_events_raw = 1000
+sum_gen_weights_sq = nan
+"#;
+    let err = hep_xsec::LedgerManifest::from_toml_str(bad_ledger).unwrap_err();
+    assert!(
+        err.to_string().contains("sum_gen_weights_sq"),
+        "expected sum_gen_weights_sq error, got: {err}"
+    );
+
+    // 3. Pack TOML uncertainty component non-finite float.
+    let bad_pack = r#"
+schema = "xsec-pack/0"
+[pack]
+id = "nan-test"
+edition = "2026"
+title = "NaN pack test"
+license = "CC0-1.0"
+
+[sources.Ref2026]
+kind = "paper"
+bibtex = "@misc{Ref2026, title={Test}, year={2026}}"
+
+[[process]]
+id = "p1"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "lo", label = "LO" }
+source = "Ref2026"
+unit = "pb"
+value = 10.0
+
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+scale = { down = 1.0, up = inf }
+"#;
+    let err = hep_xsec::Pack::from_toml_str(bad_pack, |_| None).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("scale") && msg.contains("up") && msg.contains("non-finite"),
+        "expected pack unc non-finite key path, got: {msg}"
+    );
+}
+
+#[cfg(feature = "bundled-packs")]
+#[test]
+fn v03_sum_processes_r5_ggf_plus_vbf_preserves_full_ggf_thu_tag_without_residual() {
+    let reg = hep_xsec::bundled_registry().unwrap();
+    let mut mh = BTreeMap::new();
+    mh.insert("m_h".to_string(), 125.0);
+
+    let sqrt_s = SqrtSGeV::from_tev(13.6).unwrap();
+    let ggf = reg.lookup("lhc-higgs-wg@r5-2026:ggf", sqrt_s, &mh).unwrap();
+    let vbf = reg.lookup("lhc-higgs-wg@r5-2026:vbf", sqrt_s, &mh).unwrap();
+
+    let (sum_xsec, sum_unc) = TheoryUnc::sum_processes(
+        &[
+            ProcessSumTerm {
+                pack_id: "lhc-higgs-wg",
+                xsec: ggf.eval.xsec,
+                unc: &ggf.eval.unc,
+            },
+            ProcessSumTerm {
+                pack_id: "lhc-higgs-wg",
+                xsec: vbf.eval.xsec,
+                unc: &vbf.eval.unc,
+            },
+        ],
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    let xg = ggf.eval.xsec.pb();
+    let xv = vbf.eval.xsec.pb();
+    let xt = xg + xv;
+    assert!((sum_xsec.pb() - xt).abs() < 1e-12);
+
+    // Exact effective nuisance components MUST expose the FULL ggF scale effect (~6.5% down, ~3.7% up)
+    // under `higgs_ggf_thu` (summing `thu__higgs_ggf_thu` + `pdf_th` linearly as Combine/Ledger do),
+    // with ZERO opaque `residual` component!
+    let eff = hep_xsec::effective_nuisance_components(None, &sum_unc).unwrap();
+    assert!(
+        !eff.iter().any(|c| c.component_name == "residual"),
+        "ggf + vbf sum must not emit an opaque residual component: {eff:#?}"
+    );
+    let ggf_thu_entries: Vec<_> = eff
+        .iter()
+        .filter(|c| c.correlation_key.as_deref() == Some("higgs_ggf_thu"))
+        .collect();
+    assert_eq!(
+        ggf_thu_entries.len(),
+        2,
+        "expected both thu__higgs_ggf_thu and pdf_th tagged higgs_ggf_thu: {ggf_thu_entries:#?}"
+    );
+    let ggf_thu_dn: f64 = ggf_thu_entries.iter().map(|c| c.down_rel).sum();
+    let ggf_thu_up: f64 = ggf_thu_entries.iter().map(|c| c.up_rel).sum();
+    let expected_ggf_thu_dn =
+        xg * (ggf.eval.unc.components["thu"].down + ggf.eval.unc.components["pdf_th"].down) / xt;
+    let expected_ggf_thu_up =
+        xg * (ggf.eval.unc.components["thu"].up + ggf.eval.unc.components["pdf_th"].up) / xt;
+    assert!(
+        (ggf_thu_dn - expected_ggf_thu_dn).abs() < 1e-12,
+        "higgs_ggf_thu down: got {}, expected {} (~0.065)",
+        ggf_thu_dn,
+        expected_ggf_thu_dn
+    );
+    assert!(
+        (ggf_thu_up - expected_ggf_thu_up).abs() < 1e-12,
+        "higgs_ggf_thu up: got {}, expected {} (~0.037)",
+        ggf_thu_up,
+        expected_ggf_thu_up
+    );
+    assert!(
+        ggf_thu_dn > 0.06 && ggf_thu_dn < 0.07,
+        "expected full ~6.5% ggF scale effect on sum, got {}",
+        ggf_thu_dn
+    );
+    // Verify VBF scale and split Higgs PDF tags also survived intact!
+    assert!(eff
+        .iter()
+        .any(|c| c.correlation_key.as_deref() == Some("higgs_vbf_thu")));
+    assert!(eff
+        .iter()
+        .any(|c| c.correlation_key.as_deref() == Some("pdf_Higgs_gg")));
+    assert!(eff
+        .iter()
+        .any(|c| c.correlation_key.as_deref() == Some("pdf_Higgs_qqbar")));
+    assert!(eff
+        .iter()
+        .any(|c| c.correlation_key.as_deref() == Some("alphas")));
+
+    // Total uncertainty matches exact independent covariance (`alphas` is shared across ggF & VBF;
+    // `thu` and `pdf` carry distinct tags `higgs_ggf_thu`/`higgs_vbf_thu` and `pdf_Higgs_gg`/`pdf_Higgs_qqbar`).
+    let g_tot = ggf.eval.unc.total().unwrap();
+    let v_tot = vbf.eval.unc.total().unwrap();
+    let as_g_dn = xg * ggf.eval.unc.components["alphas"].down;
+    let as_v_dn = xv * vbf.eval.unc.components["alphas"].down;
+    let as_g_up = xg * ggf.eval.unc.components["alphas"].up;
+    let as_v_up = xv * vbf.eval.unc.components["alphas"].up;
+    let exp_tot_dn =
+        ((xg * g_tot.down).powi(2) + (xv * v_tot.down).powi(2) + 2.0 * as_g_dn * as_v_dn).sqrt()
+            / xt;
+    let exp_tot_up =
+        ((xg * g_tot.up).powi(2) + (xv * v_tot.up).powi(2) + 2.0 * as_g_up * as_v_up).sqrt() / xt;
+    let tot = sum_unc.total().unwrap();
+    assert!((tot.down - exp_tot_dn).abs() < 1e-12);
+    assert!((tot.up - exp_tot_up).abs() < 1e-12);
 }

@@ -118,6 +118,7 @@ class ReweightBlockedError(XsecError):
         return (self.__class__, self.args, {"blocked_samples": list(self.blocked_samples)})
 
     def __setstate__(self, state):
+        state = state or {}
         self.blocked_samples = list(state.get("blocked_samples", []))
 
 
@@ -136,6 +137,7 @@ class LintDeniedError(XsecError):
         return (self.__class__, self.args, {"report": self.report})
 
     def __setstate__(self, state):
+        state = state or {}
         self.report = state.get("report")
 
 
@@ -150,6 +152,7 @@ class TableAuditError(XsecError):
         return (self.__class__, self.args, {"report": self.report})
 
     def __setstate__(self, state):
+        state = state or {}
         self.report = state.get("report", "")
 
 
@@ -610,9 +613,11 @@ fn build_combine_options(
 // Thread-safe one-time `XsecLintWarning` cache for unpinned edition auto-resolution
 // ============================================================================
 
-static AUTO_RESOLVE_WARNED: OnceLock<RwLock<BTreeSet<(String, String, String)>>> = OnceLock::new();
+type AutoResolveWarnKey = (String, String, String, Vec<String>);
 
-fn auto_resolve_warned_set() -> &'static RwLock<BTreeSet<(String, String, String)>> {
+static AUTO_RESOLVE_WARNED: OnceLock<RwLock<BTreeSet<AutoResolveWarnKey>>> = OnceLock::new();
+
+fn auto_resolve_warned_set() -> &'static RwLock<BTreeSet<AutoResolveWarnKey>> {
     AUTO_RESOLVE_WARNED.get_or_init(|| RwLock::new(BTreeSet::new()))
 }
 
@@ -635,6 +640,7 @@ fn maybe_warn_auto_resolved(py: Python<'_>, info: Option<AutoResolveWarningInfo>
         info.query.clone(),
         info.pack_id.clone(),
         info.edition.clone(),
+        info.auto_resolved_from.clone(),
     );
     {
         let set = auto_resolve_warned_set()
@@ -648,7 +654,7 @@ fn maybe_warn_auto_resolved(py: Python<'_>, info: Option<AutoResolveWarningInfo>
         let mut set = auto_resolve_warned_set()
             .write()
             .map_err(|_| PyRuntimeError::new_err("auto-resolve warning cache poisoned"))?;
-        set.insert(key)
+        set.insert(key.clone())
     };
     if !inserted {
         return Ok(());
@@ -668,7 +674,14 @@ fn maybe_warn_auto_resolved(py: Python<'_>, info: Option<AutoResolveWarningInfo>
     let warnings_mod = py.import("warnings")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("stacklevel", 2)?;
-    warnings_mod.call_method("warn", (msg, exc.lint_warning.bind(py)), Some(&kwargs))?;
+    if let Err(err) =
+        warnings_mod.call_method("warn", (msg, exc.lint_warning.bind(py)), Some(&kwargs))
+    {
+        if let Ok(mut set) = auto_resolve_warned_set().write() {
+            set.remove(&key);
+        }
+        return Err(err);
+    }
     Ok(())
 }
 

@@ -1164,8 +1164,12 @@ impl LockedSample {
         // Non-overridden: build full product factors using registry for both exact and deferred samples.
         let mut factors: Vec<ProductFactor> = Vec::new();
         let mut prod = 1.0_f64;
+        let mut anchor_eval_pb: Option<f64> = None;
+        let mut br_eval_prod = 1.0_f64;
         if let Some((label, node)) = anchor_node {
-            prod *= node.value();
+            let av = node.value();
+            anchor_eval_pb = Some(av);
+            prod *= av;
             factors.push(ProductFactor::new("anchor", label, 1, node));
         }
 
@@ -1213,7 +1217,9 @@ impl LockedSample {
                     0,
                 );
                 let label = format!("{}@{}:{}", br_pack.id, br_pack.edition, br_rec.id.slug);
-                prod *= pow_factor(v, count as i32)?;
+                let br_pow = pow_factor(v, count as i32)?;
+                br_eval_prod *= br_pow;
+                prod *= br_pow;
                 factors.push(ProductFactor::new("br", label.clone(), count as i32, prov));
                 if count > 1 {
                     unc_notes.push(format!(
@@ -1223,6 +1229,7 @@ impl LockedSample {
                 br_ref_uncs.insert(label, (u, count));
             }
             for lit in literal_brs {
+                br_eval_prod *= lit.value;
                 prod *= lit.value;
                 factors.push(ProductFactor::new(
                     "br",
@@ -1291,7 +1298,9 @@ impl LockedSample {
                             );
                             let label =
                                 format!("{}@{}:{}", br_pack.id, br_pack.edition, br_rec.id.slug);
-                            prod *= pow_factor(v, term.power)?;
+                            let br_pow = pow_factor(v, term.power)?;
+                            br_eval_prod *= br_pow;
+                            prod *= br_pow;
                             factors.push(ProductFactor::new("br", label.clone(), term.power, prov));
                             if term.power > 1 {
                                 unc_notes.push(format!(
@@ -1308,7 +1317,11 @@ impl LockedSample {
                     }
                 }
                 let node = derivation_from_locked_term(term, self);
-                prod *= pow_factor(term.value, term.power)?;
+                let term_pow = pow_factor(term.value, term.power)?;
+                if term.role == "br" {
+                    br_eval_prod *= term_pow;
+                }
+                prod *= term_pow;
                 let label = term.reference.clone().unwrap_or_else(|| term.role.clone());
                 factors.push(ProductFactor::new(
                     term.role.clone(),
@@ -1320,13 +1333,40 @@ impl LockedSample {
         }
 
         let final_val = self.xsec_pb.unwrap_or(prod);
-        let deriv = if factors.len() == 1 && factors[0].power == 1 {
+        let xsec_mismatch = self.xsec_pb.is_some_and(|rec| {
+            let denom = prod.abs().max(rec.abs()).max(1e-30);
+            !rec.is_finite() || !prod.is_finite() || (prod - rec).abs() / denom > 1e-9
+        });
+        let factors_mismatch = if let Some(f) = &self.factors {
+            let anchor_bad = anchor_eval_pb.is_some_and(|a_pb| {
+                let denom = a_pb.abs().max(f.anchor_pb.abs()).max(1e-30);
+                (a_pb - f.anchor_pb).abs() / denom > 1e-9
+            });
+            let br_bad = {
+                let denom = br_eval_prod.abs().max(f.br.abs()).max(1e-30);
+                (br_eval_prod - f.br).abs() / denom > 1e-9
+            };
+            let f_prod = f.anchor_pb * f.br * f.filter_eff * f.multiplicity * f.k_factor * f.k_ew;
+            let prod_bad = self.xsec_pb.is_some_and(|rec| {
+                let denom = f_prod.abs().max(rec.abs()).max(1e-30);
+                !f_prod.is_finite() || (f_prod - rec).abs() / denom > 1e-9
+            });
+            anchor_bad || br_bad || prod_bad
+        } else {
+            false
+        };
+        let has_drift = xsec_mismatch || factors_mismatch;
+
+        let deriv = if !has_drift && factors.len() == 1 && factors[0].power == 1 {
             factors.into_iter().next().unwrap().node
         } else {
             Derivation::Product {
                 factors,
                 unit: Some(XsecUnit::Pb),
-                value: final_val,
+                // Keep the derivation tree internally consistent with the recomputed pack
+                // factors so `ExplainReport::from_derivation` succeeds and we can explicitly
+                // surface `value = final_val` vs `check_recomputed = prod` with `DRIFT` status.
+                value: prod,
             }
         };
 
@@ -1354,7 +1394,7 @@ impl LockedSample {
             .map(|u| UncDerivation::from_theory_unc(u, unc_notes))
             .transpose()?;
 
-        ExplainReport::from_derivation(
+        let mut report = ExplainReport::from_derivation(
             self.name.clone(),
             sqrt_s_tev,
             deriv,
@@ -1362,7 +1402,13 @@ impl LockedSample {
             sources,
             Some(lock.lock_sha256.clone()),
             lock.payload.packs.clone(),
-        )
+        )?;
+        if has_drift {
+            report.value = final_val;
+            report.check_recomputed = prod;
+            report.check_exact = false;
+        }
+        Ok(report)
     }
 }
 
@@ -1876,6 +1922,12 @@ fn validate_lock_semantics(lock: &LockFile) -> Result<()> {
             }
         }
         if let Some(xs) = s.xsec_pb {
+            if !s.overridden && s.process.is_some() && s.terms.is_empty() {
+                return Err(XsecError::InvalidLock(format!(
+                    "sample '{}' is an exact non-overridden process sample with xsec_pb but empty terms",
+                    s.name
+                )));
+            }
             if !s.terms.is_empty() && !s.overridden {
                 let mut prod = 1.0_f64;
                 for term in &s.terms {
@@ -1897,6 +1949,15 @@ fn validate_lock_semantics(lock: &LockFile) -> Result<()> {
             }
             if let Some(f) = &s.factors {
                 if !s.overridden {
+                    if let Some(anchor_term) = s.terms.iter().find(|t| t.role == "anchor") {
+                        let a_denom = anchor_term.value.abs().max(f.anchor_pb.abs()).max(1e-30);
+                        if (anchor_term.value - f.anchor_pb).abs() / a_denom > 1e-12 {
+                            return Err(XsecError::InvalidLock(format!(
+                                "sample '{}' anchor term ({}) disagrees with factors.anchor_pb ({})",
+                                s.name, anchor_term.value, f.anchor_pb
+                            )));
+                        }
+                    }
                     let prod =
                         f.anchor_pb * f.br * f.filter_eff * f.multiplicity * f.k_factor * f.k_ew;
                     if !prod.is_finite() {

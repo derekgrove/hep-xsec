@@ -151,8 +151,9 @@ pub use sample::{
 pub use unc::{
     canonical_pack_slug, combine_labelled_sample_uncs, effective_correlation_key,
     effective_nuisance_components, nuisance_name_from_correlation_key, sanitize_nuisance_token,
-    AsymRel, EffectiveNuisance, ProcessSumResult, ProcessSumTerm, ProvenanceSumTerm, PyhfNormSys,
-    TheoryUnc, TotalRule, UncComponent, UncFactor, UncFactorRole, UncKind,
+    uses_legacy_residual_decomposition, AsymRel, EffectiveNuisance, ProcessSumResult,
+    ProcessSumTerm, ProvenanceSumTerm, PyhfNormSys, TheoryUnc, TotalRule, UncComponent, UncFactor,
+    UncFactorRole, UncKind,
 };
 pub use units::{CrossSection, LumiUnit, Luminosity, SignPolicy, SignedNormPolicy, XsecUnit};
 

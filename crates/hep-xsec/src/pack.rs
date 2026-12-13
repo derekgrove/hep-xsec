@@ -107,6 +107,17 @@ impl Pack {
         F: Fn(&str) -> Option<&'a str>,
     {
         let raw_val: toml::Value = toml::from_str(toml_str)?;
+        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&raw_val, "") {
+            let pack_label = raw_val
+                .get("id")
+                .and_then(toml::Value::as_str)
+                .unwrap_or("<unknown>")
+                .to_string();
+            return Err(XsecError::InvalidPack {
+                pack: pack_label,
+                reason: format!("non-finite float ({bad}) at TOML key '{path}' is not allowed"),
+            });
+        }
         let json_val = serde_json::to_value(raw_val)?;
         Self::from_json_value(toml_str, json_val, table_resolver)
     }

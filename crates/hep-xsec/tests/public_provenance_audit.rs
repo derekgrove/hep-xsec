@@ -71,8 +71,16 @@ struct GoldenProcessRow {
     printed_native: Option<f64>,
     #[serde(default)]
     native_unit: Option<String>,
-    printed_unc_down: f64,
-    printed_unc_up: f64,
+    #[serde(default)]
+    printed_unc_down: Option<f64>,
+    #[serde(default)]
+    printed_unc_up: Option<f64>,
+    #[serde(default)]
+    derived_total_unc_down: Option<f64>,
+    #[serde(default)]
+    derived_total_unc_up: Option<f64>,
+    #[serde(default)]
+    printed_components: BTreeMap<String, [f64; 2]>,
     unc_unit: String,
     source_ref: String,
     #[serde(default)]
@@ -1187,16 +1195,129 @@ fn golden_ledger_checks_uncertainty_digits() {
             .unwrap_or(&row.process);
         let pinned_query = format!("{}@{}:{slug}", row.pack, row.edition);
         let out = reg.lookup(&pinned_query, sqrt_s, &params).unwrap();
-        assert_golden_unc_matches(
-            &format!(
-                "{}@{} ({} TeV, m_h={:?})",
-                row.process, row.edition, row.sqrt_s_tev, row.m_h
-            ),
-            out.eval.xsec.pb(),
-            &out.eval.unc,
+        let label = format!(
+            "{}@{} ({} TeV, m_h={:?})",
+            row.process, row.edition, row.sqrt_s_tev, row.m_h
+        );
+        let (exp_dn, exp_up) = match (
             row.printed_unc_down,
             row.printed_unc_up,
+            row.derived_total_unc_down,
+            row.derived_total_unc_up,
+        ) {
+            (Some(d), Some(u), None, None) => {
+                if row.edition == "r5-2026" {
+                    assert_eq!(
+                        out.eval.unc.total_rule,
+                        TotalRule::Given,
+                        "{label}: quadrature r5-2026 row must use derived_total_unc_*"
+                    );
+                }
+                (d, u)
+            }
+            (None, None, Some(d), Some(u)) => (d, u),
+            other => panic!(
+                "{label}: invalid combination of printed_unc_* and derived_total_unc_*: {other:?}"
+            ),
+        };
+        assert_golden_unc_matches(
+            &label,
+            out.eval.xsec.pb(),
+            &out.eval.unc,
+            exp_dn,
+            exp_up,
             &row.unc_unit,
+        );
+        if !row.printed_components.is_empty() || row.edition == "r5-2026" {
+            assert_eq!(
+                row.printed_components.len(),
+                out.eval.unc.components.len(),
+                "{label}: printed_components count mismatch"
+            );
+            for (cname, &[cd, cu]) in &row.printed_components {
+                let comp = out
+                    .eval
+                    .unc
+                    .components
+                    .get(cname)
+                    .unwrap_or_else(|| panic!("{label}: missing component '{cname}'"));
+                let (ad, au) = match row.unc_unit.as_str() {
+                    "abs" | "pb" => (out.eval.xsec.pb() * comp.down, out.eval.xsec.pb() * comp.up),
+                    "rel_percent" => (comp.down * 100.0, comp.up * 100.0),
+                    "rel" => (comp.down, comp.up),
+                    other => panic!("{label}: unknown unc_unit '{other}'"),
+                };
+                assert!(
+                    (ad - cd).abs() <= 1e-12 && (au - cu).abs() <= 1e-12,
+                    "{label}: component '{cname}' mismatch pack=(-{ad}, +{au}) vs printed=(-{cd}, +{cu})"
+                );
+            }
+        }
+    }
+
+    // Verify all 420 lhc-higgs-wg@r5-2026 tabulated nodes are covered in golden_values.toml.
+    let r5_golden_nodes: BTreeSet<(String, u32, u64)> = gv
+        .golden
+        .iter()
+        .filter(|r| r.pack == "lhc-higgs-wg" && r.edition == "r5-2026")
+        .map(|r| {
+            (
+                r.process.clone(),
+                SqrtSGeV::from_tev(r.sqrt_s_tev).unwrap().gev(),
+                r.m_h.expect("r5 golden row must set m_h").to_bits(),
+            )
+        })
+        .collect();
+    let r5_pack = reg.get_pack("lhc-higgs-wg", "r5-2026").unwrap();
+    let mut r5_expected_nodes: BTreeSet<(String, u32, u64)> = BTreeSet::new();
+    for proc in &r5_pack.processes {
+        if let hep_xsec::ProcessGrid::Grid1D(g) = &proc.grid {
+            for &x in g.nodes_x() {
+                r5_expected_nodes.insert((proc.id.to_string(), proc.sqrt_s.gev(), x.to_bits()));
+            }
+        }
+    }
+    assert_eq!(r5_expected_nodes.len(), 420);
+    assert_eq!(
+        r5_golden_nodes, r5_expected_nodes,
+        "golden_values.toml must cover all 420 tabulated r5-2026 nodes"
+    );
+
+    // Pinned regression test: all 5 immutable legacy packs keep bit-identical content_sha256
+    // across v0.1.0, v0.2.0, and v0.3.0.
+    for (pack_id, edition, expected_sha) in [
+        (
+            "pdg-br",
+            "2026",
+            "b2fd34f6081679f309f53989f6dda92910822985cbb1bef994666996e22c6a12",
+        ),
+        (
+            "lhc-top",
+            "2026.12",
+            "2af1bc1005b242b046be8df2ced98cd36797268669953d9798859c5734311c47",
+        ),
+        (
+            "lhc-top-rare",
+            "2025.05",
+            "919b5750c84e6998f8e2cb02be40b54d910939e1eccd4cf985d487f5dbeb5425",
+        ),
+        (
+            "lhc-higgs-wg",
+            "yr4",
+            "028f4795c1ced94d8a6ff97886d09b237def4a75917867d0d6eebbf550faa76e",
+        ),
+        (
+            "lhc-higgs-wg",
+            "interim-2024",
+            "eaac70f7012e58b2994ceeb0289e1ac1a9bb2bff1960d6df9c2bc4bf20d95386",
+        ),
+    ] {
+        let p = reg
+            .get_pack(pack_id, edition)
+            .unwrap_or_else(|| panic!("missing legacy pack {pack_id}@{edition}"));
+        assert_eq!(
+            p.content_sha256, expected_sha,
+            "legacy immutable pack {pack_id}@{edition} content_sha256 mutated!"
         );
     }
 

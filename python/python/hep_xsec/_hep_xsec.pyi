@@ -16,6 +16,62 @@ from typing import (
     overload,
 )
 
+__all__ = [
+    "AsymRel",
+    "Catalog",
+    "CorrelatedYieldShift",
+    "CrossSection",
+    "ExportError",
+    "InvalidLedgerError",
+    "InvalidLockError",
+    "InvalidReweightPlanError",
+    "InvalidUncertaintyError",
+    "InvalidValueError",
+    "LedgerLockMismatchError",
+    "LedgerSample",
+    "LintDeniedError",
+    "LintDiagnostic",
+    "LintReport",
+    "LockedSample",
+    "LookupResult",
+    "NormLedger",
+    "OutOfBoundsError",
+    "OutOfSupportError",
+    "Pack",
+    "PackRegistry",
+    "Provenance",
+    "ReweightBlockedError",
+    "ReweightEntry",
+    "ReweightPlan",
+    "SuppressedLint",
+    "TableAuditError",
+    "TheoryUnc",
+    "UncComponent",
+    "UnknownBranchingRatioError",
+    "UnknownProcessError",
+    "XsecError",
+    "XsecLintWarning",
+    "YieldShift",
+    "__version__",
+    "_reset_auto_resolve_warnings",
+    "_run_cli",
+    "_unpickle",
+    "about",
+    "build_ledger_manifest",
+    "check_table",
+    "check_table_with_status",
+    "compute_input_digest",
+    "diff",
+    "explain_br",
+    "explain_process",
+    "export_fig_process",
+    "lock_manifest",
+    "lookup",
+    "plan_reweight_ledgers",
+    "plan_reweight_locks",
+    "sum_lookup_results",
+]
+
 __version__: str
 
 class XsecError(ValueError): ...
@@ -35,7 +91,7 @@ class ReweightBlockedError(XsecError):
     def __init__(
         self, message: str = ..., *, blocked_samples: Optional[Sequence[str]] = None
     ) -> None: ...
-    def __setstate__(self, state: Dict[str, Any]) -> None: ...
+    def __setstate__(self, state: Optional[Dict[str, Any]]) -> None: ...
 
 class ExportError(XsecError): ...
 
@@ -44,14 +100,14 @@ class LintDeniedError(XsecError):
     def __init__(
         self, message: str = ..., *, report: Optional[LintReport] = None
     ) -> None: ...
-    def __setstate__(self, state: Dict[str, Any]) -> None: ...
+    def __setstate__(self, state: Optional[Dict[str, Any]]) -> None: ...
 
 class TableAuditError(XsecError):
     report: str
     def __init__(
         self, message: str = ..., *, report: Optional[str] = None
     ) -> None: ...
-    def __setstate__(self, state: Dict[str, Any]) -> None: ...
+    def __setstate__(self, state: Optional[Dict[str, Any]]) -> None: ...
 
 class XsecLintWarning(UserWarning): ...
 

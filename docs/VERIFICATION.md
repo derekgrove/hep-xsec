@@ -13,11 +13,11 @@ and their 1-to-1 golden transcription & derivation ledgers (`provenance/golden_v
 | `lhc-top-rare` | `2025.05` | `CC-BY-4.0` | 3 | 2 | 0 | 0 | 4900 | — |
 | `lhc-higgs-wg` | `yr4` | `LicenseRef-LHCHWG-Mixed` | 12 | 12 | 13 | 24 | 53436 | lhc-higgs-wg@r5-2026 (LHCHWG Report 5, arXiv:2611.26281, production cross sections only) |
 | `lhc-higgs-wg` | `interim-2024` | `LicenseRef-LHCHWG-Mixed` | 12 | 12 | 0 | 1 | 17181 | lhc-higgs-wg@r5-2026 (LHCHWG Report 5, arXiv:2611.26281, production cross sections only) |
-| `lhc-higgs-wg` | `r5-2026` | `CC-BY-4.0` | 30 | 10 | 0 | 30 | 49397 | — |
+| `lhc-higgs-wg` | `r5-2026` | `CC-BY-4.0` | 30 | 10 | 0 | 30 | 49403 | — |
 
 - **Totals:** 6 bundled packs, 20 bibliographic sources, 69 process records, 37 branching ratios, 55 CSV tables.
-- **Uncompressed footprint:** `packs/` = 155198 bytes, `provenance/` = 155111 bytes, **total = 310309 bytes (303.0 KB)** — well under the `1500000` byte (1.5 MB) cap.
-- **Provenance ledger coverage:** **100% 1-to-1** across all 69 bundled processes (`golden_values.toml`: 217 `[[golden]]` + 6 `[[golden_param]]` exact-node central + uncertainty checks) and all 37 bundled branching ratios (`golden_br.toml`: 76 `[[golden_br]]` exact central + uncertainty checks, with all derived entries explicitly tagged `derived = true` and recomputed from their declared inputs).
+- **Uncompressed footprint:** `packs/` = 155204 bytes, `provenance/` = 364700 bytes, **total = 519904 bytes (507.7 KB)** — well under the `1500000` byte (1.5 MB) cap.
+- **Provenance ledger coverage:** **100% 1-to-1** across all 69 bundled processes (`golden_values.toml`: 517 `[[golden]]` + 6 `[[golden_param]]` exact-node central + uncertainty checks) and all 37 bundled branching ratios (`golden_br.toml`: 76 `[[golden_br]]` exact central + uncertainty checks, with all derived entries explicitly tagged `derived = true` and recomputed from their declared inputs).
 - **Scoped edition supersession (`ProcessesOnly` + `XS025`):** `lhc-higgs-wg@r5-2026` (LHCHWG Report 5, `arXiv:2611.26281` / `LHCHWG-2026-005`, `CC-BY-4.0`) is bundled and active alongside immutable `lhc-higgs-wg@yr4` and `lhc-higgs-wg@interim-2024`. Both legacy Higgs editions attach `supersession_scope = ProcessesOnly` outside their content SHA-256, so unpinned Higgs production lookups (e.g. `lhc-higgs-wg:ggf` at `13.0`, `13.6`, or `14.0` TeV) automatically resolve to `r5-2026` (emitting `XS025 EDITION_AUTO_RESOLVED` in `build_lock` and a one-time `XsecLintWarning` in Python), explicit `pack@edition:slug` pins always resolve to the pinned edition (emitting `XS017 STALE_PACK_EDITION` when targeting superseded production cross sections), and `lhc-higgs-wg:br_h_to_*` branching ratios resolve cleanly to `yr4` with zero `XS017` warnings.
 
 ## 2. Licensing & Primary-Source Policy

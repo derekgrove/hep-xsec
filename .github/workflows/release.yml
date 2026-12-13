@@ -12,7 +12,8 @@
 # 3.15t once 3.15t release runners are available.
 #
 # Run manually via `workflow_dispatch` with `publish: false` (default) for a full build, test,
-# and `twine check --strict` dry run, or `publish: true` to publish directly to crates.io and PyPI.
+# and `twine check --strict` dry run on any ref, or `publish: true` on a version tag `vX.Y.Z`
+# (refused on non-tag refs) to publish directly to crates.io and PyPI after all CI gates pass.
 name: release
 
 on:
@@ -21,10 +22,14 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish directly to crates.io and PyPI (false = full build, test, and twine check dry run)"
+        description: "Publish directly to crates.io and PyPI (requires a version tag vX.Y.Z; false = full build, test, and twine check dry run)"
         type: boolean
         required: false
         default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -35,6 +40,12 @@ env:
   MATURIN: "1.15.0"
 
 jobs:
+  # Run the full CI workflow (including Rust MSRV/stable, Python 3.9/3.11/3.13/3.14t,
+  # correctionlib v2 real-consumer validation, mypy.stubtest, and mypy --strict) as a hard gate
+  # before any release wheel build or registry publish.
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   check:
     runs-on: ubuntu-24.04
     outputs:
@@ -65,6 +76,8 @@ jobs:
           rustup target add wasm32-unknown-unknown
       - name: Verify version consistency across workspace crates, python/Cargo.toml, and git tag
         id: version-check
+        env:
+          INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
           python3 - <<'PY'
           import json, os, subprocess, tomllib
@@ -105,6 +118,7 @@ jobs:
           event_name = os.environ.get("GITHUB_EVENT_NAME", "")
           ref_type = os.environ.get("GITHUB_REF_TYPE", "")
           ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          publish_requested = os.environ.get("INPUT_PUBLISH", "").lower() == "true"
           if event_name == "push" or ref_type == "tag":
               tag = ref_name
               if not tag.startswith("v"):
@@ -113,6 +127,11 @@ jobs:
               if py_ver != expected:
                   raise SystemExit(f"Tag {tag} does not match crate version {py_ver}")
           else:
+              if publish_requested:
+                  raise SystemExit(
+                      f"Refusing workflow_dispatch publish=true on non-tag ref {ref_name!r} "
+                      f"(ref_type={ref_type!r}); dispatch on a version tag vX.Y.Z to publish"
+                  )
               tag = f"v{ws_ver}"
 
           github_output = os.environ.get("GITHUB_OUTPUT")
@@ -153,7 +172,7 @@ jobs:
         run: cargo package -p hep-xsec-data -p hep-xsec --locked
 
   wheels:
-    needs: check
+    needs: [ci, check]
     strategy:
       fail-fast: false
       matrix:
@@ -208,7 +227,7 @@ jobs:
   # Free-threaded CPython (3.14t) wheels built with `#[pymodule(gil_used = false)]`
   # and `--no-default-features --features pyo3/extension-module`.
   wheels-free-threaded:
-    needs: check
+    needs: [ci, check]
     strategy:
       fail-fast: false
       matrix:
@@ -343,7 +362,7 @@ jobs:
 
   # Source distribution built from python/Cargo.toml and verified to build & test cleanly on its own.
   sdist:
-    needs: check
+    needs: [ci, check]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -374,7 +393,7 @@ jobs:
 
   # Validate all built wheels and sdist metadata with `twine check --strict` before any publish.
   check-dist:
-    needs: [check, test-wheels, test-wheels-free-threaded, sdist]
+    needs: [ci, check, test-wheels, test-wheels-free-threaded, sdist]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -391,10 +410,12 @@ jobs:
   # Publish directly to crates.io BEFORE PyPI (on tag pushes or workflow_dispatch with publish=true)
   # so a crates.io failure never leaves a half-published release.
   crates-io:
-    needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist]
+    needs: [ci, check, test-wheels, test-wheels-free-threaded, sdist, check-dist]
     if: >-
       !cancelled() &&
+      github.ref_type == 'tag' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) &&
+      needs.ci.result == 'success' &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&
@@ -417,7 +438,7 @@ jobs:
           v=$(cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "hep-xsec") | .version')
           attempt="${GITHUB_RUN_ATTEMPT:-1}"
           for crate in hep-xsec-data hep-xsec; do
-            if curl -sf -A "hep-xsec-release" "https://crates.io/api/v1/crates/$crate/$v" > /dev/null; then
+            if curl -sf --max-time 30 --connect-timeout 10 -A "hep-xsec-release" "https://crates.io/api/v1/crates/$crate/$v" > /dev/null; then
               if [ "$attempt" -gt 1 ]; then
                 echo "Note: $crate $v is already published on crates.io (attempt $attempt); will skip during publish step"
               else
@@ -441,7 +462,7 @@ jobs:
           fi
           v=$(cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "hep-xsec-data") | .version')
           attempt="${GITHUB_RUN_ATTEMPT:-1}"
-          if [ "$attempt" -gt 1 ] && curl -sf -A "hep-xsec-release" "https://crates.io/api/v1/crates/hep-xsec-data/$v" > /dev/null; then
+          if [ "$attempt" -gt 1 ] && curl -sf --max-time 30 --connect-timeout 10 -A "hep-xsec-release" "https://crates.io/api/v1/crates/hep-xsec-data/$v" > /dev/null; then
             echo "Skipping hep-xsec-data $v: already published on crates.io (attempt $attempt)"
           else
             cargo publish -p hep-xsec-data --locked
@@ -449,7 +470,7 @@ jobs:
           # Wait for crates.io sparse index propagation before publishing hep-xsec.
           published=0
           for i in $(seq 1 40); do
-            if curl -sf -A "hep-xsec-release" "https://index.crates.io/he/p-/hep-xsec-data" \
+            if curl -sf --max-time 30 --connect-timeout 10 -A "hep-xsec-release" "https://index.crates.io/he/p-/hep-xsec-data" \
               | jq -s -e --arg v "$v" 'any(.[]; .vers == $v)' > /dev/null 2>&1; then
               published=1
               break
@@ -460,7 +481,7 @@ jobs:
             echo "Error: timed out waiting for hep-xsec-data $v in crates.io sparse index" >&2
             exit 1
           fi
-          if [ "$attempt" -gt 1 ] && curl -sf -A "hep-xsec-release" "https://crates.io/api/v1/crates/hep-xsec/$v" > /dev/null; then
+          if [ "$attempt" -gt 1 ] && curl -sf --max-time 30 --connect-timeout 10 -A "hep-xsec-release" "https://crates.io/api/v1/crates/hep-xsec/$v" > /dev/null; then
             echo "Skipping hep-xsec $v: already published on crates.io (attempt $attempt)"
           else
             cargo publish -p hep-xsec --locked
@@ -469,10 +490,12 @@ jobs:
   # Publish directly to PyPI only after every check, wheel test, sdist build, twine check,
   # AND crates.io publish has succeeded (on tag pushes or workflow_dispatch with publish=true).
   pypi:
-    needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io]
+    needs: [ci, check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io]
     if: >-
       !cancelled() &&
+      github.ref_type == 'tag' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish == true)) &&
+      needs.ci.result == 'success' &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&
@@ -493,9 +516,10 @@ jobs:
           skip-existing: ${{ github.run_attempt > 1 }}
 
   github-release:
-    needs: [check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io, pypi]
+    needs: [ci, check, test-wheels, test-wheels-free-threaded, sdist, check-dist, crates-io, pypi]
     if: >-
       !cancelled() && github.event_name == 'push' &&
+      needs.ci.result == 'success' &&
       needs.check.result == 'success' &&
       needs.test-wheels.result == 'success' &&
       needs.test-wheels-free-threaded.result == 'success' &&

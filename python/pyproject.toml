@@ -7,7 +7,7 @@ name = "hep-xsec"
 dynamic = ["version"]
 description = "Offline-first, typed particle physics cross-section lookup, validation, interpolation, and deterministic lockfile engine."
 readme = "README.md"
-license = "(MIT OR Apache-2.0) AND CC-BY-4.0"
+license = "(MIT OR Apache-2.0) AND CC-BY-4.0 AND LicenseRef-LHCTopWG-TWiki AND LicenseRef-LHCHWG-TWiki"
 license-files = ["NOTICE", "LICENSES/*.txt"]
 authors = [{ name = "Derek Grove", email = "derek.william.grove@cern.ch" }]
 keywords = ["hep", "physics", "cms", "atlas", "cross-section", "lhc"]

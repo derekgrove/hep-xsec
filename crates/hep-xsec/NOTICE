@@ -3,7 +3,17 @@ Copyright (c) 2026 Derek Grove
 
 This project is dual-licensed under MIT OR Apache-2.0 for source code.
 Full license texts are provided in `LICENSES/MIT.txt`, `LICENSES/Apache-2.0.txt`,
-and `LICENSES/CC-BY-4.0.txt`.
+and `LICENSES/CC-BY-4.0.txt` (Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/).
+
+Statement of Changes to Third-Party CC-BY-4.0 Tables (CC BY 4.0 Section 3(a)(1)(C)):
+- Numerical cross sections, branching ratios, and printed uncertainty columns were
+  transcribed verbatim from the primary sources listed below into `xsec-pack/0`
+  CSV/TOML tables without altering any printed digits.
+- Structural metadata was added by `hep-xsec`, including `[origin]` table/page
+  locators, standardized correlation tags, unit declarations, and BibTeX source
+  entries; in `pdg-br@2026`, selected convenience channel sums are computed
+  explicitly from primary PDG entries and marked `kind = "derived"`.
 
 Bundled physics reference data packs in `crates/hep-xsec-data` carry explicit
 per-pack and per-source license identifiers:
@@ -13,7 +23,8 @@ per-pack and per-source license identifiers:
   for single-top cross sections + `LicenseRef-LHCTopWG-TWiki` CERN TWiki tables
   for `ttbar` and `ttz`, which carry no explicit Creative Commons license)
 - `lhc-higgs-wg@r5-2026` (`CC-BY-4.0`: LHCHWG Report 5, LHCHWG-2026-005 /
-  arXiv:2611.26281, transcribed verbatim from the CC-BY-4.0 arXiv LaTeX tables)
+  arXiv:2611.26281v1 (19 Nov 2026), transcribed verbatim from the CC-BY-4.0
+  arXiv LaTeX tables; https://creativecommons.org/licenses/by/4.0/)
 - `lhc-higgs-wg@yr4` (`LicenseRef-LHCHWG-Mixed`: `CC-BY-4.0` CERN Yellow Report 4
   + `LicenseRef-LHCHWG-TWiki` CERN TWiki table for 13 TeV `twh`)
 - `lhc-higgs-wg@interim-2024` (`LicenseRef-LHCHWG-Mixed`: `CC-BY-4.0`
@@ -27,7 +38,8 @@ Third-Party Data Attributions:
    - F. Takahashi et al. (Particle Data Group), "Review of Particle Physics",
      Int. J. Mod. Phys. A 41, 2630011 (2026), doi:10.1142/S0217751X26300115
      (https://pdg.lbl.gov/).
-   Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).
+   Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0,
+   https://creativecommons.org/licenses/by/4.0/).
    Contains extracted Standard Model W, Z, top, and tau branching ratios only
    (with explicit `kind = "derived"` origin records for convenience sums).
 
@@ -36,8 +48,9 @@ Third-Party Data Attributions:
    - Report 5 (`lhc-higgs-wg@r5-2026`, `CC-BY-4.0`): R. Hayes, A. Karlberg,
      B. Mistlberger, D. Moran et al. (LHC Higgs Working Group), "Predictions for
      Inclusive Production Cross Sections of the Higgs Boson at the LHC and
-     HL-LHC", LHCHWG-2026-005, arXiv:2611.26281 (CC BY 4.0; transcribed verbatim
-     from the CC-BY-4.0 arXiv:2611.26281 LaTeX tables for all 10 primary
+     HL-LHC", LHCHWG-2026-005, arXiv:2611.26281v1 (19 Nov 2026; CC BY 4.0,
+     https://creativecommons.org/licenses/by/4.0/; transcribed verbatim from
+     the CC-BY-4.0 arXiv:2611.26281v1 LaTeX tables for all 10 primary
      inclusive production modes at 13.0, 13.6, and 14.0 TeV).
    - Yellow Report 4: D. de Florian et al. (LHC Higgs Cross Section Working
      Group), "Handbook of LHC Higgs Cross Sections: 4. Deciphering the Nature

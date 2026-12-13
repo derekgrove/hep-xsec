@@ -15,7 +15,7 @@ import unittest
 import warnings
 from pathlib import Path
 from types import MappingProxyType
-from typing import List
+from typing import List, Optional
 
 import hep_xsec as hx
 from hep_xsec import _hep_xsec
@@ -551,6 +551,7 @@ n_events_raw = 1000
         stub_classes: dict[str, ast.ClassDef] = {}
         stub_funcs: dict[str, list[ast.FunctionDef]] = {}
         stub_vars: set[str] = set()
+        stub_all: Optional[list[str]] = None
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
                 stub_classes[node.name] = node
@@ -558,6 +559,34 @@ n_events_raw = 1000
                 stub_funcs.setdefault(node.name, []).append(node)
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 stub_vars.add(node.target.id)
+            elif (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "__all__"
+                and isinstance(node.value, ast.List)
+            ):
+                stub_all = [
+                    elt.value
+                    for elt in node.value.elts
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+                ]
+
+        self.assertIsNotNone(stub_all, "_hep_xsec.pyi must declare a literal __all__")
+        self.assertEqual(
+            set(stub_all or []),
+            set(getattr(_hep_xsec, "__all__", [])),
+            "_hep_xsec.pyi __all__ must match runtime _hep_xsec.__all__",
+        )
+
+        # Verify exception __setstate__ accepts None at runtime (BaseException compatibility)
+        for exc_cls in (
+            hx.ReweightBlockedError,
+            hx.LintDeniedError,
+            hx.TableAuditError,
+        ):
+            inst = exc_cls("msg")
+            inst.__setstate__(None)
 
         # Verify no bare non-@overload implementation appears alongside @overload in .pyi
         for fname, defs in stub_funcs.items():

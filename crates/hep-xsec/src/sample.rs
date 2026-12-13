@@ -297,9 +297,59 @@ pub struct AnalysisManifest {
     pub extensions: BTreeMap<String, serde_json::Value>,
 }
 
+/// Walk a parsed [`toml::Value`] tree before `serde_json::to_value` conversion and return the
+/// dotted key path and value of the first non-finite float (`NaN`, `inf`, `-inf`), if any.
+///
+/// `serde_json::to_value` silently maps non-finite floats to JSON `null`, which would turn an
+/// invalid optional TOML float (e.g. `filter_eff = nan`) into `None` and apply defaults.
+pub(crate) fn find_non_finite_toml_float(val: &toml::Value, path: &str) -> Option<(String, f64)> {
+    match val {
+        toml::Value::Float(f) if !f.is_finite() => Some((
+            if path.is_empty() {
+                "<root>".to_string()
+            } else {
+                path.to_string()
+            },
+            *f,
+        )),
+        toml::Value::Array(arr) => {
+            for (idx, item) in arr.iter().enumerate() {
+                let child = if path.is_empty() {
+                    format!("[{idx}]")
+                } else {
+                    format!("{path}[{idx}]")
+                };
+                if let Some(hit) = find_non_finite_toml_float(item, &child) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        toml::Value::Table(tbl) => {
+            for (k, v) in tbl {
+                let child = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                if let Some(hit) = find_non_finite_toml_float(v, &child) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 impl AnalysisManifest {
     pub fn from_toml_str(input: &str) -> Result<Self> {
         let raw_val: toml::Value = toml::from_str(input)?;
+        if let Some((path, bad)) = find_non_finite_toml_float(&raw_val, "") {
+            return Err(XsecError::InvalidAnalysis(format!(
+                "non-finite float ({bad}) at TOML key '{path}' is not allowed"
+            )));
+        }
         let mut json_val = serde_json::to_value(raw_val)?;
 
         // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`

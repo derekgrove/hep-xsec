@@ -481,10 +481,10 @@ impl TheoryUnc {
             .collect();
 
         let mut combined_components = BTreeMap::new();
+        let mut any_split_component = false;
         for name in &all_names {
             let mut tagged_signed: BTreeMap<String, (f64, f64)> = BTreeMap::new();
             let mut untagged_signed: Vec<(f64, f64)> = Vec::new();
-            let mut single_tag: Option<Option<&str>> = None;
 
             for nt in &norm_terms {
                 if let Some(comp) = nt.components.get(name) {
@@ -495,39 +495,77 @@ impl TheoryUnc {
                             let entry = tagged_signed.entry(tag.clone()).or_insert((0.0, 0.0));
                             entry.0 += signed_dn;
                             entry.1 += signed_up;
-                            single_tag = match single_tag {
-                                None => Some(Some(tag.as_str())),
-                                Some(Some(prev)) if prev == tag => Some(Some(prev)),
-                                _ => Some(None),
-                            };
                         }
                         None => {
                             untagged_signed.push((signed_dn, signed_up));
-                            single_tag = Some(None);
                         }
                     }
                 }
             }
 
-            let mut dn2 = 0.0;
-            let mut up2 = 0.0;
-            for (d, u) in tagged_signed.values() {
-                dn2 += d * d;
-                up2 += u * u;
+            if tagged_signed.len() <= 1 && (tagged_signed.is_empty() || untagged_signed.is_empty())
+            {
+                // Single tag or purely untagged: preserve component key directly.
+                let (dn, up, preserved_tag) =
+                    if let Some((tag, (d, u))) = tagged_signed.into_iter().next() {
+                        (d.abs(), u.abs(), Some(tag))
+                    } else {
+                        let mut dn2 = 0.0;
+                        let mut up2 = 0.0;
+                        for (d, u) in &untagged_signed {
+                            dn2 += d * d;
+                            up2 += u * u;
+                        }
+                        (libm::sqrt(dn2), libm::sqrt(up2), None)
+                    };
+                combined_components.insert(
+                    name.clone(),
+                    UncComponent::new(dn / total_pb, up / total_pb, preserved_tag)?,
+                );
+            } else {
+                // Mixed correlation tags (or tagged + untagged) under the same component name:
+                // aggregate per `(name, tag)` so every correlation tag survives into downstream
+                // ledger/Combine/correctionlib exports without collapsing into an opaque residual.
+                any_split_component = true;
+                for (tag, (d, u)) in tagged_signed {
+                    let base_key = format!("{name}__{}", sanitize_nuisance_token(&tag));
+                    let mut key = base_key.clone();
+                    let mut suffix = 2usize;
+                    while combined_components.contains_key(&key) {
+                        key = format!("{base_key}_{suffix}");
+                        suffix += 1;
+                    }
+                    combined_components.insert(
+                        key,
+                        UncComponent::new(d.abs() / total_pb, u.abs() / total_pb, Some(tag))?,
+                    );
+                }
+                if !untagged_signed.is_empty() {
+                    let mut dn2 = 0.0;
+                    let mut up2 = 0.0;
+                    for (d, u) in &untagged_signed {
+                        dn2 += d * d;
+                        up2 += u * u;
+                    }
+                    let mut key = name.clone();
+                    if combined_components.contains_key(&key) {
+                        key = format!("{name}__untagged");
+                        let mut suffix = 2usize;
+                        while combined_components.contains_key(&key) {
+                            key = format!("{name}__untagged_{suffix}");
+                            suffix += 1;
+                        }
+                    }
+                    combined_components.insert(
+                        key,
+                        UncComponent::new(
+                            libm::sqrt(dn2) / total_pb,
+                            libm::sqrt(up2) / total_pb,
+                            None,
+                        )?,
+                    );
+                }
             }
-            for (d, u) in &untagged_signed {
-                dn2 += d * d;
-                up2 += u * u;
-            }
-            let preserved_tag = single_tag.flatten().map(str::to_string);
-            combined_components.insert(
-                name.clone(),
-                UncComponent::new(
-                    libm::sqrt(dn2) / total_pb,
-                    libm::sqrt(up2) / total_pb,
-                    preserved_tag,
-                )?,
-            );
         }
 
         // Global per-tag signed shifts across all terms & components (for Envelope, Linear with
@@ -573,7 +611,7 @@ impl TheoryUnc {
             !active_rules.is_empty() && active_rules.iter().all(|&r| r == TotalRule::Envelope);
         let all_quad_exact = norm_terms.iter().all(|t| t.quadrature_exact) && !has_cross_name_tag;
 
-        let unc = if all_linear && !has_cross_name_tag {
+        let unc = if all_linear && !has_cross_name_tag && !any_split_component {
             TheoryUnc::new(TotalRule::Linear, None, combined_components)?
         } else if all_linear {
             let mut lin_dn: f64 = all_tag_signed.values().map(|(d, _)| d.abs()).sum();
@@ -886,6 +924,15 @@ pub struct EffectiveNuisance {
     pub down_rel: f64,
     /// Positive relative upward uncertainty magnitude (`0.04` = `+4%`).
     pub up_rel: f64,
+}
+
+/// Return `true` if [`effective_nuisance_components`] falls back to the legacy `v0.1.0`
+/// residual-quadrature decomposition (where missing BR/scale components were folded into a
+/// per-sample `residual` nuisance rather than individually labelled components).
+pub fn uses_legacy_residual_decomposition(sample_process: Option<&str>, unc: &TheoryUnc) -> bool {
+    effective_nuisance_components(sample_process, unc)
+        .map(|effs| effs.iter().any(|n| n.component_name == "residual"))
+        .unwrap_or(false)
 }
 
 /// Decompose a sample's [`TheoryUnc`] into independent nuisance contributions using the unified

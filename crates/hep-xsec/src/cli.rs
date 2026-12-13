@@ -968,13 +968,21 @@ fn render_single_explain(
     io: &mut CliIo<'_>,
 ) -> CliResult {
     match fmt {
-        ExplainFormat::Text => write_trailing_newline(&report.render_text(), io),
-        ExplainFormat::Latex => write_trailing_newline(&report.render_latex(), io),
+        ExplainFormat::Text => write_trailing_newline(&report.render_text(), io)?,
+        ExplainFormat::Latex => write_trailing_newline(&report.render_latex(), io)?,
         ExplainFormat::Json => {
             let rendered = report.render_json()?;
-            io.out_line(&rendered)
+            io.out_line(&rendered)?;
         }
     }
+    if !report.check_exact {
+        io.err_fmtln(format_args!(
+            "error: explain verification DRIFT for '{}': recorded={}, recomputed={}",
+            report.title, report.value, report.check_recomputed
+        ));
+        return Err(CliError::Exit(1));
+    }
+    Ok(())
 }
 
 fn render_multi_explain(
@@ -1005,7 +1013,6 @@ fn render_multi_explain_with_meta(
                 }
                 write_trailing_newline(&r.render_text(), io)?;
             }
-            Ok(())
         }
         ExplainFormat::Latex => {
             for (idx, r) in reports.iter().enumerate() {
@@ -1014,9 +1021,62 @@ fn render_multi_explain_with_meta(
                 }
                 write_trailing_newline(&r.render_latex(), io)?;
             }
-            Ok(())
         }
-        ExplainFormat::Json => io.out_line(&serde_json::to_string_pretty(&json_payload)?),
+        ExplainFormat::Json => io.out_line(&serde_json::to_string_pretty(&json_payload)?)?,
+    }
+    let drifted: Vec<&str> = reports
+        .iter()
+        .filter(|r| !r.check_exact)
+        .map(|r| r.title.as_str())
+        .collect();
+    if !drifted.is_empty() {
+        io.err_fmtln(format_args!(
+            "error: explain verification DRIFT detected for {} item(s): {:?}",
+            drifted.len(),
+            drifted
+        ));
+        return Err(CliError::Exit(1));
+    }
+    Ok(())
+}
+
+fn warn_legacy_residual_lock(lock: &LockFile, io: &mut CliIo<'_>) {
+    let affected: Vec<&str> = lock
+        .payload
+        .samples
+        .values()
+        .filter(|s| {
+            s.unc.as_ref().is_some_and(|u| {
+                crate::unc::uses_legacy_residual_decomposition(s.process.as_deref(), u)
+            })
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+    if !affected.is_empty() {
+        io.err_fmtln(format_args!(
+            "warning: sample(s) [{}] use legacy v0.1.0 residual uncertainty decomposition (BR/scale nuisances may be decorrelated); re-lock with hep-xsec >= 0.2.0 to restore full per-component correlations",
+            affected.join(", ")
+        ));
+    }
+}
+
+fn warn_legacy_residual_ledger(ledger: &NormLedger, io: &mut CliIo<'_>) {
+    let affected: Vec<&str> = ledger
+        .payload
+        .samples
+        .values()
+        .filter(|s| {
+            s.unc.as_ref().is_some_and(|u| {
+                crate::unc::uses_legacy_residual_decomposition(s.process.as_deref(), u)
+            })
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+    if !affected.is_empty() {
+        io.err_fmtln(format_args!(
+            "warning: sample(s) [{}] use legacy v0.1.0 residual uncertainty decomposition (BR/scale nuisances may be decorrelated); re-lock with hep-xsec >= 0.2.0 to restore full per-component correlations",
+            affected.join(", ")
+        ));
     }
 }
 
@@ -1318,6 +1378,18 @@ fn cmd_lookup(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     }
 
     let out = reg.lookup(&proc_query, e, &params)?;
+    if !out.auto_resolved_from.is_empty() {
+        io.err_fmtln(format_args!(
+            "[INFO] XS025 (EDITION_AUTO_RESOLVED): unpinned query '{proc_query}' auto-resolved to {}@{}:{} (filtered superseded edition(s): {}); pin '{}@{}:{}' to silence this notice",
+            out.pack.id,
+            out.pack.edition,
+            out.process.id.slug,
+            out.auto_resolved_from.join(", "),
+            out.pack.id,
+            out.pack.edition,
+            out.process.id.slug
+        ));
+    }
     let tot = out.eval.unc.total()?;
 
     if as_json {
@@ -1622,6 +1694,7 @@ fn cmd_ledger(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     };
 
     let lock = read_lock_file(&lock_path)?;
+    warn_legacy_residual_lock(&lock, io);
     let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
     let opts = LedgerOptions { strict };
 
@@ -2272,6 +2345,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
             "correctionlib" => match schema.as_deref() {
                 Some("xsec-ledger/0") => {
                     let ledger = NormLedger::from_json_str(&raw)?;
+                    warn_legacy_residual_ledger(&ledger, io);
                     export_correctionlib_ledger(&ledger)?
                 }
                 Some("xsec-reweight/0") => {
@@ -2280,6 +2354,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 }
                 _ => {
                     let lock = LockFile::from_json_str(&raw)?;
+                    warn_legacy_residual_lock(&lock, io);
                     let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
                     export_correctionlib_lock(&lock, reg.as_ref())?
                 }
@@ -2290,6 +2365,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                 let cb = match schema.as_deref() {
                     Some("xsec-ledger/0") => {
                         let ledger = NormLedger::from_json_str(&raw)?;
+                        warn_legacy_residual_ledger(&ledger, io);
                         build_combine_from_ledger(&ledger, &cb_opts)?
                     }
                     Some("xsec-reweight/0") => {
@@ -2300,6 +2376,7 @@ fn cmd_export(args: &[String], io: &mut CliIo<'_>) -> CliResult {
                     }
                     _ => {
                         let lock = LockFile::from_json_str(&raw)?;
+                        warn_legacy_residual_lock(&lock, io);
                         let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
                         build_combine_from_lock(&lock, reg.as_ref(), &cb_opts)?
                     }
@@ -3166,6 +3243,7 @@ fn cmd_audit(args: &[String], io: &mut CliIo<'_>) -> CliResult {
     let raw = fs::read_to_string(&table_path)
         .map_err(|e| format!("failed to read '{}': {e}", table_path.display()))?;
     let lock = read_lock_file(&lock_path)?;
+    warn_legacy_residual_lock(&lock, io);
     let reg = resolve_lock_registry_if_needed(&[&lock], &pack_paths)?;
     let fmt = parse_table_format(&format)?;
     let report =
@@ -3237,6 +3315,13 @@ fn load_pack_from_path(path: &Path) -> CliResult<Pack> {
         serde_json::from_str(&raw)?
     } else {
         let tv: toml::Value = toml::from_str(&raw)?;
+        if let Some((key_path, bad)) = crate::sample::find_non_finite_toml_float(&tv, "") {
+            return Err(format!(
+                "pack '{}' contains non-finite float ({bad}) at TOML key '{key_path}'",
+                path.display()
+            )
+            .into());
+        }
         serde_json::to_value(tv)?
     };
 

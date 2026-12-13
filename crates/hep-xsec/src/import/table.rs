@@ -469,6 +469,9 @@ pub fn audit_table_against_lock_full(
 
     if let Some(reg) = registry {
         lock.verify_lock_packs(reg)?;
+        for ls in lock.payload.samples.values() {
+            verify_locked_sample_against_registry(ls, reg)?;
+        }
     }
 
     type ResolvedLockEntry = (Option<f64>, Option<(f64, f64)>);
@@ -1527,6 +1530,212 @@ fn parse_bin_number(s: &str, start: usize) -> Option<(f64, usize, usize)> {
         return None;
     }
     Some((val, pos, int_digits))
+}
+
+/// Verify that a locked sample's recorded `xsec_pb` and `unc` (total, components, correlation
+/// tags, and `given_total`) match the pinned packs mounted in `reg`.
+fn verify_locked_sample_against_registry(
+    ls: &crate::lock::LockedSample,
+    reg: &crate::lock::PackRegistry,
+) -> Result<()> {
+    if ls.overridden {
+        return Ok(());
+    }
+    let Some(proc_ref) = ls.process.as_deref() else {
+        return Ok(());
+    };
+    let (_pack, proc) = crate::lock::resolve_pinned_process_strict(proc_ref, ls.sqrt_s_gev, reg)?;
+    let mut proc_params = BTreeMap::new();
+    for ax in proc.axis_names() {
+        if let Some(&v) = ls.params.get(ax) {
+            proc_params.insert(ax.to_string(), v);
+        }
+    }
+    let eval = proc.evaluate(&proc_params)?;
+    let mut expected_pb = eval.xsec.pb();
+    let mut br_ref_uncs: BTreeMap<String, (crate::unc::TheoryUnc, usize)> = BTreeMap::new();
+
+    if let Some(recipe) = &ls.deferred_recipe {
+        let mut br_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for term in &recipe.br {
+            match term {
+                crate::sample::BrTerm::Ref(br_id) => {
+                    *br_counts.entry(br_id.clone()).or_insert(0) += 1;
+                }
+                crate::sample::BrTerm::Literal(lit) => {
+                    expected_pb *= lit.value;
+                }
+            }
+        }
+        for (br_id, count) in br_counts {
+            let (br_pack, br_rec) = reg.resolve_br(&br_id)?;
+            let (v, u) = br_rec.evaluate(&ls.params)?;
+            expected_pb *= v.powi(count as i32);
+            let label = format!("{}@{}:{}", br_pack.id, br_pack.edition, br_rec.id.slug);
+            br_ref_uncs.insert(label, (u, count));
+        }
+        expected_pb *= recipe.filter_eff * recipe.multiplicity * recipe.k_factor * recipe.k_ew;
+    } else {
+        for term in &ls.terms {
+            if term.role == "anchor" {
+                continue;
+            }
+            if term.role == "br" {
+                if let Some(br_ref) = &term.reference {
+                    if let Ok((br_pack, br_rec)) = reg.resolve_br(br_ref) {
+                        let (v, u) = br_rec.evaluate(&ls.params)?;
+                        expected_pb *= v.powi(term.power);
+                        let label =
+                            format!("{}@{}:{}", br_pack.id, br_pack.edition, br_rec.id.slug);
+                        br_ref_uncs
+                            .entry(label)
+                            .and_modify(|(_, c)| *c += term.power.max(1) as usize)
+                            .or_insert((u, term.power.max(1) as usize));
+                        continue;
+                    }
+                }
+            }
+            expected_pb *= term.value.powi(term.power);
+        }
+    }
+
+    if let Some(recorded_pb) = ls.xsec_pb {
+        let denom = expected_pb.abs().max(recorded_pb.abs()).max(1e-30);
+        if (recorded_pb - expected_pb).abs() / denom > 1e-9 {
+            return Err(XsecError::InvalidLock(format!(
+                "lock sample '{}' recorded xsec_pb ({recorded_pb}) disagrees with pinned pack recomputation ({expected_pb})",
+                ls.name
+            )));
+        }
+    }
+
+    let mut br_scaled: Vec<(String, crate::unc::TheoryUnc)> = Vec::with_capacity(br_ref_uncs.len());
+    for (br_ref, (u, count)) in br_ref_uncs {
+        let scaled = if count > 1 {
+            u.scale_linear(count as f64)?
+        } else {
+            u
+        };
+        br_scaled.push((br_ref, scaled));
+    }
+    let br_factors: Vec<(&str, &crate::unc::TheoryUnc)> =
+        br_scaled.iter().map(|(k, u)| (k.as_str(), u)).collect();
+    let expected_unc =
+        crate::unc::combine_labelled_sample_uncs(Some(proc_ref), Some(&eval.unc), &br_factors)?;
+
+    // Deferred off-node samples legitimately omit `unc` (resolved from packs on demand).
+    if ls.xsec_pb.is_none() && ls.unc.is_none() {
+        return Ok(());
+    }
+
+    match (&ls.unc, &expected_unc) {
+        (None, Some(exp_u)) => {
+            let exp_tot = exp_u.total()?;
+            if exp_tot.down > 0.0 || exp_tot.up > 0.0 {
+                return Err(XsecError::InvalidLock(format!(
+                    "lock sample '{}' is missing theory uncertainty expected from pinned pack (+{:.4}%/-{:.4}%)",
+                    ls.name,
+                    exp_tot.up * 100.0,
+                    exp_tot.down * 100.0
+                )));
+            }
+        }
+        (Some(rec_u), None) => {
+            let rec_tot = rec_u.total()?;
+            if rec_tot.down > 0.0 || rec_tot.up > 0.0 {
+                return Err(XsecError::InvalidLock(format!(
+                    "lock sample '{}' carries unexpected theory uncertainty absent from pinned pack",
+                    ls.name
+                )));
+            }
+        }
+        (Some(rec_u), Some(exp_u)) => {
+            verify_sample_unc_matches_pack(
+                &ls.name,
+                Some(proc_ref),
+                rec_u,
+                exp_u,
+                !br_factors.is_empty(),
+            )?;
+        }
+        (None, None) => {}
+    }
+
+    Ok(())
+}
+
+fn verify_sample_unc_matches_pack(
+    sample_name: &str,
+    proc_ref: Option<&str>,
+    rec_u: &crate::unc::TheoryUnc,
+    exp_u: &crate::unc::TheoryUnc,
+    has_br_factors: bool,
+) -> Result<()> {
+    let rec_tot = rec_u.total()?;
+    let exp_tot = exp_u.total()?;
+    let tol_dn = 1e-9 * rec_tot.down.max(exp_tot.down).max(1.0) + 1e-12;
+    let tol_up = 1e-9 * rec_tot.up.max(exp_tot.up).max(1.0) + 1e-12;
+    if (rec_tot.down - exp_tot.down).abs() > tol_dn || (rec_tot.up - exp_tot.up).abs() > tol_up {
+        return Err(XsecError::InvalidLock(format!(
+            "lock sample '{sample_name}' recorded total uncertainty (-{}/+{}) disagrees with pinned pack (-{}/+{})",
+            rec_tot.down, rec_tot.up, exp_tot.down, exp_tot.up
+        )));
+    }
+    if let Some(gt) = rec_u.given_total {
+        if (gt.down - exp_tot.down).abs() > tol_dn || (gt.up - exp_tot.up).abs() > tol_up {
+            return Err(XsecError::InvalidLock(format!(
+                "lock sample '{sample_name}' recorded given_total (-{}/+{}) disagrees with pinned pack (-{}/+{})",
+                gt.down, gt.up, exp_tot.down, exp_tot.up
+            )));
+        }
+    }
+
+    let is_v01_br_legacy = rec_u.total_rule == crate::unc::TotalRule::Given
+        && has_br_factors
+        && rec_u
+            .components
+            .keys()
+            .all(|k| exp_u.components.contains_key(k))
+        && exp_u
+            .components
+            .keys()
+            .filter(|k| !rec_u.components.contains_key(*k))
+            .all(|k| k.starts_with("br_"));
+
+    if !is_v01_br_legacy && rec_u.components.len() != exp_u.components.len() {
+        return Err(XsecError::InvalidLock(format!(
+            "lock sample '{sample_name}' recorded uncertainty components ({:?}) disagree with pinned pack ({:?})",
+            rec_u.components.keys().collect::<Vec<_>>(),
+            exp_u.components.keys().collect::<Vec<_>>()
+        )));
+    }
+
+    for (cname, rec_c) in &rec_u.components {
+        let Some(exp_c) = exp_u.components.get(cname) else {
+            return Err(XsecError::InvalidLock(format!(
+                "lock sample '{sample_name}' has unexpected uncertainty component '{cname}' not present in pinned pack"
+            )));
+        };
+        let c_tol_dn = 1e-9 * rec_c.down.max(exp_c.down).max(1.0) + 1e-12;
+        let c_tol_up = 1e-9 * rec_c.up.max(exp_c.up).max(1.0) + 1e-12;
+        if (rec_c.down - exp_c.down).abs() > c_tol_dn || (rec_c.up - exp_c.up).abs() > c_tol_up {
+            return Err(XsecError::InvalidLock(format!(
+                "lock sample '{sample_name}' component '{cname}' (-{}/+{}) disagrees with pinned pack (-{}/+{})",
+                rec_c.down, rec_c.up, exp_c.down, exp_c.up
+            )));
+        }
+        let rec_key =
+            crate::unc::effective_correlation_key(proc_ref, cname, rec_c.correlation.as_deref());
+        let exp_key =
+            crate::unc::effective_correlation_key(proc_ref, cname, exp_c.correlation.as_deref());
+        if rec_key != exp_key {
+            return Err(XsecError::InvalidLock(format!(
+                "lock sample '{sample_name}' component '{cname}' correlation tag ({:?}) disagrees with pinned pack ({:?})",
+                rec_c.correlation, exp_c.correlation
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

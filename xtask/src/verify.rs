@@ -49,8 +49,16 @@ pub struct GoldenProcessRow {
     pub printed_native: Option<f64>,
     #[serde(default)]
     pub native_unit: Option<String>,
-    pub printed_unc_down: f64,
-    pub printed_unc_up: f64,
+    #[serde(default)]
+    pub printed_unc_down: Option<f64>,
+    #[serde(default)]
+    pub printed_unc_up: Option<f64>,
+    #[serde(default)]
+    pub derived_total_unc_down: Option<f64>,
+    #[serde(default)]
+    pub derived_total_unc_up: Option<f64>,
+    #[serde(default)]
+    pub printed_components: BTreeMap<String, [f64; 2]>,
     pub unc_unit: String,
     pub source_ref: String,
     #[serde(default)]
@@ -450,6 +458,7 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
     let gb: GoldenBrFile = toml::from_str(&gb_text)?;
 
     let mut covered_processes: BTreeSet<(String, String, String, u32)> = BTreeSet::new();
+    let mut covered_r5_nodes: BTreeSet<(String, String, String, u32, u64)> = BTreeSet::new();
     let mut process_table_refs: BTreeMap<(String, String, String, u32), String> = BTreeMap::new();
 
     for row in &gv.golden {
@@ -507,14 +516,37 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
         {
             verify_native_conversion(&label, native_val, native_unit, row.printed)?;
         }
+        let unc_label = format!("{label} (sqrt_s={} TeV, m_h={:?})", row.sqrt_s_tev, row.m_h);
+        let (exp_dn, exp_up) = resolve_golden_total_unc(&unc_label, row, &out.eval.unc)?;
         verify_golden_unc(
-            &format!("{label} (sqrt_s={} TeV, m_h={:?})", row.sqrt_s_tev, row.m_h),
+            &unc_label,
             out.eval.xsec.pb(),
             &out.eval.unc,
-            row.printed_unc_down,
-            row.printed_unc_up,
+            exp_dn,
+            exp_up,
             &row.unc_unit,
         )?;
+        if !row.printed_components.is_empty() || row.edition == "r5-2026" {
+            verify_golden_components(
+                &unc_label,
+                out.eval.xsec.pb(),
+                &out.eval.unc,
+                &row.printed_components,
+                &row.unc_unit,
+            )?;
+        }
+        if row.pack == "lhc-higgs-wg" && row.edition == "r5-2026" {
+            let mh = row
+                .m_h
+                .ok_or_else(|| format!("r5-2026 golden row '{unc_label}' must specify m_h"))?;
+            covered_r5_nodes.insert((
+                row.pack.clone(),
+                row.edition.clone(),
+                row.process.clone(),
+                sqrt_s.gev(),
+                mh.to_bits(),
+            ));
+        }
         let cov_key = (
             row.pack.clone(),
             row.edition.clone(),
@@ -615,6 +647,33 @@ pub fn run_verification() -> Result<VerificationSummary, Box<dyn Error>> {
         return Err(format!(
             "orphan process entries in provenance/golden_values.toml: {:?}",
             extra_procs
+        )
+        .into());
+    }
+
+    // Check 100% node-level coverage for every tabulated node in lhc-higgs-wg@r5-2026 (all 420 nodes).
+    let mut expected_r5_nodes: BTreeSet<(String, String, String, u32, u64)> = BTreeSet::new();
+    if let Some(r5_pack) = registry.get_pack("lhc-higgs-wg", "r5-2026") {
+        for proc in &r5_pack.processes {
+            if let ProcessGrid::Grid1D(g) = &proc.grid {
+                for &x in g.nodes_x() {
+                    expected_r5_nodes.insert((
+                        r5_pack.id.clone(),
+                        r5_pack.edition.clone(),
+                        proc.id.to_string(),
+                        proc.sqrt_s.gev(),
+                        x.to_bits(),
+                    ));
+                }
+            }
+        }
+    }
+    let missing_r5_nodes: Vec<_> = expected_r5_nodes.difference(&covered_r5_nodes).collect();
+    if !missing_r5_nodes.is_empty() {
+        return Err(format!(
+            "lhc-higgs-wg@r5-2026 has {} uncovered tabulated node(s) missing from provenance/golden_values.toml (first: {:?})",
+            missing_r5_nodes.len(),
+            missing_r5_nodes[0]
         )
         .into());
     }
@@ -893,6 +952,102 @@ fn eval_derived_op(
         _ => return Err(format!("unsupported derived op on '{label}'").into()),
     };
     Ok(out)
+}
+
+fn resolve_golden_total_unc(
+    label: &str,
+    row: &GoldenProcessRow,
+    unc: &TheoryUnc,
+) -> Result<(f64, f64), Box<dyn Error>> {
+    let printed_pair = match (row.printed_unc_down, row.printed_unc_up) {
+        (Some(d), Some(u)) => Some((d, u)),
+        (None, None) => None,
+        _ => {
+            return Err(format!(
+                "golden entry '{label}' must set both printed_unc_down and printed_unc_up together"
+            )
+            .into());
+        }
+    };
+    let derived_pair = match (row.derived_total_unc_down, row.derived_total_unc_up) {
+        (Some(d), Some(u)) => Some((d, u)),
+        (None, None) => None,
+        _ => {
+            return Err(format!(
+                "golden entry '{label}' must set both derived_total_unc_down and derived_total_unc_up together"
+            )
+            .into());
+        }
+    };
+    if printed_pair.is_some() && derived_pair.is_some() {
+        return Err(format!(
+            "golden entry '{label}' cannot set both printed_unc_* and derived_total_unc_*"
+        )
+        .into());
+    }
+    if row.edition == "r5-2026" {
+        if unc.total_rule == TotalRule::Given && printed_pair.is_none() {
+            return Err(format!(
+                "r5-2026 total_rule=given entry '{label}' must use printed_unc_down/printed_unc_up"
+            )
+            .into());
+        }
+        if unc.total_rule != TotalRule::Given && derived_pair.is_none() {
+            return Err(format!(
+                "r5-2026 quadrature entry '{label}' must store quadrature total under derived_total_unc_down/derived_total_unc_up (not printed_unc_*)"
+            )
+            .into());
+        }
+    }
+    printed_pair
+        .or(derived_pair)
+        .ok_or_else(|| {
+            format!(
+                "golden entry '{label}' must specify either printed_unc_down/up or derived_total_unc_down/up"
+            )
+            .into()
+        })
+}
+
+fn verify_golden_components(
+    label: &str,
+    central: f64,
+    unc: &TheoryUnc,
+    expected: &BTreeMap<String, [f64; 2]>,
+    unc_unit: &str,
+) -> Result<(), Box<dyn Error>> {
+    if expected.len() != unc.components.len() {
+        return Err(format!(
+            "golden entry '{label}' printed_components count ({}) disagrees with pack components ({})",
+            expected.len(),
+            unc.components.len()
+        )
+        .into());
+    }
+    for (cname, &[exp_dn, exp_up]) in expected {
+        let comp = unc.components.get(cname).ok_or_else(|| {
+            format!(
+                "golden entry '{label}' printed_components references missing component '{cname}'"
+            )
+        })?;
+        let (act_dn, act_up) = match unc_unit {
+            "abs" | "pb" => (central * comp.down, central * comp.up),
+            "rel_percent" => (comp.down * 100.0, comp.up * 100.0),
+            "rel" => (comp.down, comp.up),
+            other => {
+                return Err(
+                    format!("golden entry '{label}' has unknown unc_unit '{other}'").into(),
+                );
+            }
+        };
+        if (act_dn - exp_dn).abs() > 1e-12 || (act_up - exp_up).abs() > 1e-12 {
+            return Err(format!(
+                "golden component '{cname}' mismatch for '{label}': pack=(-{act_dn:.6}, +{act_up:.6}) vs printed=(-{exp_dn}, +{exp_up})"
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 fn verify_golden_unc(

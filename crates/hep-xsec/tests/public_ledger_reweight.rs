@@ -5340,3 +5340,117 @@ process = "dual-demo:alt2"
     }
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn v03_ledger_load_rejects_resealed_forged_correlated_shifts_and_era_lumi() {
+    let reg = bundled_registry().unwrap();
+    let am = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_22"
+campaign = "Summer22"
+process = "lhc-top@2026.12:ttbar"
+[[sample]]
+name = "ggF_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@r5-2026:ggf"
+params = { m_h = 125.0 }
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&am, &reg, LockOptions::new()).unwrap().lock;
+    let lm = LedgerManifest::from_toml_str(
+        r#"
+schema = "xsec-ledger/0"
+lumi_unit = "inv_fb"
+[eras]
+Summer22 = { lumi = 7.98, sqrt_s_tev = 13.6 }
+[[sample]]
+name = "TT_22"
+era = "Summer22"
+sum_gen_weights = 10000.0
+n_events_raw = 10000
+[[sample]]
+name = "ggF_22"
+era = "Summer22"
+sum_gen_weights = 5000.0
+n_events_raw = 5000
+"#,
+    )
+    .unwrap();
+    let led = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+
+    // 1. Forged `correlated_yield_shifts` entry value (resealed!) MUST be rejected on load.
+    let mut p_corr = led.payload.clone();
+    let first_tag = p_corr
+        .correlated_yield_shifts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    p_corr
+        .correlated_yield_shifts
+        .get_mut(&first_tag)
+        .unwrap()
+        .up_abs *= 0.1;
+    let json_corr = NormLedger::from_payload(p_corr)
+        .unwrap()
+        .to_pretty_json()
+        .unwrap();
+    assert!(
+        matches!(NormLedger::from_json_str(&json_corr), Err(XsecError::InvalidLedger(ref msg)) if msg.contains("correlated_yield_shifts")),
+        "expected InvalidLedger for forged correlated_yield_shifts"
+    );
+
+    // 2. Forged `total_correlated_yield_shift` (resealed!) MUST be rejected on load.
+    let mut p_tot = led.payload.clone();
+    p_tot
+        .total_correlated_yield_shift
+        .as_mut()
+        .unwrap()
+        .down_rel = 0.0;
+    let json_tot = NormLedger::from_payload(p_tot)
+        .unwrap()
+        .to_pretty_json()
+        .unwrap();
+    assert!(
+        matches!(NormLedger::from_json_str(&json_tot), Err(XsecError::InvalidLedger(ref msg)) if msg.contains("total_correlated_yield_shift")),
+        "expected InvalidLedger for forged total_correlated_yield_shift"
+    );
+
+    // 3. Forged per-sample `total_yield_shift` (resealed!) MUST be rejected on load.
+    let mut p_samp = led.payload.clone();
+    p_samp
+        .samples
+        .get_mut("TT_22")
+        .unwrap()
+        .total_yield_shift
+        .as_mut()
+        .unwrap()
+        .up_rel = 0.0001;
+    let json_samp = NormLedger::from_payload(p_samp)
+        .unwrap()
+        .to_pretty_json()
+        .unwrap();
+    assert!(
+        matches!(NormLedger::from_json_str(&json_samp), Err(XsecError::InvalidLedger(ref msg)) if msg.contains("total_yield_shift")),
+        "expected InvalidLedger for forged sample total_yield_shift"
+    );
+
+    // 4. Forged `eras_inv_pb` mismatch (resealed!) MUST be rejected on load.
+    let mut p_era = led.payload.clone();
+    p_era.eras_inv_pb.insert("Summer22".to_string(), 99999.0);
+    let json_era = NormLedger::from_payload(p_era)
+        .unwrap()
+        .to_pretty_json()
+        .unwrap();
+    assert!(
+        matches!(NormLedger::from_json_str(&json_era), Err(XsecError::InvalidLedger(ref msg)) if msg.contains("eras_inv_pb")),
+        "expected InvalidLedger for forged eras_inv_pb"
+    );
+}

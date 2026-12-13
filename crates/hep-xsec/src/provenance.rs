@@ -1689,7 +1689,13 @@ impl ExplainReport {
         let rel_diff = (self.check_recomputed - self.value).abs() / denom;
         let bit_exact = self.check_recomputed.to_bits() == self.value.to_bits()
             || (self.check_recomputed == 0.0 && self.value == 0.0);
-        let status = if bit_exact { "EXACT" } else { "OK" };
+        let status = if !self.check_exact {
+            "DRIFT"
+        } else if bit_exact {
+            "EXACT"
+        } else {
+            "OK"
+        };
         out.push('\n');
         let _ = writeln!(
             &mut out,

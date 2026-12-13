@@ -217,6 +217,11 @@ impl LedgerManifest {
     /// Parse and strictly validate an `xsec-ledger/0` manifest from TOML.
     pub fn from_toml_str(input: &str) -> Result<Self> {
         let raw_val: toml::Value = toml::from_str(input)?;
+        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&raw_val, "") {
+            return Err(XsecError::InvalidLedger(format!(
+                "non-finite float ({bad}) at TOML key '{path}' is not allowed"
+            )));
+        }
         let json_val = serde_json::to_value(raw_val)?;
         Self::from_json_value(json_val)
     }
@@ -1813,15 +1818,74 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
                 s.name
             )));
         }
+        if let Some(era_name) = &s.era {
+            let Some(&era_lumi) = ledger.payload.eras_inv_pb.get(era_name) else {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' references era '{}' which is absent from eras_inv_pb",
+                    s.name, era_name
+                )));
+            };
+            let el_denom = era_lumi.abs().max(s.lumi_inv_pb.abs()).max(1e-30);
+            if (s.lumi_inv_pb - era_lumi).abs() / el_denom > 1e-12 {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' lumi_inv_pb ({}) disagrees with eras_inv_pb['{}'] ({era_lumi})",
+                    s.name, s.lumi_inv_pb, era_name
+                )));
+            }
+        }
         if let Some(u) = &s.unc {
             u.validate()
                 .map_err(|e| XsecError::InvalidLedger(format!("sample '{}': {e}", s.name)))?;
-        }
-        if let Some(shift) = &s.total_yield_shift {
-            validate_yield_shift(&s.name, shift)?;
-        }
-        for (cname, shift) in &s.component_yield_shifts {
-            validate_yield_shift(&format!("{}.{cname}", s.name), shift)?;
+            let tot = u.total()?;
+            let exp_total = yield_shift_from_rel(s.expected_yield, tot.down, tot.up);
+            let Some(actual_total) = &s.total_yield_shift else {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' carries unc but is missing total_yield_shift",
+                    s.name
+                )));
+            };
+            validate_yield_shift(&s.name, actual_total)?;
+            assert_yield_shift_close(
+                &format!("sample '{}' total_yield_shift", s.name),
+                actual_total,
+                &exp_total,
+                s.expected_yield,
+            )?;
+            if s.component_yield_shifts.len() != u.components.len() {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' component_yield_shifts keys disagree with unc.components",
+                    s.name
+                )));
+            }
+            for (cname, comp) in &u.components {
+                let Some(actual_cs) = s.component_yield_shifts.get(cname) else {
+                    return Err(XsecError::InvalidLedger(format!(
+                        "sample '{}' missing component_yield_shifts entry for '{}'",
+                        s.name, cname
+                    )));
+                };
+                validate_yield_shift(&format!("{}.{cname}", s.name), actual_cs)?;
+                let exp_cs = yield_shift_from_rel(s.expected_yield, comp.down, comp.up);
+                assert_yield_shift_close(
+                    &format!("sample '{}' component_yield_shifts['{cname}']", s.name),
+                    actual_cs,
+                    &exp_cs,
+                    s.expected_yield,
+                )?;
+            }
+        } else {
+            if s.total_yield_shift.is_some() {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' declares total_yield_shift without unc",
+                    s.name
+                )));
+            }
+            if !s.component_yield_shifts.is_empty() {
+                return Err(XsecError::InvalidLedger(format!(
+                    "sample '{}' declares component_yield_shifts without unc",
+                    s.name
+                )));
+            }
         }
     }
 
@@ -1888,6 +1952,152 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
         (false, None) => {}
     }
 
+    // Recompute correlated yield shifts and ledger-wide total shift from validated per-sample
+    // entries and reject any resealed tampering or drift.
+    let (exp_corr_shifts, exp_total_corr_shift) = compute_correlated_yield_shifts(
+        &ledger.payload.samples,
+        ledger.payload.total_expected_yield,
+    )?;
+    if ledger.payload.correlated_yield_shifts.len() != exp_corr_shifts.len() {
+        return Err(XsecError::InvalidLedger(format!(
+            "correlated_yield_shifts entry count ({}) disagrees with recomputed count ({})",
+            ledger.payload.correlated_yield_shifts.len(),
+            exp_corr_shifts.len()
+        )));
+    }
+    for (tag, exp) in &exp_corr_shifts {
+        let Some(actual) = ledger.payload.correlated_yield_shifts.get(tag) else {
+            return Err(XsecError::InvalidLedger(format!(
+                "correlated_yield_shifts is missing expected tag '{tag}'"
+            )));
+        };
+        if actual.tag != exp.tag || actual.samples != exp.samples {
+            return Err(XsecError::InvalidLedger(format!(
+                "correlated_yield_shifts['{tag}'] metadata disagrees with recomputed tag/samples"
+            )));
+        }
+        let y_scale = ledger.payload.total_expected_yield.abs().max(1.0);
+        assert_float_close(
+            &format!("correlated_yield_shifts['{tag}'].nominal_yield"),
+            actual.nominal_yield,
+            exp.nominal_yield,
+            y_scale,
+        )?;
+        assert_float_close(
+            &format!("correlated_yield_shifts['{tag}'].down_yield"),
+            actual.down_yield,
+            exp.down_yield,
+            y_scale,
+        )?;
+        assert_float_close(
+            &format!("correlated_yield_shifts['{tag}'].up_yield"),
+            actual.up_yield,
+            exp.up_yield,
+            y_scale,
+        )?;
+        assert_float_close(
+            &format!("correlated_yield_shifts['{tag}'].down_abs"),
+            actual.down_abs,
+            exp.down_abs,
+            y_scale,
+        )?;
+        assert_float_close(
+            &format!("correlated_yield_shifts['{tag}'].up_abs"),
+            actual.up_abs,
+            exp.up_abs,
+            y_scale,
+        )?;
+        assert_float_close(
+            &format!("correlated_yield_shifts['{tag}'].down_rel"),
+            actual.down_rel,
+            exp.down_rel,
+            1.0,
+        )?;
+        assert_float_close(
+            &format!("correlated_yield_shifts['{tag}'].up_rel"),
+            actual.up_rel,
+            exp.up_rel,
+            1.0,
+        )?;
+    }
+
+    match (
+        &ledger.payload.total_correlated_yield_shift,
+        &exp_total_corr_shift,
+    ) {
+        (Some(actual), Some(exp)) => {
+            validate_yield_shift("total_correlated_yield_shift", actual)?;
+            assert_yield_shift_close(
+                "total_correlated_yield_shift",
+                actual,
+                exp,
+                ledger.payload.total_expected_yield,
+            )?;
+        }
+        (None, None) => {}
+        (Some(_), None) => {
+            return Err(XsecError::InvalidLedger(
+                "total_correlated_yield_shift must be absent when no samples carry uncertainties"
+                    .to_string(),
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(XsecError::InvalidLedger(
+                "total_correlated_yield_shift is missing while samples carry uncertainties"
+                    .to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn assert_float_close(label: &str, actual: f64, expected: f64, scale: f64) -> Result<()> {
+    if !actual.is_finite() || !expected.is_finite() {
+        return Err(XsecError::InvalidLedger(format!(
+            "{label} has non-finite value (actual={actual}, expected={expected})"
+        )));
+    }
+    let tol = 1e-9 * actual.abs().max(expected.abs()).max(scale).max(1e-30) + 1e-12;
+    if (actual - expected).abs() > tol {
+        return Err(XsecError::InvalidLedger(format!(
+            "{label} ({actual}) disagrees with recomputed value ({expected})"
+        )));
+    }
+    Ok(())
+}
+
+fn assert_yield_shift_close(
+    label: &str,
+    actual: &YieldShift,
+    expected: &YieldShift,
+    nominal_yield: f64,
+) -> Result<()> {
+    let y_scale = nominal_yield.abs().max(1.0);
+    assert_float_close(
+        &format!("{label}.down_yield"),
+        actual.down_yield,
+        expected.down_yield,
+        y_scale,
+    )?;
+    assert_float_close(
+        &format!("{label}.up_yield"),
+        actual.up_yield,
+        expected.up_yield,
+        y_scale,
+    )?;
+    assert_float_close(
+        &format!("{label}.down_rel"),
+        actual.down_rel,
+        expected.down_rel,
+        1.0,
+    )?;
+    assert_float_close(
+        &format!("{label}.up_rel"),
+        actual.up_rel,
+        expected.up_rel,
+        1.0,
+    )?;
     Ok(())
 }
 

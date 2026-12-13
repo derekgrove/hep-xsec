@@ -286,6 +286,20 @@ fn preset_pdf4lhc15_name(sample_process: Option<&str>) -> &'static str {
     }
 }
 
+fn preset_pdf4lhc21_name(sample_process: Option<&str>) -> &'static str {
+    let slug = sample_process
+        .and_then(crate::unc::canonical_pack_slug)
+        .map(|(_, s)| s)
+        .or(sample_process)
+        .map(str::to_ascii_lowercase);
+    match slug.as_deref() {
+        Some("single_top_tchan" | "single_top_tw") => "pdf_qg",
+        Some("single_top_schan") => "pdf_qqbar",
+        Some("ttbar" | "ttz" | "ttz_mt_scan") => "pdf_gg",
+        _ => "pdf_gg",
+    }
+}
+
 fn preset_nuisance_name(
     preset: NuisancePreset,
     raw_tag: &str,
@@ -317,9 +331,9 @@ fn preset_nuisance_name(
                 "pdf_Higgs_gg" => Some("pdf_Higgs_gg"),
                 "pdf_Higgs_qqbar" => Some("pdf_Higgs_qqbar"),
                 "pdf_Higgs_ttH" => Some("pdf_Higgs_ttH"),
-                "pdf4lhc21" => Some("pdf_gg"),
+                "pdf4lhc21" => Some(preset_pdf4lhc21_name(sample_process)),
                 "alphas" => Some("alpha_s"),
-                "m_top" => Some("mtop_ttbar"),
+                "m_top" => Some("mtop"),
                 "nnpdf31_luxqed" => Some("pdf_qqbar"),
                 "pdf4lhc15" => Some(preset_pdf4lhc15_name(sample_process)),
                 _ => None,
@@ -506,7 +520,7 @@ fn build_combine_core(
                 .and_then(|tag| preset_nuisance_name(opts.nuisance_preset, tag, s.process));
 
             let effective_corr_tag: Option<String> = match (raw_corr.as_deref(), preset_name) {
-                (Some("pdf4lhc15"), Some(split_name)) => Some(split_name.to_string()),
+                (Some("pdf4lhc15" | "pdf4lhc21"), Some(split_name)) => Some(split_name.to_string()),
                 (Some(tag), _) => Some(tag.to_string()),
                 (None, _) => None,
             };
@@ -558,7 +572,13 @@ fn build_combine_core(
             if let Some(tag) = effective_corr_tag {
                 entry.correlation_tags.insert(tag);
             }
-            entry.component_kinds.insert(eff.component_name);
+            let base_kind = eff
+                .component_name
+                .split("__")
+                .next()
+                .unwrap_or(&eff.component_name)
+                .to_string();
+            entry.component_kinds.insert(base_kind);
             entry
                 .rel_effects
                 .entry(s.name.to_string())
@@ -1112,6 +1132,21 @@ pub fn export_combine_datacard(export: &CombineExport, opts: &CombineOptions) ->
             "# Note: xsec_pdf4lhc15 is shared across gg and qqbar Higgs production modes in yr4/interim-2024 (use lhc-higgs-wg@r5-2026 or --nuisance-preset cms-run3|lhchwg to split gg/qqbar/ttH PDFs)."
         );
     }
+    let legacy_residual_samples: Vec<&str> = export
+        .nuisances
+        .iter()
+        .filter(|n| n.component_kind == "residual")
+        .flat_map(|n| n.effects.keys().map(String::as_str))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !legacy_residual_samples.is_empty() {
+        let _ = writeln!(
+            &mut out,
+            "# Warning: sample(s) [{}] use legacy v0.1.0 residual uncertainty decomposition (BR/scale nuisances may be decorrelated); re-lock with hep-xsec >= 0.2.0 to restore full per-component correlations.",
+            legacy_residual_samples.join(", ")
+        );
+    }
 
     if !opts.nuisance_only {
         let _ = writeln!(&mut out, "imax {} number of channels", distinct_bins.len());
@@ -1594,7 +1629,7 @@ mod tests {
             ("TT_22EE".into(), "ttbar".into()),
         ]);
         let rename = BTreeMap::from([
-            ("mtop_ttbar".into(), "CMS_mtop".into()),
+            ("mtop".into(), "CMS_mtop".into()),
             ("xsec_higgs_ggf_thu".into(), "QCDscale_ggH_custom".into()),
         ]);
         let opts = CombineOptions::new()

@@ -772,22 +772,22 @@ def sum_processes(
                     "tuple terms in sum_processes() must be (process, sqrt_s) or (process, sqrt_s, params)"
                 )
         elif isinstance(item, Mapping):
-            proc = item.get("process")
-            if not isinstance(proc, str):
+            m_proc = item.get("process")
+            if not isinstance(m_proc, str):
                 raise InvalidValueError(
                     "mapping terms in sum_processes() must contain string key 'process'"
                 )
-            energy = item.get("sqrt_s", sqrt_s)
-            p_map = item.get("params")
-            if p_map is not None and not isinstance(p_map, Mapping):
+            m_energy = item.get("sqrt_s", sqrt_s)
+            m_params = item.get("params")
+            if m_params is not None and not isinstance(m_params, Mapping):
                 raise TypeError(
-                    f"mapping term 'params' in sum_processes() must be a mapping or None, got {type(p_map).__name__}"
+                    f"mapping term 'params' in sum_processes() must be a mapping or None, got {type(m_params).__name__}"
                 )
             resolved.append(
                 _do_lookup(
-                    proc,
-                    float(energy) if energy is not None else None,
-                    p_map if p_map is not None else {},
+                    m_proc,
+                    float(m_energy) if m_energy is not None else None,
+                    m_params if m_params is not None else {},
                 )
             )
         else:

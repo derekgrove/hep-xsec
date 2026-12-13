@@ -1808,16 +1808,33 @@ fn m5_cross_pack_pdf_alphas_coalescing_enforces_guard_and_never_promotes_tags() 
         &declared,
     )
     .unwrap();
-    // Pack A coalesced pdf_alphas = sqrt(0.03^2 + 0.04^2) = 0.05 (abs = 0.5 pb, untagged).
-    // Pack B pdf_alphas = 0.05 (abs = 0.5 pb, tag="pdf4lhc21").
-    // Quadrature sum = sqrt(0.5^2 + 0.5^2) / 20 = 0.05 / sqrt(2), NOT linear 0.05!
+    // Pack A coalesced pdf_alphas = sqrt(0.03^2 + 0.04^2) = 0.05 (abs = 0.5 pb, untagged -> 0.025).
+    // Pack B pdf_alphas = 0.05 (abs = 0.5 pb, tag="pdf4lhc21" -> 0.025 under pdf_alphas__pdf4lhc21).
+    // Per-(name, tag) preservation keeps Pack B's correlation tag intact while never promoting Pack A,
+    // and the quadrature total is sqrt(0.5^2 + 0.5^2) / 20 = 0.05 / sqrt(2), NOT linear 0.05!
     let expected_quad = 0.05 / libm::sqrt(2.0);
     assert!(
-        (res.unc.components["pdf_alphas"].down - expected_quad).abs() < 1e-12,
-        "expected quadrature {expected_quad}, got {}",
+        (res.unc.components["pdf_alphas"].down - 0.025).abs() < 1e-12,
+        "expected untagged pdf_alphas 0.025, got {}",
         res.unc.components["pdf_alphas"].down
     );
     assert!(res.unc.components["pdf_alphas"].correlation.is_none());
+    assert!(
+        (res.unc.components["pdf_alphas__pdf4lhc21"].down - 0.025).abs() < 1e-12,
+        "expected tagged pdf_alphas__pdf4lhc21 0.025, got {}",
+        res.unc.components["pdf_alphas__pdf4lhc21"].down
+    );
+    assert_eq!(
+        res.unc.components["pdf_alphas__pdf4lhc21"]
+            .correlation
+            .as_deref(),
+        Some("pdf4lhc21")
+    );
+    assert!(
+        (res.unc.total().unwrap().down - expected_quad).abs() < 1e-12,
+        "expected quadrature total {expected_quad}, got {}",
+        res.unc.total().unwrap().down
+    );
     assert!(
         res.unc_derivation
             .notes
@@ -1868,8 +1885,16 @@ fn m5_cross_pack_pdf_alphas_coalescing_enforces_guard_and_never_promotes_tags() 
         &BTreeSet::new(),
     )
     .unwrap();
-    assert!((diff_unc.components["pdf_alphas"].down - expected_quad).abs() < 1e-12);
+    assert!((diff_unc.components["pdf_alphas"].down - 0.025).abs() < 1e-12);
     assert!(diff_unc.components["pdf_alphas"].correlation.is_none());
+    assert!((diff_unc.components["pdf_alphas__tag1"].down - 0.025).abs() < 1e-12);
+    assert_eq!(
+        diff_unc.components["pdf_alphas__tag1"]
+            .correlation
+            .as_deref(),
+        Some("tag1")
+    );
+    assert!((diff_unc.total().unwrap().down - expected_quad).abs() < 1e-12);
 }
 
 #[test]

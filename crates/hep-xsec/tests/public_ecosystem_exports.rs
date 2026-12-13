@@ -3839,7 +3839,7 @@ process = "lhc-top-rare:tttt"
         "pdf_gg",
         "pdf_qqbar",
         "alpha_s",
-        "mtop_ttbar",
+        "mtop",
         "BR_hbb",
         "BR_htt",
         "BR_hgg",
@@ -4616,4 +4616,201 @@ n_events_raw = 50000000
     assert!(clib_json.contains("xsec_alphas_up"));
     assert!(clib_json.contains("xsec_lhc_higgs_wg_br_h_to_4l_up"));
     assert!(!clib_json.contains("ggf_anchor"));
+}
+
+#[test]
+fn v03_combine_presets_process_conditional_pdf4lhc21_mtop_and_v01_residual_warning() {
+    use hep_xsec::export::{escape_latex, LatexGroupBy};
+    use hep_xsec::uses_legacy_residual_decomposition;
+    use std::process::Command;
+
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_22"
+campaign = "Summer22"
+process = "lhc-top@2026.12:ttbar"
+[[sample]]
+name = "ST_tchan_22"
+campaign = "Summer22"
+process = "lhc-top@2026.12:single_top_tchan"
+[[sample]]
+name = "ST_tW_22"
+campaign = "Summer22"
+process = "lhc-top@2026.12:single_top_tw"
+[[sample]]
+name = "ST_schan_22"
+campaign = "Summer22"
+process = "lhc-top@2026.12:single_top_schan"
+[[sample]]
+name = "TTZ_13"
+campaign = "UL18"
+sqrt_s_tev = 13.0
+process = "lhc-top@2026.12:ttz"
+[[sample]]
+name = "TT_13"
+campaign = "UL18"
+sqrt_s_tev = 13.0
+process = "lhc-top@2026.12:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    for preset in [NuisancePreset::CmsRun3, NuisancePreset::Lhchwg] {
+        let opts = CombineOptions::new()
+            .with_bin_name("sr_top")
+            .with_era_bins(true)
+            .with_nuisance_preset(preset)
+            .with_signal_processes(vec!["TT_22".to_string(), "TTZ_13".to_string()]);
+        let comb = build_combine_from_lock(&lock, Some(&reg), &opts).unwrap();
+        let by_name: BTreeMap<&str, &hep_xsec::export::CombineNuisance> = comb
+            .nuisances
+            .iter()
+            .map(|n| (n.name.as_str(), n))
+            .collect();
+
+        // pdf4lhc21 MUST split process-conditionally:
+        // ttbar & ttz -> pdf_gg; single_top_tchan & single_top_tw -> pdf_qg; single_top_schan -> pdf_qqbar.
+        let pdf_gg = by_name.get("pdf_gg").expect("missing pdf_gg");
+        assert!(pdf_gg.effects.contains_key("TT_22"));
+        assert!(pdf_gg.effects.contains_key("TTZ_13"));
+        assert!(!pdf_gg.effects.contains_key("ST_tchan_22"));
+        assert!(!pdf_gg.effects.contains_key("ST_tW_22"));
+        assert!(!pdf_gg.effects.contains_key("ST_schan_22"));
+
+        let pdf_qg = by_name.get("pdf_qg").expect("missing pdf_qg");
+        assert!(pdf_qg.effects.contains_key("ST_tchan_22"));
+        assert!(pdf_qg.effects.contains_key("ST_tW_22"));
+        assert!(!pdf_qg.effects.contains_key("TT_22"));
+        assert!(!pdf_qg.effects.contains_key("ST_schan_22"));
+
+        let pdf_qqbar = by_name.get("pdf_qqbar").expect("missing pdf_qqbar");
+        assert!(pdf_qqbar.effects.contains_key("ST_schan_22"));
+        assert!(!pdf_qqbar.effects.contains_key("TT_22"));
+        assert!(!pdf_qqbar.effects.contains_key("ST_tchan_22"));
+
+        // m_top MUST map to `mtop` (NOT `mtop_ttbar`).
+        assert!(
+            by_name.contains_key("mtop") && !by_name.contains_key("mtop_ttbar"),
+            "expected mtop instead of mtop_ttbar under {preset:?}: {:?}",
+            by_name.keys().collect::<Vec<_>>()
+        );
+        let mtop = by_name["mtop"];
+        assert!(mtop.effects.contains_key("TT_22"));
+        assert!(mtop.effects.contains_key("ST_tchan_22"));
+        assert!(mtop.effects.contains_key("ST_tW_22"));
+
+        // Live hep-combine validation if available.
+        let card = export_combine_datacard(&comb, &opts).unwrap();
+        if let Some(combine_bin) =
+            resolve_sibling_binary("HEP_COMBINE_BIN", "hep-combine", "hep-combine")
+        {
+            let tmp = std::env::temp_dir().join(format!(
+                "hep_xsec_top_preset_{}_{:?}.txt",
+                std::process::id(),
+                preset
+            ));
+            std::fs::write(&tmp, &card).unwrap();
+            let val = Command::new(&combine_bin)
+                .arg("validate")
+                .arg(&tmp)
+                .output()
+                .unwrap();
+            assert!(
+                val.status.success(),
+                "hep-combine validate failed for {preset:?}:\nstdout:\n{}\nstderr:\n{}\ncard:\n{card}",
+                String::from_utf8_lossy(&val.stdout),
+                String::from_utf8_lossy(&val.stderr)
+            );
+            let lint = Command::new(&combine_bin)
+                .arg("lint")
+                .arg(&tmp)
+                .output()
+                .unwrap();
+            assert!(
+                lint.status.success(),
+                "hep-combine lint failed for {preset:?}: {}",
+                String::from_utf8_lossy(&lint.stderr)
+            );
+            let lint_out = String::from_utf8_lossy(&lint.stdout);
+            assert!(
+                lint_out.contains("no findings"),
+                "expected 'no findings' from hep-combine lint for {preset:?}, got:\n{lint_out}"
+            );
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    // Legacy v0.1.0 residual decomposition warning in Combine datacard!
+    let mut legacy_payload = lock.payload.clone();
+    let tt_s = legacy_payload.samples.get_mut("TT_22").unwrap();
+    // Simulate a v0.1.0 lock where `Given` total is larger than its recorded components (e.g. BR folded into total).
+    let legacy_unc = hep_xsec::TheoryUnc::new(
+        hep_xsec::TotalRule::Given,
+        Some(hep_xsec::AsymRel::new(0.10, 0.10).unwrap()),
+        BTreeMap::from([(
+            "scale".to_string(),
+            hep_xsec::UncComponent::new(0.03, 0.03, Some("top_ttbar_scale".to_string())).unwrap(),
+        )]),
+    )
+    .unwrap();
+    assert!(uses_legacy_residual_decomposition(
+        tt_s.process.as_deref(),
+        &legacy_unc
+    ));
+    tt_s.unc = Some(legacy_unc);
+    let legacy_lock = hep_xsec::LockFile::from_payload(legacy_payload).unwrap();
+    let legacy_opts = CombineOptions::new()
+        .with_bin_name("sr")
+        .with_signal_processes(vec!["TT_22".to_string()]);
+    let legacy_comb = build_combine_from_lock(&legacy_lock, Some(&reg), &legacy_opts).unwrap();
+    let legacy_card = export_combine_datacard(&legacy_comb, &legacy_opts).unwrap();
+    assert!(
+        legacy_card.contains("# Warning:")
+            && legacy_card.contains("legacy v0.1.0 residual")
+            && legacy_card.contains("re-lock"),
+        "expected legacy v0.1.0 residual warning comment in Combine datacard:\n{legacy_card}"
+    );
+
+    // LaTeX `<`, `>`, `|` escaping & automatic longtable for >12 visual rows!
+    let esc = escape_latex("pT > 20 GeV | |eta| < 2.5");
+    assert!(esc.contains("\\ensuremath{>}"));
+    assert!(esc.contains("\\ensuremath{<}"));
+    assert!(esc.contains("\\ensuremath{|}"));
+    assert!(!esc
+        .replace("\\ensuremath{<}", "")
+        .replace("\\ensuremath{>}", "")
+        .replace("\\ensuremath{|}", "")
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '|')));
+
+    let mut big_toml =
+        String::from("schema = \"xsec-analysis/0\"\n[defaults]\nsqrt_s_tev = 13.6\n");
+    for era in ["Summer22", "Summer22EE"] {
+        for idx in 0..10 {
+            big_toml.push_str(&format!(
+                "[[sample]]\nname = \"TT_proc_{idx}_{era}\"\ncampaign = \"{era}\"\nprocess = \"lhc-top@2026.12:ttbar\"\n"
+            ));
+        }
+    }
+    let big_manifest = AnalysisManifest::from_toml_str(&big_toml).unwrap();
+    let big_lock = build_lock(&big_manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    let big_tex = export_table(
+        &big_lock,
+        &LatexOptions::new().with_group_by(LatexGroupBy::Era),
+    )
+    .unwrap();
+    assert!(
+        big_tex.contains("\\begin{longtable}") && !big_tex.contains("\\begin{table}"),
+        "20-sample 2-era table must auto-switch to longtable to prevent Float too large"
+    );
 }

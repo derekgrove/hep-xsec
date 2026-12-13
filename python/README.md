@@ -1,6 +1,6 @@
 # `hep-xsec` (Python)
 
-Zero-dependency `abi3-py39` and free-threaded (`gil_used = false` / `cp314t` / PEP 803 `abi3t`-ready) Python bindings and CLI for the pure-Rust `hep-xsec` particle physics cross-section lookup, validation, normalization-ledger, reweighting, and deterministic lockfile engine.
+Zero-dependency `abi3-py39` and free-threaded (`gil_used = false`, `cp314t` + opt-in `abi3t` Cargo feature) Python bindings and CLI for the pure-Rust `hep-xsec` particle physics cross-section lookup, validation, normalization-ledger, reweighting, and deterministic lockfile engine.
 
 - **Zero mandatory Python dependencies** (`dependencies = []`, `requires-python >= 3.9`).
 - **Offline-first & typed:** explicit unit accessors (`.pb`, `.fb`, `.nb`, `.mb`) — no bare `.value` attribute and no implicit `float(result)` coercion.

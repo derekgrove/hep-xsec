@@ -251,6 +251,9 @@ pub fn escape_latex(s: &str) -> String {
             '$' => out.push_str("\\$"),
             '~' => out.push_str("\\textasciitilde{}"),
             '^' => out.push_str("\\textasciicircum{}"),
+            '<' => out.push_str("\\ensuremath{<}"),
+            '>' => out.push_str("\\ensuremath{>}"),
+            '|' => out.push_str("\\ensuremath{|}"),
             // Physics / math operators, relations, arrows, punctuation, subscripts & superscripts
             'ℓ' => out.push_str("\\ensuremath{\\ell}"),
             '⊗' => out.push_str("\\ensuremath{\\otimes}"),
@@ -713,28 +716,52 @@ fn render_latex(
     );
 
     let ncols = cols.total_columns();
+    let total_sample_rows: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+    let group_header_rows: usize = groups.iter().filter(|(g, _)| g.is_some()).count();
+    let total_visual_rows = total_sample_rows + group_header_rows + footnotes.len();
+    // Automatically use `longtable` when the table is tall enough to exceed a standard
+    // `article` float page (`> 12` visual rows), preventing `Float too large for page`.
+    let use_longtable = opts.longtable || total_visual_rows > 12;
+
     // Use compact font and wrapped text columns so default-geometry `article` (`\textwidth=345pt`)
-    // compiles with zero `Overfull \hbox > 10 pt` even when conditional columns are enabled.
-    let (sample_col, proc_col, order_col, cite_col, size_cmd, col_sep) = if ncols >= 8 {
+    // compiles with zero `Overfull \hbox > 10 pt` even on wide multi-era tables with all optional
+    // columns enabled.
+    let (sample_col, proc_col, order_col, cite_col, size_cmd, col_sep) = if ncols >= 9 {
         (
-            "l",
-            "p{1.55cm}",
-            "p{1.25cm}",
-            "p{0.95cm}",
+            "p{1.35cm}",
+            "p{1.35cm}",
+            "p{1.05cm}",
+            "p{0.85cm}",
+            "\\tiny",
+            "1.2pt",
+        )
+    } else if ncols >= 8 {
+        (
+            "p{1.45cm}",
+            "p{1.45cm}",
+            "p{1.15cm}",
+            "p{0.9cm}",
             "\\scriptsize",
             "1.5pt",
         )
     } else if ncols >= 6 {
         (
-            "l",
-            "p{1.85cm}",
-            "p{1.4cm}",
-            "p{1.05cm}",
-            "\\footnotesize",
-            "2.5pt",
+            "p{1.75cm}",
+            "p{1.75cm}",
+            "p{1.3cm}",
+            "p{1.0cm}",
+            "\\scriptsize",
+            "2.0pt",
         )
     } else {
-        ("l", "p{2.5cm}", "l", "p{1.3cm}", "\\footnotesize", "3.5pt")
+        (
+            "p{2.25cm}",
+            "p{2.35cm}",
+            "p{1.45cm}",
+            "p{1.2cm}",
+            "\\footnotesize",
+            "3.0pt",
+        )
     };
 
     // Column alignment spec: Sample, Process, sigma (r), [optional r...], Order, Citation.
@@ -755,10 +782,17 @@ fn render_latex(
     col_spec.push_str(cite_col);
 
     let sigma_hdr = match unit_layout.header_unit {
+        Some(u) if ncols >= 8 => format!("\\shortstack[r]{{$\\sigma$\\\\{{[{}]}} }}", u.label()),
         Some(u) => format!("$\\sigma$ [{}]", u.label()),
         None => "$\\sigma$".to_string(),
     };
     let gen_hdr = match unit_layout.header_unit {
+        Some(u) if ncols >= 7 => {
+            format!(
+                "\\shortstack[r]{{Generator $\\sigma$\\\\{{[{}]}} }}",
+                u.label()
+            )
+        }
         Some(u) => format!("Generator $\\sigma$ [{}]", u.label()),
         None => "Generator $\\sigma$".to_string(),
     };
@@ -780,10 +814,15 @@ fn render_latex(
     headers.push("Citation".to_string());
     let header_row = format!("{} \\\\", headers.join(" & "));
 
-    if opts.longtable {
+    // Locally allow line breaks after escaped underscores inside the table group without
+    // altering the emitted `\_` token stream (e.g., `TT\_2L2Nu\_22EE`).
+    let breakable_us_setup =
+        "\\let\\xsecOrigUs\\_\\renewcommand{\\_}{\\xsecOrigUs\\protect\\allowbreak{}}";
+
+    if use_longtable {
         let _ = writeln!(
             &mut out,
-            "{{{size_cmd}\\setlength{{\\tabcolsep}}{{{col_sep}}}"
+            "{{{size_cmd}\\setlength{{\\tabcolsep}}{{{col_sep}}}{breakable_us_setup}"
         );
         let _ = writeln!(&mut out, "\\begin{{longtable}}{{{col_spec}}}");
         let _ = writeln!(
@@ -814,7 +853,7 @@ fn render_latex(
             let mark = footnote_marker(idx);
             let _ = writeln!(
                 &mut out,
-                "\\multicolumn{{{ncols}}}{{p{{0.92\\linewidth}}}}{{\\footnotesize\\textsuperscript{{{mark}}} {}}} \\\\",
+                "\\multicolumn{{{ncols}}}{{p{{0.94\\textwidth}}}}{{\\raggedright\\footnotesize\\textsuperscript{{{mark}}} {}}} \\\\",
                 escape_latex(note)
             );
         }
@@ -829,7 +868,7 @@ fn render_latex(
         );
         let _ = writeln!(
             &mut out,
-            "{size_cmd}\\setlength{{\\tabcolsep}}{{{col_sep}}}"
+            "{size_cmd}\\setlength{{\\tabcolsep}}{{{col_sep}}}{breakable_us_setup}"
         );
         let _ = writeln!(&mut out, "\\begin{{tabular}}{{{col_spec}}}");
         let _ = writeln!(&mut out, "\\toprule");
@@ -852,7 +891,11 @@ fn render_latex(
             let mut cells = Vec::with_capacity(ncols);
 
             // Sample name + optional footnote superscripts.
-            let mut name_cell = escape_latex(&r.sample.name);
+            let mut name_cell = if sample_col.starts_with('p') {
+                format!("\\raggedright {}", escape_latex(&r.sample.name))
+            } else {
+                escape_latex(&r.sample.name)
+            };
             if let Some(marks) = row_marks.get(&r.sample.name) {
                 let _ = write!(&mut name_cell, "\\textsuperscript{{{}}}", marks.join(","));
             }
@@ -947,7 +990,7 @@ fn render_latex(
             let cite_cell = if r.cite_keys.is_empty() {
                 "--".to_string()
             } else {
-                format!("\\cite{{{}}}", r.cite_keys.join(","))
+                format!("{{\\sloppy\\cite{{{}}}}}", r.cite_keys.join(","))
             };
             cells.push(cite_cell);
 
@@ -955,7 +998,7 @@ fn render_latex(
         }
     }
 
-    if opts.longtable {
+    if use_longtable {
         let _ = writeln!(&mut out, "\\end{{longtable}}");
         let _ = writeln!(&mut out, "}}");
     } else {
