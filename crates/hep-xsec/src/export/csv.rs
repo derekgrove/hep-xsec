@@ -21,17 +21,20 @@ pub fn export_csv_resolved(lock: &LockFile, registry: &PackRegistry) -> Result<S
 }
 
 /// Export a verified [`crate::ledger::NormLedger`] as comment-free RFC-4180 CSV
-/// (`sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield`).
+/// (`sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel`).
 pub fn export_ledger_csv(ledger: &crate::ledger::NormLedger) -> Result<String> {
     ledger.verify_hash()?;
     let mut out = String::from(
-        "sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield\n",
+        "sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel\n",
     );
     for s in ledger.payload.samples.values() {
         let era = s.era.as_deref().or(s.campaign.as_deref()).unwrap_or("");
+        let sum_w2 = s.sum_gen_weights_sq.map(format_csv_f64).unwrap_or_default();
+        let mc_stat_yield = s.mc_stat_yield.map(format_csv_f64).unwrap_or_default();
+        let mc_stat_rel = s.mc_stat_rel.map(format_csv_f64).unwrap_or_default();
         let _ = writeln!(
             &mut out,
-            "{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{}",
             escape_csv_field(&s.name),
             escape_csv_field(era),
             format_csv_f64(s.xsec_pb),
@@ -40,6 +43,9 @@ pub fn export_ledger_csv(ledger: &crate::ledger::NormLedger) -> Result<String> {
             s.n_events_raw,
             format_csv_f64(s.lumi_weight.weight()),
             format_csv_f64(s.expected_yield),
+            sum_w2,
+            mc_stat_yield,
+            mc_stat_rel,
         );
     }
     Ok(out)
@@ -197,7 +203,7 @@ schema = "xsec-analysis/0"
 sqrt_s_tev = 13.6
 [[sample]]
 name = "ggF_interp"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
 "#,
@@ -215,5 +221,101 @@ generator = { xsec_pb = 52.2, source = "genxsec", matching = "none" }
             .nth(1)
             .unwrap()
             .starts_with("ggF_interp,,13.6,52."));
+    }
+
+    #[test]
+    fn ledger_csv_includes_mc_stat_columns_when_present_and_empty_when_absent() {
+        use crate::ledger::{LedgerSample, LumiWeight, NormLedger, NormLedgerPayload};
+
+        let mut samples = BTreeMap::new();
+        samples.insert(
+            "WithStat".to_string(),
+            LedgerSample {
+                name: "WithStat".into(),
+                dataset: None,
+                era: Some("2022EE".into()),
+                campaign: None,
+                sqrt_s_gev: 13600,
+                process: None,
+                params: BTreeMap::new(),
+                xsec_pb: 10.0,
+                lumi_inv_pb: 1000.0,
+                sum_gen_weights: 10_000.0,
+                n_events_raw: 10_000,
+                f_neg: None,
+                n_eff: Some(10_000.0),
+                sum_gen_weights_sq: Some(10_000.0),
+                mc_stat_yield: Some(100.0),
+                mc_stat_rel: Some(0.01),
+                input_digest: Some("a".repeat(64)),
+                lumi_weight: LumiWeight::new(1.0).unwrap(),
+                expected_yield: 10_000.0,
+                signed: false,
+                signed_norm_policy: None,
+                unc: None,
+                total_yield_shift: None,
+                component_yield_shifts: BTreeMap::new(),
+                refs: Vec::new(),
+            },
+        );
+        samples.insert(
+            "WithoutStat".to_string(),
+            LedgerSample {
+                name: "WithoutStat".into(),
+                dataset: None,
+                era: Some("2022".into()),
+                campaign: None,
+                sqrt_s_gev: 13600,
+                process: None,
+                params: BTreeMap::new(),
+                xsec_pb: 5.0,
+                lumi_inv_pb: 1000.0,
+                sum_gen_weights: 5_000.0,
+                n_events_raw: 5_000,
+                f_neg: None,
+                n_eff: None,
+                sum_gen_weights_sq: None,
+                mc_stat_yield: None,
+                mc_stat_rel: None,
+                input_digest: None,
+                lumi_weight: LumiWeight::new(1.0).unwrap(),
+                expected_yield: 5_000.0,
+                signed: false,
+                signed_norm_policy: None,
+                unc: None,
+                total_yield_shift: None,
+                component_yield_shifts: BTreeMap::new(),
+                refs: Vec::new(),
+            },
+        );
+        let ledger = NormLedger::from_payload(NormLedgerPayload {
+            schema: "xsec-ledger/0".into(),
+            lock_sha256: "b".repeat(64),
+            packs: BTreeMap::new(),
+            eras_inv_pb: BTreeMap::from([("2022".into(), 1000.0), ("2022EE".into(), 1000.0)]),
+            samples,
+            total_expected_yield: 15_000.0,
+            total_mc_stat_yield: None,
+            correlated_yield_shifts: BTreeMap::new(),
+            total_correlated_yield_shift: None,
+            suppressed_lints: Vec::new(),
+        })
+        .unwrap();
+
+        let csv = export_ledger_csv(&ledger).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines[0],
+            "sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel"
+        );
+        // Sorted by sample name: WithStat, WithoutStat.
+        assert_eq!(
+            lines[1],
+            "WithStat,2022EE,10.0,1000.0,10000.0,10000,1.0,10000.0,10000.0,100.0,0.01"
+        );
+        assert_eq!(
+            lines[2],
+            "WithoutStat,2022,5.0,1000.0,5000.0,5000,1.0,5000.0,,,"
+        );
     }
 }

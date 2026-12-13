@@ -28,8 +28,9 @@ use hep_xsec::export::{
     build_combine_from_ledger, build_combine_from_lock, cited_keys, escape_latex, export_bibtex,
     export_combine_datacard, export_combine_json, export_correctionlib_ledger,
     export_correctionlib_lock, export_correctionlib_reweight, export_fig_lock,
-    export_fig_process_curve, export_json, export_table, export_table_resolved, CombineExport,
-    CombineOptions, FigOptions, LatexOptions, LatexRounding, LatexTableFormat,
+    export_fig_process_curve, export_json, export_ledger_csv, export_ledger_json, export_table,
+    export_table_resolved, CombineExport, CombineOptions, FigOptions, LatexOptions, LatexRounding,
+    LatexTableFormat, NuisancePreset,
 };
 use hep_xsec::import::{
     audit_table_against_lock, audit_table_against_lock_full, audit_table_against_lock_resolved,
@@ -3551,4 +3552,894 @@ f_neg = 0.0
         }
     }
     assert_eq!(clib_prefixes, nuis_names);
+}
+
+// ============================================================================
+// v0.3.0 Wave 1: Multi-era Combine datacards, NuisancePreset, ledger mc_stat
+// exports, and live sibling hep-combine / hep-fig consumer validation
+// ============================================================================
+
+#[test]
+fn combine_v03_multi_era_process_map_presets_rename_and_nuisance_only() {
+    let mut reg = bundled_registry().unwrap();
+    // Mount an r5-style custom pack exercising every r5 THU/mb/split-PDF tag as well.
+    let r5_style_pack = Pack::from_toml_str(
+        r#"
+schema = "xsec-pack/0"
+id = "r5-preset-test"
+edition = "2026.01"
+license = "CC0-1.0"
+
+[[source]]
+key = "R5Preset:2026"
+arxiv = "2601.12345"
+
+[[process]]
+id = "bbh"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "R5Preset:2026"
+unit = "pb"
+value = 0.52
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+pdf = { down = 2.0, up = 2.0, correlation = "pdf_Higgs_gg" }
+[process.unc.extra]
+thu = { down = 15.0, up = 12.0, correlation = "higgs_bbh_thu" }
+mb  = { down = 3.0, up = 3.0, correlation = "higgs_bbh_mb" }
+
+[[process]]
+id = "vbf_r5"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nnlo", label = "NNLO" }
+source = "R5Preset:2026"
+unit = "pb"
+value = 4.08
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+pdf = { down = 2.1, up = 2.1, correlation = "pdf_Higgs_qqbar" }
+[process.unc.extra]
+thu = { down = 0.4, up = 0.4, correlation = "higgs_vbf_thu" }
+
+[[process]]
+id = "tth_r5"
+sqrt_s_tev = 13.6
+cc = "self"
+order = { qcd = "nlo", label = "NLO" }
+source = "R5Preset:2026"
+unit = "pb"
+value = 0.57
+[process.unc]
+kind = "rel_percent"
+total_rule = "quadrature"
+pdf = { down = 3.0, up = 3.0, correlation = "pdf_Higgs_ttH" }
+[process.unc.extra]
+thu = { down = 9.0, up = 6.0, correlation = "higgs_tth_thu" }
+"#,
+        |_| None,
+    )
+    .unwrap();
+    reg.mount(r5_style_pack).unwrap();
+
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ggF_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+
+[[sample]]
+name = "ggF_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+
+[[sample]]
+name = "VBF_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:vbf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_tautau"]
+
+[[sample]]
+name = "VBF_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@interim-2024:vbf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_tautau"]
+
+[[sample]]
+name = "ttH_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:tth"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_gamgam"]
+
+[[sample]]
+name = "WH_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:wh"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_4l"]
+
+[[sample]]
+name = "ZH_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:zh"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_zz"]
+
+[[sample]]
+name = "ggZH_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:ggzh"
+params = { m_h = 125.0 }
+
+[[sample]]
+name = "tHq_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:th_tchan"
+params = { m_h = 125.0 }
+
+[[sample]]
+name = "tHs_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:th_schan"
+params = { m_h = 125.0 }
+
+[[sample]]
+name = "tHW_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:twh"
+params = { m_h = 125.0 }
+
+[[sample]]
+name = "bbH_22"
+campaign = "Summer22"
+process = "r5-preset-test:bbh"
+
+[[sample]]
+name = "TT_22"
+campaign = "Summer22"
+process = "lhc-top:ttbar"
+
+[[sample]]
+name = "TT_22EE"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+
+[[sample]]
+name = "ST_tchan_22"
+campaign = "Summer22"
+process = "lhc-top:single_top_tchan"
+
+[[sample]]
+name = "ST_schan_22"
+campaign = "Summer22"
+process = "lhc-top:single_top_schan"
+
+[[sample]]
+name = "ST_tW_22"
+campaign = "Summer22"
+process = "lhc-top:single_top_tw"
+
+[[sample]]
+name = "ttZ_22"
+campaign = "Summer22"
+process = "lhc-top:ttz"
+
+[[sample]]
+name = "ttW_22"
+campaign = "Summer22"
+sqrt_s_tev = 13.0
+process = "lhc-top-rare:ttw"
+
+[[sample]]
+name = "VBF_r5_22"
+campaign = "Summer22"
+process = "r5-preset-test:vbf_r5"
+
+[[sample]]
+name = "ttH_r5_22"
+campaign = "Summer22"
+process = "r5-preset-test:tth_r5"
+
+[[sample]]
+name = "tttt_22"
+campaign = "Summer22"
+process = "lhc-top-rare:tttt"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    // 1. Default single-bin keeps `columns` empty and emits `xsec_pdf4lhc15` warning.
+    let default_opts = CombineOptions::new()
+        .with_bin_name("sr")
+        .with_signal_processes(vec!["ggF_22".into()]);
+    let exp_def = build_combine_from_lock(&lock, Some(&reg), &default_opts).unwrap();
+    assert!(exp_def.columns.is_empty());
+    let card_def = export_combine_datacard(&exp_def, &default_opts).unwrap();
+    assert!(card_def.contains("Note: xsec_pdf4lhc15"));
+
+    // 2. Multi-era + process_map + CmsRun3 preset: check every single mapped tag & pdf4lhc15 split.
+    let process_map = BTreeMap::from([
+        ("ggF_22".into(), "ggF".into()),
+        ("ggF_22EE".into(), "ggF".into()),
+        ("VBF_22".into(), "VBF".into()),
+        ("VBF_22EE".into(), "VBF".into()),
+        ("ttH_22".into(), "ttH".into()),
+        ("WH_22".into(), "WH".into()),
+        ("ZH_22".into(), "ZH".into()),
+        ("ggZH_22".into(), "ggZH".into()),
+        ("tHq_22".into(), "tHq".into()),
+        ("tHs_22".into(), "tHs".into()),
+        ("tHW_22".into(), "tHW".into()),
+        ("bbH_22".into(), "bbH".into()),
+        ("TT_22".into(), "ttbar".into()),
+        ("TT_22EE".into(), "ttbar".into()),
+        ("ST_tchan_22".into(), "ST_tchan".into()),
+        ("ST_schan_22".into(), "ST_schan".into()),
+        ("ST_tW_22".into(), "ST_tW".into()),
+        ("ttZ_22".into(), "ttZ".into()),
+        ("ttW_22".into(), "ttW".into()),
+        ("tttt_22".into(), "tttt".into()),
+        ("VBF_r5_22".into(), "VBF_r5".into()),
+        ("ttH_r5_22".into(), "ttH_r5".into()),
+    ]);
+    let cms_opts = CombineOptions::new()
+        .with_bin_name("sr")
+        .with_era_bins(true)
+        .with_process_map(process_map.clone())
+        .with_nuisance_preset(NuisancePreset::CmsRun3)
+        .with_signal_processes(vec!["ggF".into(), "VBF".into(), "ttH_22".into()]);
+
+    let exp_cms = build_combine_from_lock(&lock, Some(&reg), &cms_opts).unwrap();
+    assert_eq!(exp_cms.columns.len(), 22);
+    let nuis_cms: BTreeMap<&str, &hep_xsec::export::CombineNuisance> = exp_cms
+        .nuisances
+        .iter()
+        .map(|n| (n.name.as_str(), n))
+        .collect();
+
+    for expected in [
+        "QCDscale_ggH",
+        "QCDscale_qqH",
+        "QCDscale_VH",
+        "QCDscale_ggZH",
+        "QCDscale_ttH",
+        "QCDscale_tHq",
+        "QCDscale_tHq_schan",
+        "QCDscale_tHW",
+        "QCDscale_bbH",
+        "mb_bbH",
+        "QCDscale_ttbar",
+        "QCDscale_singletop_tchan",
+        "QCDscale_singletop_schan",
+        "QCDscale_singletop_tW",
+        "QCDscale_ttZ",
+        "QCDscale_ttW",
+        "QCDscale_tttt",
+        "pdf_Higgs_gg",
+        "pdf_Higgs_qqbar",
+        "pdf_Higgs_ttH",
+        "pdf_gg",
+        "pdf_qqbar",
+        "alpha_s",
+        "mtop_ttbar",
+        "BR_hbb",
+        "BR_htt",
+        "BR_hgg",
+        "BR_hzz",
+    ] {
+        assert!(
+            nuis_cms.contains_key(expected),
+            "CmsRun3 preset missing expected nuisance '{expected}'; got keys: {:?}",
+            nuis_cms.keys().collect::<Vec<_>>()
+        );
+    }
+    // No accidental `_2` disambiguation on unified preset names!
+    assert!(!nuis_cms.contains_key("QCDscale_VH_2"));
+    assert!(!nuis_cms.contains_key("BR_hzz_2"));
+    assert!(!nuis_cms.contains_key("pdf_Higgs_gg_2"));
+    assert!(!nuis_cms.contains_key("xsec_pdf4lhc15"));
+
+    // Verify WH + ZH unified onto QCDscale_VH, and br_h_to_4l + br_h_to_zz unified onto BR_hzz!
+    assert!(nuis_cms["QCDscale_VH"].effects.contains_key("WH_22"));
+    assert!(nuis_cms["QCDscale_VH"].effects.contains_key("ZH_22"));
+    assert!(nuis_cms["BR_hzz"].effects.contains_key("WH_22"));
+    assert!(nuis_cms["BR_hzz"].effects.contains_key("ZH_22"));
+
+    // Verify pdf4lhc15 split across ggF/ggZH/bbH -> pdf_Higgs_gg, VBF/WH/ZH -> pdf_Higgs_qqbar, ttH/tHq/tHs/tHW -> pdf_Higgs_ttH!
+    assert!(nuis_cms["pdf_Higgs_gg"].effects.contains_key("ggF_22"));
+    assert!(nuis_cms["pdf_Higgs_gg"].effects.contains_key("ggF_22EE"));
+    assert!(nuis_cms["pdf_Higgs_gg"].effects.contains_key("ggZH_22"));
+    assert!(nuis_cms["pdf_Higgs_gg"].effects.contains_key("bbH_22"));
+    assert!(!nuis_cms["pdf_Higgs_gg"].effects.contains_key("VBF_22"));
+    assert!(nuis_cms["pdf_Higgs_qqbar"].effects.contains_key("VBF_22"));
+    assert!(nuis_cms["pdf_Higgs_qqbar"].effects.contains_key("VBF_22EE"));
+    assert!(nuis_cms["pdf_Higgs_qqbar"].effects.contains_key("WH_22"));
+    assert!(nuis_cms["pdf_Higgs_qqbar"].effects.contains_key("ZH_22"));
+    assert!(nuis_cms["pdf_Higgs_qqbar"]
+        .effects
+        .contains_key("VBF_r5_22"));
+    assert!(nuis_cms["pdf_Higgs_ttH"].effects.contains_key("ttH_22"));
+    assert!(nuis_cms["pdf_Higgs_ttH"].effects.contains_key("ttH_r5_22"));
+    assert!(nuis_cms["pdf_Higgs_ttH"].effects.contains_key("tHq_22"));
+    assert!(nuis_cms["pdf_Higgs_ttH"].effects.contains_key("tHs_22"));
+    assert!(nuis_cms["pdf_Higgs_ttH"].effects.contains_key("tHW_22"));
+    assert!(nuis_cms["QCDscale_qqH"].effects.contains_key("VBF_22"));
+    assert!(nuis_cms["QCDscale_qqH"].effects.contains_key("VBF_r5_22"));
+    assert!(nuis_cms["QCDscale_ttH"].effects.contains_key("ttH_22"));
+    assert!(nuis_cms["QCDscale_ttH"].effects.contains_key("ttH_r5_22"));
+
+    let card_cms = export_combine_datacard(&exp_cms, &cms_opts).unwrap();
+    assert!(card_cms.contains("imax 2 number of channels"));
+    assert!(card_cms.contains("jmax 18 number of backgrounds")); // 19 distinct processes - 1
+    assert!(!card_cms.contains("Note: xsec_pdf4lhc15"));
+
+    // 3. Lhchwg preset + post-preset nuisance_rename matching preset name, default xsec_* name, and raw tag!
+    let lhchwg_opts = CombineOptions::new()
+        .with_bin_name("ch")
+        .with_era_bins(true)
+        .with_process_map(process_map.clone())
+        .with_nuisance_preset(NuisancePreset::Lhchwg)
+        .with_nuisance_rename(BTreeMap::from([
+            ("QCDscale_ttbar".into(), "theory_ttbar_scale".into()), // preset name
+            ("xsec_higgs_ggf_thu".into(), "theory_ggH_thu".into()), // default xsec_* name
+            ("m_top".into(), "CMS_mtop_172p5".into()),              // raw correlation tag
+        ]))
+        .with_nuisance_only(true);
+    let exp_lhc = build_combine_from_lock(&lock, Some(&reg), &lhchwg_opts).unwrap();
+    let lhc_names: BTreeSet<&str> = exp_lhc.nuisances.iter().map(|n| n.name.as_str()).collect();
+    assert!(lhc_names.contains("theory_ttbar_scale"));
+    assert!(lhc_names.contains("theory_ggH_thu"));
+    assert!(lhc_names.contains("CMS_mtop_172p5"));
+    assert!(lhc_names.contains("BR_hbb"));
+
+    // nuisance_only succeeds with empty signal_processes!
+    let card_nuis_only = export_combine_datacard(&exp_lhc, &lhchwg_opts).unwrap();
+    assert!(card_nuis_only.contains("# columns: "));
+    assert!(card_nuis_only.contains("(ch_Summer22,ggF)"));
+    assert!(card_nuis_only.contains("(ch_Summer22EE,ggF)"));
+    assert!(!card_nuis_only.contains("imax "));
+    assert!(!card_nuis_only.contains("observation"));
+    assert!(card_nuis_only.contains("theory_ttbar_scale"));
+    assert!(card_nuis_only.contains("theory_xsec group = "));
+
+    // 4. Ledger `era` takes precedence over `campaign` for `--era-bins`!
+    let lm = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Run3_2022preEE]
+lumi = 7.9804
+unit = "inv_fb"
+[eras.Run3_2022postEE]
+lumi = 26.6717
+unit = "inv_fb"
+
+[[sample]]
+name = "ggF_22"
+era = "Run3_2022preEE"
+sum_gen_weights = 5000000.0
+n_events_raw = 5000000
+
+[[sample]]
+name = "ggF_22EE"
+era = "Run3_2022postEE"
+sum_gen_weights = 5000000.0
+n_events_raw = 5000000
+
+[[sample]]
+name = "TT_22"
+era = "Run3_2022preEE"
+sum_gen_weights = 10000000.0
+n_events_raw = 10000000
+
+[[sample]]
+name = "TT_22EE"
+era = "Run3_2022postEE"
+sum_gen_weights = 10000000.0
+n_events_raw = 10000000
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+    let ledger = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+    let led_opts = CombineOptions::new()
+        .with_bin_name("sr")
+        .with_era_bins(true)
+        .with_process_map(BTreeMap::from([
+            ("ggF_22".into(), "ggF".into()),
+            ("ggF_22EE".into(), "ggF".into()),
+            ("TT_22".into(), "ttbar".into()),
+            ("TT_22EE".into(), "ttbar".into()),
+        ]))
+        .with_nuisance_preset(NuisancePreset::CmsRun3)
+        .with_signal_processes(vec!["ggF".into()]);
+    let exp_led = build_combine_from_ledger(&ledger, &led_opts).unwrap();
+    let bins: BTreeSet<&str> = exp_led.columns.iter().map(|c| c.bin.as_str()).collect();
+    assert_eq!(
+        bins,
+        BTreeSet::from(["sr_Run3_2022preEE", "sr_Run3_2022postEE"])
+    );
+
+    // 5. Error guards: collision, missing era, unknown signal, invalid process_map target.
+    assert!(matches!(
+        build_combine_from_lock(
+            &lock,
+            Some(&reg),
+            &CombineOptions::new().with_process_map(process_map)
+        ),
+        Err(XsecError::ExportError(_))
+    ));
+    let m_no_era = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+[[sample]]
+name = "TT_noera"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock_no_era = build_lock(&m_no_era, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+    assert!(matches!(
+        build_combine_from_lock(
+            &lock_no_era,
+            Some(&reg),
+            &CombineOptions::new().with_era_bins(true)
+        ),
+        Err(XsecError::ExportError(_))
+    ));
+    assert!(matches!(
+        build_combine_from_lock(
+            &lock_no_era,
+            Some(&reg),
+            &CombineOptions::new()
+                .with_process_map(BTreeMap::from([("TT_noera".into(), "123".into())]))
+        ),
+        Err(XsecError::ExportError(_))
+    ));
+}
+
+#[test]
+fn ledger_v03_mc_stat_and_input_digest_exports_csv_json_correctionlib() {
+    use hep_xsec::ledger::{compute_input_digest, NormLedger};
+
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "TT_22"
+campaign = "Summer22"
+process = "lhc-top:ttbar"
+
+[[sample]]
+name = "ggF_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.0 }
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    let lm = LedgerManifest::from_toml_str(&format!(
+        r#"
+schema = "xsec-ledger/0"
+lock_sha256 = "{}"
+[eras.Summer22]
+lumi = 7.9804
+unit = "inv_fb"
+
+[[sample]]
+name = "TT_22"
+sum_gen_weights = 2000000.0
+n_events_raw = 2500000
+
+[[sample]]
+name = "ggF_22"
+sum_gen_weights = 1000000.0
+n_events_raw = 1200000
+"#,
+        lock.lock_sha256
+    ))
+    .unwrap();
+    let base_ledger = build_ledger(&lm, &lock, Some(&reg), LedgerOptions::new())
+        .unwrap()
+        .ledger;
+
+    // 1. All samples carry sum_gen_weights_sq, mc_stat_yield, mc_stat_rel, input_digest.
+    let mut full_payload = base_ledger.payload.clone();
+    let mut tot_var = 0.0;
+    let tt_digest = compute_input_digest(&["/store/tt_1.root", "/store/tt_2.root"]);
+    let ggf_digest = compute_input_digest(&["/store/ggf_1.root"]);
+    for (name, s) in &mut full_payload.samples {
+        let sum_w2: f64 = if name == "TT_22" { 5.0e6 } else { 2.5e6 };
+        let mc_rel = sum_w2.sqrt() / s.sum_gen_weights.abs();
+        let mc_y = s.lumi_weight.weight().abs() * sum_w2.sqrt();
+        s.sum_gen_weights_sq = Some(sum_w2);
+        s.mc_stat_yield = Some(mc_y);
+        s.mc_stat_rel = Some(mc_rel);
+        s.input_digest = Some(if name == "TT_22" {
+            tt_digest.clone()
+        } else {
+            ggf_digest.clone()
+        });
+        tot_var += mc_y * mc_y;
+    }
+    full_payload.total_mc_stat_yield = Some(tot_var.sqrt());
+    let full_ledger = NormLedger::from_payload(full_payload.clone()).unwrap();
+
+    // CSV: uniform 11 columns with populated MC stat floats.
+    let csv_full = export_ledger_csv(&full_ledger).unwrap();
+    let lines: Vec<&str> = csv_full.lines().collect();
+    assert_eq!(
+        lines[0],
+        "sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel"
+    );
+    assert_eq!(lines.len(), 3);
+    for row in &lines[1..] {
+        let cols: Vec<&str> = row.split(',').collect();
+        assert_eq!(cols.len(), 11);
+        assert!(!cols[8].is_empty() && !cols[9].is_empty() && !cols[10].is_empty());
+        assert!(cols[8].contains('.') || cols[8].contains('e'));
+    }
+
+    // JSON: includes sum_gen_weights_sq, mc_stat_yield, mc_stat_rel, input_digest, total_mc_stat_yield.
+    let json_full = export_ledger_json(&full_ledger).unwrap();
+    let jval: Value = serde_json::from_str(&json_full).unwrap();
+    assert_rel_close(
+        "total_mc_stat_yield",
+        jval["payload"]["total_mc_stat_yield"].as_f64().unwrap(),
+        tot_var.sqrt(),
+        1e-12,
+    );
+    assert_eq!(
+        jval["payload"]["samples"]["TT_22"]["input_digest"].as_str(),
+        Some(tt_digest.as_str())
+    );
+    assert_eq!(
+        jval["payload"]["samples"]["ggF_22"]["input_digest"].as_str(),
+        Some(ggf_digest.as_str())
+    );
+    let reparsed = NormLedger::from_json_str(&json_full).unwrap();
+    assert_eq!(reparsed, full_ledger);
+
+    // correctionlib: emits 5th correction `mc_stat_rel` when ALL samples have it.
+    let cset_full_str = export_correctionlib_ledger(&full_ledger).unwrap();
+    let cset_full: Value = serde_json::from_str(&cset_full_str).unwrap();
+    assert_eq!(cset_full["corrections"].as_array().unwrap().len(), 5);
+    validate_correction_set_v2(&cset_full, "lumi_weight", &["sample", "variation"]);
+    validate_correction_set_v2(&cset_full, "lumi_weight_ratio", &["sample", "variation"]);
+    validate_correction_set_v2(&cset_full, "sum_gen_weights", &["sample"]);
+    validate_correction_set_v2(&cset_full, "n_events_raw", &["sample"]);
+    validate_correction_set_v2(&cset_full, "mc_stat_rel", &["sample"]);
+    for corr in cset_full["corrections"].as_array().unwrap() {
+        let d = corr["description"].as_str().unwrap();
+        assert!(!d.contains('[') && !d.contains(']'));
+    }
+    for sname in ["TT_22", "ggF_22"] {
+        assert_rel_close(
+            &format!("mc_stat_rel {sname}"),
+            eval_correction_v2(&cset_full, "mc_stat_rel", &[sname]).unwrap(),
+            full_ledger.payload.samples[sname].mc_stat_rel.unwrap(),
+            1e-12,
+        );
+    }
+
+    // 2. Partial mc_stat_rel (only TT_22 has it): CSV keeps 11 columns with empty cells for ggF_22;
+    //    correctionlib omits `mc_stat_rel` and keeps exact 4 corrections!
+    let mut partial_payload = full_payload;
+    let ggf_s = partial_payload.samples.get_mut("ggF_22").unwrap();
+    ggf_s.sum_gen_weights_sq = None;
+    ggf_s.mc_stat_yield = None;
+    ggf_s.mc_stat_rel = None;
+    partial_payload.total_mc_stat_yield = None;
+    let partial_ledger = NormLedger::from_payload(partial_payload).unwrap();
+
+    let csv_partial = export_ledger_csv(&partial_ledger).unwrap();
+    let p_lines: Vec<&str> = csv_partial.lines().collect();
+    assert_eq!(p_lines.len(), 3);
+    let ggf_row = p_lines.iter().find(|l| l.starts_with("ggF_22,")).unwrap();
+    assert!(ggf_row.ends_with(",,,"));
+
+    let cset_partial_str = export_correctionlib_ledger(&partial_ledger).unwrap();
+    let cset_partial: Value = serde_json::from_str(&cset_partial_str).unwrap();
+    let p_corrs = cset_partial["corrections"].as_array().unwrap();
+    assert_eq!(p_corrs.len(), 4);
+    assert!(!p_corrs.iter().any(|c| c["name"] == "mc_stat_rel"));
+}
+
+fn resolve_sibling_binary(
+    env_var: &str,
+    sibling_dir: &str,
+    bin_name: &str,
+) -> Option<std::path::PathBuf> {
+    if let Some(val) = std::env::var_os(env_var) {
+        if !val.is_empty() {
+            let p = std::path::PathBuf::from(val);
+            assert!(
+                p.is_file(),
+                "{env_var} was set to '{}', which does not exist as a file",
+                p.display()
+            );
+            return Some(p);
+        }
+    }
+    let candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join(sibling_dir)
+        .join("target/release")
+        .join(bin_name);
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn live_sibling_hep_combine_and_hep_fig_consumer_validation() {
+    use std::process::Command;
+
+    let combine_bin = resolve_sibling_binary("HEP_COMBINE_BIN", "hep-combine", "hep-combine");
+    let fig_bin = resolve_sibling_binary("HEP_FIG_BIN", "hep-fig", "hep-fig");
+    if combine_bin.is_none() && fig_bin.is_none() {
+        return;
+    }
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("hep-xsec-live-sibling-v03-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _guard = TempDirGuard(tmp_dir.clone());
+
+    let reg = bundled_registry().unwrap();
+    let manifest = AnalysisManifest::from_toml_str(
+        r#"
+schema = "xsec-analysis/0"
+[defaults]
+sqrt_s_tev = 13.6
+
+[[sample]]
+name = "ggF_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+
+[[sample]]
+name = "ggF_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@interim-2024:ggf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+
+[[sample]]
+name = "VBF_22EE"
+campaign = "Summer22EE"
+process = "lhc-higgs-wg@interim-2024:vbf"
+params = { m_h = 125.0 }
+br = ["lhc-higgs-wg@yr4:br_h_to_bb"]
+
+[[sample]]
+name = "WH_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:wh"
+params = { m_h = 125.0 }
+
+[[sample]]
+name = "ZH_22"
+campaign = "Summer22"
+process = "lhc-higgs-wg@interim-2024:zh"
+params = { m_h = 125.0 }
+
+[[sample]]
+name = "TT_22"
+campaign = "Summer22"
+process = "lhc-top:ttbar"
+
+[[sample]]
+name = "TT_22EE"
+campaign = "Summer22EE"
+process = "lhc-top:ttbar"
+"#,
+    )
+    .unwrap();
+    let lock = build_lock(&manifest, &reg, LockOptions::new())
+        .unwrap()
+        .lock;
+
+    if let Some(combine_path) = combine_bin {
+        let proc_map = BTreeMap::from([
+            ("ggF_22".into(), "ggF".into()),
+            ("ggF_22EE".into(), "ggF".into()),
+            ("VBF_22EE".into(), "VBF".into()),
+            ("WH_22".into(), "WH".into()),
+            ("ZH_22".into(), "ZH".into()),
+            ("TT_22".into(), "ttbar".into()),
+            ("TT_22EE".into(), "ttbar".into()),
+        ]);
+
+        let cases: Vec<(&str, CombineOptions, &str)> = vec![
+            (
+                "single_bin_default.txt",
+                CombineOptions::new()
+                    .with_bin_name("sr_hbb")
+                    .with_signal_processes(vec![
+                        "ggF_22".into(),
+                        "ggF_22EE".into(),
+                        "VBF_22EE".into(),
+                    ]),
+                "1 bins, 7 processes (3 signal)",
+            ),
+            (
+                "multi_era_default.txt",
+                CombineOptions::new()
+                    .with_bin_name("sr")
+                    .with_era_bins(true)
+                    .with_process_map(proc_map.clone())
+                    .with_signal_processes(vec!["ggF".into(), "VBF".into()]),
+                "2 bins, 5 processes (2 signal)",
+            ),
+            (
+                "multi_era_cms_run3.txt",
+                CombineOptions::new()
+                    .with_bin_name("sr")
+                    .with_era_bins(true)
+                    .with_process_map(proc_map.clone())
+                    .with_nuisance_preset(NuisancePreset::CmsRun3)
+                    .with_signal_processes(vec!["ggF".into(), "VBF".into()]),
+                "2 bins, 5 processes (2 signal)",
+            ),
+            (
+                "multi_era_lhchwg_renamed.txt",
+                CombineOptions::new()
+                    .with_bin_name("sr")
+                    .with_era_bins(true)
+                    .with_process_map(proc_map)
+                    .with_nuisance_preset(NuisancePreset::Lhchwg)
+                    .with_nuisance_rename(BTreeMap::from([(
+                        "QCDscale_ttbar".into(),
+                        "CMS_ttbar_scale".into(),
+                    )]))
+                    .with_signal_processes(vec!["ggF".into(), "VBF".into()]),
+                "2 bins, 5 processes (2 signal)",
+            ),
+        ];
+
+        for (filename, opts, expected_summary_frag) in cases {
+            let exp = build_combine_from_lock(&lock, Some(&reg), &opts).unwrap();
+            let card = export_combine_datacard(&exp, &opts).unwrap();
+            let card_path = tmp_dir.join(filename);
+            std::fs::write(&card_path, &card).unwrap();
+
+            let sum_out = Command::new(&combine_path)
+                .arg("summary")
+                .arg(&card_path)
+                .output()
+                .expect("failed to execute hep-combine summary");
+            let sum_stdout = String::from_utf8_lossy(&sum_out.stdout);
+            let sum_stderr = String::from_utf8_lossy(&sum_out.stderr);
+            assert!(
+                sum_out.status.success(),
+                "hep-combine summary failed on {filename}:\nstdout:\n{sum_stdout}\nstderr:\n{sum_stderr}\ncard:\n{card}"
+            );
+            assert!(
+                sum_stdout.contains(expected_summary_frag),
+                "hep-combine summary on {filename} expected '{expected_summary_frag}', got:\n{sum_stdout}"
+            );
+
+            let lint_out = Command::new(&combine_path)
+                .arg("lint")
+                .arg(&card_path)
+                .output()
+                .expect("failed to execute hep-combine lint");
+            let lint_stdout = String::from_utf8_lossy(&lint_out.stdout);
+            let lint_stderr = String::from_utf8_lossy(&lint_out.stderr);
+            assert!(
+                lint_out.status.success(),
+                "hep-combine lint failed on {filename}:\nstdout:\n{lint_stdout}\nstderr:\n{lint_stderr}\ncard:\n{card}"
+            );
+            assert!(
+                lint_stdout.contains("no findings"),
+                "hep-combine lint reported findings on {filename}:\n{lint_stdout}\ncard:\n{card}"
+            );
+
+            let val_out = Command::new(&combine_path)
+                .arg("validate")
+                .arg(&card_path)
+                .output()
+                .expect("failed to execute hep-combine validate");
+            let val_stdout = String::from_utf8_lossy(&val_out.stdout);
+            let val_stderr = String::from_utf8_lossy(&val_out.stderr);
+            assert!(
+                val_out.status.success(),
+                "hep-combine validate failed on {filename}:\nstdout:\n{val_stdout}\nstderr:\n{val_stderr}\ncard:\n{card}"
+            );
+            assert!(
+                val_stdout.contains("0 errors, 0 warnings"),
+                "hep-combine validate reported errors/warnings on {filename}:\n{val_stdout}\ncard:\n{card}"
+            );
+        }
+    }
+
+    if let Some(fig_path) = fig_bin {
+        let proc_spec = export_fig_process_curve(
+            &reg,
+            "lhc-higgs-wg@interim-2024:ggf",
+            SqrtSGeV::from_tev(13.6).unwrap(),
+            &BTreeMap::new(),
+            Some("m_h"),
+            &FigOptions::new().with_title("ggF 13.6 TeV"),
+        )
+        .unwrap();
+        let lock_spec = export_fig_lock(
+            &lock,
+            Some(&reg),
+            &FigOptions::new().with_title("Multi-era Lock Summary"),
+        )
+        .unwrap();
+
+        for (stem, spec_json) in [("proc_curve", proc_spec), ("lock_summary", lock_spec)] {
+            let spec_path = tmp_dir.join(format!("{stem}.json"));
+            let svg_path = tmp_dir.join(format!("{stem}.svg"));
+            std::fs::write(&spec_path, &spec_json).unwrap();
+
+            let fig_out = Command::new(&fig_path)
+                .arg("curve1d")
+                .arg(&spec_path)
+                .arg("--out")
+                .arg(&svg_path)
+                .output()
+                .expect("failed to execute hep-fig curve1d");
+            let fig_stdout = String::from_utf8_lossy(&fig_out.stdout);
+            let fig_stderr = String::from_utf8_lossy(&fig_out.stderr);
+            assert!(
+                fig_out.status.success(),
+                "hep-fig curve1d failed on {stem}:\nstdout:\n{fig_stdout}\nstderr:\n{fig_stderr}"
+            );
+            let svg = std::fs::read_to_string(&svg_path).expect("hep-fig did not write SVG output");
+            assert!(
+                svg.contains("<svg"),
+                "hep-fig SVG output for {stem} missing '<svg' tag (len={})",
+                svg.len()
+            );
+        }
+    }
 }

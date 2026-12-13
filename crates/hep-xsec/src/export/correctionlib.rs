@@ -518,6 +518,8 @@ pub fn export_correctionlib_lock(
 /// - `lumi_weight_ratio`: `(sample, variation) -> shifted_weight / nominal_weight` (when all nominal weights are non-zero)
 /// - `sum_gen_weights`: `(sample) -> sum_gen_weights` (pinned MC weight sum for consumer assertions)
 /// - `n_events_raw`: `(sample) -> n_events_raw` (pinned raw MC event count for consumer assertions)
+/// - `mc_stat_rel` (optional 5th correction): `(sample) -> mc_stat_rel`, emitted when every sample
+///   in the ledger carries `mc_stat_rel` (derived from `sum_gen_weights_sq`)
 pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
     ledger.verify_hash()?;
     if ledger.payload.samples.is_empty() {
@@ -572,8 +574,44 @@ pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
         })
         .collect();
 
+    let all_have_mc_stat_rel = ledger
+        .payload
+        .samples
+        .values()
+        .all(|sample| sample.mc_stat_rel.is_some());
+    let mc_stat_rel_items: Option<Vec<CategoryItem>> = if all_have_mc_stat_rel {
+        Some(
+            ledger
+                .payload
+                .samples
+                .iter()
+                .map(|(name, sample)| {
+                    let v = sample.mc_stat_rel.expect("checked all_have_mc_stat_rel");
+                    if !v.is_finite() || v < 0.0 {
+                        return Err(XsecError::InvalidValue {
+                            field: "mc_stat_rel",
+                            value: v,
+                            reason: "must be finite and >= 0",
+                        });
+                    }
+                    Ok(CategoryItem {
+                        key: name.clone(),
+                        value: ContentNode::Real(normalize_zero(v)),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+        )
+    } else {
+        None
+    };
+
+    let mc_stat_note = if mc_stat_rel_items.is_some() {
+        ", and mc_stat_rel exposes pinned relative MC statistical uncertainties"
+    } else {
+        ""
+    };
     let set_desc = format!(
-        "hep-xsec v{ver} normalization ledger weights (ledger_sha256={}, lock_sha256={}, packs=({packs_str})). Values in lumi_weight are absolute shifted per-event weights (lumi_weight_ratio gives multiplicative ratios to nominal); sum_gen_weights and n_events_raw expose pinned MC statistics for processor assertions. Do not stack total_up/total_down with individual nuisance components. Signed samples preserve sign via nominal * (1 + up) and nominal * (1 - down).",
+        "hep-xsec v{ver} normalization ledger weights (ledger_sha256={}, lock_sha256={}, packs=({packs_str})). Values in lumi_weight are absolute shifted per-event weights (lumi_weight_ratio gives multiplicative ratios to nominal); sum_gen_weights and n_events_raw expose pinned MC statistics for processor assertions{mc_stat_note}. Do not stack total_up/total_down with individual nuisance components. Signed samples preserve sign via nominal * (1 + up) and nominal * (1 - down).",
         ledger.ledger_sha256, ledger.payload.lock_sha256
     );
     let corr_desc = format!(
@@ -691,6 +729,33 @@ pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
             content: nraw_items,
         },
     });
+
+    if let Some(items) = mc_stat_rel_items {
+        corrections.push(Correction {
+            name: "mc_stat_rel".to_string(),
+            description: format!(
+                "Pinned relative MC statistical uncertainty (sqrt(sum w_i^2) / |sum w_i|) keyed by sample; hep-xsec v{ver}, ledger_sha256={}",
+                ledger.ledger_sha256
+            ),
+            version: 1,
+            inputs: vec![Variable {
+                name: "sample".to_string(),
+                var_type: "string",
+                description: "Sample name from hep-xsec normalization ledger".to_string(),
+            }],
+            output: Variable {
+                name: "mc_stat_rel".to_string(),
+                var_type: "real",
+                description: "Relative MC statistical uncertainty (sqrt(sum w_i^2) / |sum w_i|)"
+                    .to_string(),
+            },
+            data: CategoryNode {
+                nodetype: "category",
+                input: "sample".to_string(),
+                content: items,
+            },
+        });
+    }
 
     let set = CorrectionSet {
         schema_version: 2,
@@ -1012,7 +1077,7 @@ sqrt_s_tev = 13.6
 
 [[sample]]
 name = "ggF_off"
-process = "lhc-higgs-wg:ggf"
+process = "lhc-higgs-wg@interim-2024:ggf"
 params = { m_h = 125.045 }
 "#,
         )
@@ -1113,6 +1178,46 @@ params = { m_h = 125.045 }
         assert!(
             (corrs[3]["data"]["content"][0]["value"].as_f64().unwrap() - 1_500_000.0).abs() < 1e-12
         );
+
+        // When ALL samples have `mc_stat_rel`, emit optional 5th correction `mc_stat_rel`
+        // (Rich-safe description, no silent `default` key).
+        let mut with_mc_payload = ledger.payload.clone();
+        let s_tt = with_mc_payload.samples.get_mut("TT_22EE").unwrap();
+        s_tt.sum_gen_weights_sq = Some(1_000_000_000.0);
+        s_tt.mc_stat_yield = Some(923.6 * 26670.0 * (1_000_000_000.0_f64.sqrt() / 1_000_000.0));
+        s_tt.mc_stat_rel = Some(1_000_000_000.0_f64.sqrt() / 1_000_000.0);
+        let ledger_all_mc = NormLedger::from_payload(with_mc_payload.clone()).unwrap();
+        let out_mc = export_correctionlib_ledger(&ledger_all_mc).unwrap();
+        let v_mc: Value = serde_json::from_str(&out_mc).unwrap();
+        let corrs_mc = v_mc["corrections"].as_array().unwrap();
+        assert_eq!(corrs_mc.len(), 5);
+        assert_eq!(corrs_mc[4]["name"], "mc_stat_rel");
+        let mc_desc = corrs_mc[4]["description"].as_str().unwrap();
+        assert!(mc_desc.contains(&ledger_all_mc.ledger_sha256));
+        assert!(!mc_desc.contains('[') && !mc_desc.contains(']'));
+        assert!(corrs_mc[4]["data"].get("default").is_none());
+        assert_eq!(corrs_mc[4]["inputs"][0]["name"], "sample");
+        assert_eq!(corrs_mc[4]["output"]["name"], "mc_stat_rel");
+        assert!(
+            (corrs_mc[4]["data"]["content"][0]["value"].as_f64().unwrap()
+                - 1_000_000_000.0_f64.sqrt() / 1_000_000.0)
+                .abs()
+                < 1e-12
+        );
+
+        // When only a subset of samples carry `mc_stat_rel`, omit the 5th correction to keep 4 corrections.
+        let mut partial_payload = with_mc_payload;
+        let mut s2 = partial_payload.samples["TT_22EE"].clone();
+        s2.name = "TT_22".into();
+        s2.sum_gen_weights_sq = None;
+        s2.mc_stat_yield = None;
+        s2.mc_stat_rel = None;
+        partial_payload.samples.insert("TT_22".into(), s2);
+        partial_payload.total_expected_yield *= 2.0;
+        let ledger_partial = NormLedger::from_payload(partial_payload).unwrap();
+        let out_partial = export_correctionlib_ledger(&ledger_partial).unwrap();
+        let v_partial: Value = serde_json::from_str(&out_partial).unwrap();
+        assert_eq!(v_partial["corrections"].as_array().unwrap().len(), 4);
     }
 
     #[test]
