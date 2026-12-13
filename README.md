@@ -318,7 +318,7 @@ Key engineering invariants:
 
 ### Primary Physics Data Sources & Working Groups
 
-- **Particle Data Group (PDG):** Standard Model $W$, $Z$, top, and $\tau$ branching ratios in `pdg-br@2026` (`CC-BY-4.0`) from the *Review of Particle Physics* — S. Navas et al., *Phys. Rev. D* **110**, 030001 (2024) and F. Takahashi et al., *Int. J. Mod. Phys. A* **41**, 2630011 (2026) ([pdg.lbl.gov](https://pdg.lbl.gov/)).
+- **Particle Data Group (PDG):** Standard Model W, Z, top, and τ branching ratios in `pdg-br@2026` (`CC-BY-4.0`) from the *Review of Particle Physics* — S. Navas et al., *Phys. Rev. D* **110**, 030001 (2024) and F. Takahashi et al., *Int. J. Mod. Phys. A* **41**, 2630011 (2026) ([pdg.lbl.gov](https://pdg.lbl.gov/)).
 - **LHC Higgs Working Group (LHCHWG):**
   - **Report 5 (`lhc-higgs-wg@r5-2026`, `CC-BY-4.0`):** R. Hayes, A. Karlberg, B. Mistlberger, D. Moran et al., *Predictions for Inclusive Production Cross Sections of the Higgs Boson at the LHC and HL-LHC*, `LHCHWG-2026-005` / `arXiv:2611.26281v1` (19 Nov 2026; transcribed verbatim from the `CC-BY-4.0` arXiv LaTeX tables).
   - **CERN Yellow Report 4 (`lhc-higgs-wg@yr4`):** D. de Florian et al., *Handbook of LHC Higgs Cross Sections: 4*, `CERN-2017-002-M` / `arXiv:1610.07922` (`CC-BY-4.0`), plus the LHCHWG YR4 CERN TWiki (`twh`).
