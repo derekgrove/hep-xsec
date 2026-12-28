@@ -228,13 +228,13 @@ hep-xsec about
 hep-xsec explain lhc-top:ttbar --sqrt-s 13.6
 hep-xsec explain xsec.lock.json --all
 
-# Run all workspace unit tests, Phase-0 invariants, 7 public audit suites, and doctests
+# Run all workspace unit tests, Phase-0 invariants, 8 public audit suites, and doctests
 # (For air-gapped offline verification on a fresh clone, run `cargo fetch --locked` once first,
 #  then pass `--offline` to any `cargo test` / `cargo run` command below.)
 cargo test --workspace --all-targets --locked
 cargo test --doc --workspace --locked
 
-# Run all 7 flagship public verification & credibility suites directly
+# Run all 8 flagship public verification & credibility suites directly
 cargo test -p hep-xsec --test 'public_*' --locked
 
 # Verify per-source licenses, BibTeX LaTeX hygiene, derived BRs, 1-to-1 golden values+uncertainties, and < 1.5 MB cap
@@ -253,6 +253,7 @@ cargo test -p hep-xsec --features test-preserve-order --locked
 | [`public_bug_regressions.rs`](crates/hep-xsec/tests/public_bug_regressions.rs) | Hall-of-Fame LHC bug regression gallery: `1000×` HT-binned typos, `1,647×` missing Higgs BRs, `2×–10×` unmatched MLM/FxFx/CKKW LHE `XSECUP`, double-counted factors (`XS003`), stale/unused overrides (`XS006`/`XS007`), campaign prefix collisions (`Summer22` != `Summer22EE`), mixed PDF/`m_top` (`XS016`), `zh`+`ggzh` overlap (`XS014`), asymmetric HH `lnN` non-symmetrization & `down >= 1` refusal, edition/digest pinning, sub-MeV axes, future schema peeking, and tamper detection / `must_reskim`. |
 | [`public_ledger_reweight.rs`](crates/hep-xsec/tests/public_ledger_reweight.rs) | End-to-end `xsec-ledger/0` normalization ledger closure (`sum_s w_lumi * sumW == total_expected_yield`), `sum_gen_weights_sq` / `mc_stat_yield` / `mc_stat_rel` / `total_mc_stat_yield`, negative-weight `XS020`/`XS021` trap detection, Cauchy–Schwarz `n_eff <= n_events_raw` & `SignedInterference` policy enforcement, cross-sample correlated yield propagation, tamper/lock-mismatch checks, `input_digest` smart reweighting (`InputDigestChanged` hard block vs. safe `sum_gen_weights` update), `MatchMode::Dataset` alias-rename pairing, and dual-registry `explain` trees. |
 | [`public_ecosystem_exports.rs`](crates/hep-xsec/tests/public_ecosystem_exports.rs) | Pure-Rust `correctionlib` v2 (`CorrectionSet`) JSON round-trips for locks, ledgers (with optional `mc_stat_rel`), and reweight plans, multi-era `hep-combine` / CMS Combine / `pyhf` asymmetric `lnN` & datacard export (`--era-bins`, `--process-map`, `--nuisance-only`, `CmsRun3`/`Lhchwg` presets, `--rename-nuisance`, plus env-gated live `hep-combine` & `hep-fig` consumer validation), `hep-fig` `curve1d` theory-band specs, PDG Rule-354 LaTeX rounding + `--provenance-appendix` citation consistency, and off-node `audit` resolution. |
+| [`public_adversarial_inputs.rs`](crates/hep-xsec/tests/public_adversarial_inputs.rs) | Hostile and malformed inputs: randomly damaged locks, ledgers, plans, manifests, CSV, JSON, SUSY-WG, XSDB, PMG, and GenXSecAnalyzer files never panic, any single changed value of a sealed document is detected, duplicate / `NaN` / infinite grid nodes and scattered N-D points are refused, PCHIP agrees with SciPy to `1e-12`, correlated shifts of opposite sign cancel, unit conversions report overflow and underflow, and the CLI refuses impossible arguments. |
 | [`public_repo_hygiene.rs`](crates/hep-xsec/tests/public_repo_hygiene.rs) | Full official `LICENSES/` texts + `NOTICE` attributions (PDG 2026, LHCHWG Report 5 / YR4 / interim-2024, LHCTopWG, `ATL-PHYS-PUB-2025-035`, `Buonocore:2023ljm`, `vanBeekveld:2025ghw`), `< 1.5 MB` uncompressed data cap, zero internal paths or private emails in public assets and all 6 JSON schemas, `#![forbid(unsafe_code)]` with zero `unsafe` blocks across all crates, and zero `std::fs`/`SystemTime`/`std::net` in core `hep-xsec` library modules. |
 
 ---

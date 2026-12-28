@@ -265,7 +265,7 @@ and their 1-to-1 golden transcription & derivation ledgers (`provenance/golden_v
 
 ## 6. Public Verification & Credibility Test Suites
 
-In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships seven standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:
+In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` ships eight standalone public audit suites readable and runnable by any physicist or Analysis Review Committee (ARC) referee:
 
 | Test Suite | Audit Coverage |
 | :--- | :--- |
@@ -275,6 +275,7 @@ In addition to unit tests and `phase0_invariants.rs`, `crates/hep-xsec/tests/` s
 | `public_bug_regressions.rs` | Hall-of-Fame LHC bug regression gallery: `1000x` HT-binned typos (`check_table_str` + `XS008`/`XS011`/`XS013`), `1,647x` missing Higgs BRs, `2x–10x` matched LHE `XSECUP` (`XS009`), double-counting matrix (`XS003`), stale/unused overrides (`XS006`/`XS007`), campaign prefix collisions, mixed PDF/`m_top` (`XS016`), asymmetric HH `lnN` non-symmetrization, canonical hash & `must_reskim`, plus `XS012`/`XS014` (`zh`+`ggzh` overlap)/`XS017`/`XS018`/`XS019`. |
 | `public_ledger_reweight.rs` | Normalization ledger (`xsec-ledger/0`) & safe reweighting (`xsec-reweight/0`) audit: exact yield closure (`sum_s w_lumi * sum_gen_weights == total_expected_yield`), `sum_gen_weights_sq` / `mc_stat_yield` / `mc_stat_rel` / `total_mc_stat_yield` and `explain_mc_stat`, negative-weight trap guards (`XS020` default-deny & `XS021` default-warn), Cauchy–Schwarz `n_eff <= n_events_raw` and `SignedInterference` policy enforcement, cross-sample correlated yield propagation, lock-digest/tamper verification, `input_digest` smart reweighting (`InputDigestChanged` hard block vs. safe `sum_gen_weights` fix), `MatchMode::Dataset` alias-rename pairing, and dual-registry `explain` trees. |
 | `public_ecosystem_exports.rs` | Ecosystem exporter & LaTeX Phase-2 audit: pure-Rust `correctionlib` schema v2 (`CorrectionSet`) JSON round-trips for locks, ledgers (with optional `mc_stat_rel`), and reweight plans, multi-era `hep-combine` / CMS Combine / `pyhf` datacards (`--era-bins`, `--process-map`, `--nuisance-only`, `CmsRun3`/`Lhchwg` presets, `--rename-nuisance`, plus env-gated live `hep-combine`/`hep-fig` consumer validation), `hep-fig` `curve1d` theory-band JSON specs, PDG Rule-354 LaTeX rounding + `--provenance-appendix` `\cite{...}` consistency, and off-node `audit` table resolution. |
+| `public_adversarial_inputs.rs` | Hostile and malformed inputs: randomly damaged locks, ledgers, plans, manifests, CSV, JSON, SUSY-WG, XSDB, PMG, and GenXSecAnalyzer files never panic, any single changed value of a sealed document is detected, duplicate / `NaN` / infinite grid nodes and scattered N-D points are refused, PCHIP agrees with SciPy to `1e-12`, correlated shifts of opposite sign cancel, unit conversions report overflow and underflow, and the CLI refuses impossible arguments. |
 | `public_repo_hygiene.rs` | Full official `LICENSES/` + `NOTICE` primary working-group attributions, `< 1.5 MB` uncompressed data cap, zero internal strings or private emails across public assets and all 6 JSON schemas, `#![forbid(unsafe_code)]` with zero `unsafe` constructs across all Rust crates, and zero `std::fs`/`SystemTime`/`std::net` in `hep-xsec` core library modules (including `ledger`, `reweight`, and all exporters). |
 
 ## 7. Independent Verification Commands
@@ -293,7 +294,7 @@ hep-xsec explain lhc-top:ttbar --sqrt-s 13.6
 hep-xsec explain pdg-br:w_to_lnu
 hep-xsec explain xsec.lock.json --all
 
-# 3. Run all 7 flagship public verification & credibility suites (~0.1 s):
+# 3. Run all 8 flagship public verification & credibility suites (under 1 s):
 cargo test --locked -p hep-xsec --test 'public_*'
 
 # 4. Verify per-source licenses, BibTeX LaTeX hygiene, derived BR recomputation,
@@ -307,7 +308,7 @@ cargo run --locked -p xtask -- generate-schemas --check
 cargo run --locked -p xtask -- verification-report
 
 # 7. Run the complete workspace test suite (unit tests, Phase-0 invariants,
-#    all 7 public audit suites, xtask checks, and runnable Rust doctests):
+#    all 8 public audit suites, xtask checks, and runnable Rust doctests):
 cargo test --locked --workspace --all-targets
 cargo test --locked --doc --workspace
 

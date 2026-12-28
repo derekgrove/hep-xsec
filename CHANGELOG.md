@@ -5,6 +5,24 @@ All notable changes to `hep-xsec` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Internal restructuring, same results.** The CLI, lock, ledger, reweight, provenance, importer, and exporter code and the Python bindings are split into smaller modules that share one implementation of each rule. Lockfiles, digests, exports, and explain reports are byte-for-byte unchanged, and no public Rust or Python name was removed or changed.
+- **Faster:** reading a lockfile, ledger, or reweight plan (1.5 to 2.2 times), interpolated branching ratios (2.2 times), BibTeX export and lock diffs (1.7 times), and correctionlib export (1.4 times).
+- Python warnings raised by `sum_processes` now point at the calling line.
+
+### Added
+- `as_str` on `AxisScale`, `DerivedOp`, `EwOrder`, `IncludeKind`, `LintLevel`, `MatchingScheme`, `QcdOrder`, `ResumOrder`, `ReweightKind`, `ReweightStatus`, `SignedNormPolicy`, `SourceKind`, `SupersessionScope`, `SusyWgFormat`, `TableAuditStatus`, `TotalRule`, and `UncKind`; `Display` for `ReskimReason`; and `From<&LockedFactors>` for `ExportFactors`.
+- `public_adversarial_inputs.rs` and `python/tests/test_adversarial_inputs.py`: damaged documents, impossible grids, degenerate uncertainties, unit overflow, and tamper detection.
+
+### Fixed
+- `TheoryUnc::sum_processes` dropped an uncertainty when the name it chose for a split component was already in use. The component now gets a numbered name, and the total includes it.
+- A linear table of scattered N-D points tried to allocate the full tensor grid and aborted the process. More than 16,777,216 cells is now an error that suggests `interp = "none"`.
+- A rectilinear grid without points was accepted; it is now an error.
+- A digest containing multi-byte characters caused a panic when it was shortened for a message.
+- BibTeX titles with a combining accent next to a brace were written with unbalanced braces.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

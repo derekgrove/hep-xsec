@@ -14,6 +14,10 @@ use crate::units::{CrossSection, XsecUnit};
 /// Maximum dimensionality for N-D rectilinear multilinear interpolation (RFC Decision 4.8).
 pub const MAX_RECTILINEAR_DIMS: usize = 6;
 
+/// Most cells that a grid may span, so that scattered points cannot exhaust memory: `n` points
+/// that share no coordinate span `n^d` cells.
+const MAX_TENSOR_CELLS: usize = 1 << 24;
+
 /// Full tensor-product N-D rectilinear grid (`2 <= N <= 6`) with multilinear interpolation in transformed coordinates.
 ///
 /// Exact node hits return the tabulated datum bit-for-bit; missing cell corners return `OutOfSupport`.
@@ -80,9 +84,17 @@ impl RectilinearGrid {
                     reason: format!("log-scaled axis cannot contain coordinate {}", xs[0]),
                 });
             }
-            total_cells = total_cells
-                .checked_mul(xs.len())
-                .ok_or_else(|| XsecError::pack(process_name, "tensor grid size overflow"))?;
+            total_cells = total_cells.saturating_mul(xs.len());
+            if total_cells > MAX_TENSOR_CELLS {
+                return Err(XsecError::pack(
+                    process_name,
+                    format!(
+                        "{} points span a tensor grid of more than {MAX_TENSOR_CELLS} cells; \
+                         tabulate scattered points with interp = \"none\"",
+                        points.len()
+                    ),
+                ));
+            }
             axis_us.push(xs.iter().map(|&x| axis.scale.transform(x)).collect());
             axis_nodes.push(xs);
         }
