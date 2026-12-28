@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, XsecError};
-use crate::units::CrossSection;
+use crate::provenance::{Derivation, UncDerivation};
+use crate::units::{CrossSection, XsecUnit};
 
 /// Asymmetric relative uncertainty with non-negative magnitudes.
 ///
@@ -209,37 +210,34 @@ impl TheoryUnc {
     }
 
     pub fn validate(&self) -> Result<()> {
+        let invalid = |reason: String| Err(XsecError::InvalidUncertainty(reason));
         for (name, c) in &self.components {
             if !c.down.is_finite() || c.down < 0.0 || !c.up.is_finite() || c.up < 0.0 {
-                return Err(XsecError::InvalidUncertainty(format!(
+                return invalid(format!(
                     "component '{name}' has invalid bounds (down={}, up={})",
                     c.down, c.up
-                )));
+                ));
             }
-            if let Some(tag) = &c.correlation {
-                if tag.trim().is_empty() {
-                    return Err(XsecError::InvalidUncertainty(format!(
-                        "component '{name}' has an empty or whitespace-only correlation tag"
-                    )));
-                }
+            if c.correlation
+                .as_ref()
+                .is_some_and(|tag| tag.trim().is_empty())
+            {
+                return invalid(format!(
+                    "component '{name}' has an empty or whitespace-only correlation tag"
+                ));
             }
         }
         if let Some(gt) = self.given_total {
             AsymRel::new(gt.down, gt.up)?;
+        } else if self.total_rule == TotalRule::Given {
+            return invalid("total_rule = 'given' requires a non-empty given_total".to_string());
         }
-        if self.total_rule == TotalRule::Given && self.given_total.is_none() {
-            return Err(XsecError::InvalidUncertainty(
-                "total_rule = 'given' requires a non-empty given_total".to_string(),
-            ));
-        }
-        let has_pdf = self.components.contains_key("pdf");
-        let has_alphas = self.components.contains_key("alphas");
-        let has_pdf_alphas = self.components.contains_key("pdf_alphas");
-        if has_pdf_alphas && (has_pdf || has_alphas) {
-            return Err(XsecError::InvalidUncertainty(
+        let declares = |name| self.components.contains_key(name);
+        if declares("pdf_alphas") && (declares("pdf") || declares("alphas")) {
+            return invalid(
                 "cannot declare 'pdf_alphas' alongside separate 'pdf' or 'alphas' components"
                     .to_string(),
-            ));
+            );
         }
         Ok(())
     }
@@ -247,42 +245,18 @@ impl TheoryUnc {
     /// Compute the total relative uncertainty according to this record's declared `total_rule`.
     pub fn total(&self) -> Result<AsymRel> {
         self.validate()?;
-        match self.total_rule {
-            TotalRule::Given => self.given_total.ok_or_else(|| {
-                XsecError::InvalidUncertainty("missing given_total for total_rule=given".into())
-            }),
-            TotalRule::Quadrature => {
-                let mut sum_dn2 = 0.0;
-                let mut sum_up2 = 0.0;
-                for c in self.components.values() {
-                    sum_dn2 += c.down * c.down;
-                    sum_up2 += c.up * c.up;
-                }
-                AsymRel::new(libm::sqrt(sum_dn2), libm::sqrt(sum_up2))
+        let shifts = self.components.values().map(|c| Shift::new(c.down, c.up));
+        let total = match self.total_rule {
+            TotalRule::Given => {
+                return self.given_total.ok_or_else(|| {
+                    XsecError::InvalidUncertainty("missing given_total for total_rule=given".into())
+                })
             }
-            TotalRule::Linear => {
-                let mut sum_dn = 0.0;
-                let mut sum_up = 0.0;
-                for c in self.components.values() {
-                    sum_dn += c.down;
-                    sum_up += c.up;
-                }
-                AsymRel::new(sum_dn, sum_up)
-            }
-            TotalRule::Envelope => {
-                let mut max_dn: f64 = 0.0;
-                let mut max_up: f64 = 0.0;
-                for c in self.components.values() {
-                    if c.down > max_dn {
-                        max_dn = c.down;
-                    }
-                    if c.up > max_up {
-                        max_up = c.up;
-                    }
-                }
-                AsymRel::new(max_dn, max_up)
-            }
-        }
+            TotalRule::Quadrature => shifts.fold(Shift::ZERO, Shift::plus_squared).sqrt(),
+            TotalRule::Linear => shifts.fold(Shift::ZERO, Shift::plus),
+            TotalRule::Envelope => shifts.fold(Shift::ZERO, Shift::max),
+        };
+        AsymRel::new(total.down, total.up)
     }
 
     pub fn to_combine_lnn(&self) -> Result<(f64, f64)> {
@@ -308,13 +282,15 @@ impl TheoryUnc {
             .given_total
             .map(|gt| AsymRel::new(gt.down * factor, gt.up * factor))
             .transpose()?;
-        let mut components = BTreeMap::new();
-        for (k, c) in &self.components {
-            components.insert(
-                k.clone(),
-                UncComponent::new(c.down * factor, c.up * factor, c.correlation.clone())?,
-            );
-        }
+        let components = self
+            .components
+            .iter()
+            .map(|(name, c)| {
+                let scaled =
+                    UncComponent::new(c.down * factor, c.up * factor, c.correlation.clone())?;
+                Ok((name.clone(), scaled))
+            })
+            .collect::<Result<_>>()?;
         TheoryUnc::new(self.total_rule, given_total, components)
     }
 
@@ -338,431 +314,20 @@ impl TheoryUnc {
         terms: &[ProcessSumTerm<'_>],
         declared_cross_pack_tags: &BTreeSet<String>,
     ) -> Result<(CrossSection, TheoryUnc)> {
-        if terms.is_empty() {
-            return Err(XsecError::InvalidUncertainty(
-                "cannot sum an empty list of processes".to_string(),
-            ));
-        }
-
-        let mut total_xsec = terms[0].xsec;
-        for term in &terms[1..] {
-            total_xsec = total_xsec.checked_add(term.xsec)?;
-        }
+        let (first, rest) = terms.split_first().ok_or_else(|| {
+            XsecError::InvalidUncertainty("cannot sum an empty list of processes".to_string())
+        })?;
+        let total_xsec = rest
+            .iter()
+            .try_fold(first.xsec, |sum, term| sum.checked_add(term.xsec))?;
         let total_pb = total_xsec.pb().abs();
         if total_pb == 0.0 {
             return Err(XsecError::InvalidUncertainty(
                 "summed cross section is zero; cannot normalize relative uncertainties".to_string(),
             ));
         }
-
-        let any_has_pdf_alphas = terms
-            .iter()
-            .any(|t| t.unc.components.contains_key("pdf_alphas"));
-        let any_has_split_pdf = terms.iter().any(|t| {
-            t.unc.components.contains_key("pdf") || t.unc.components.contains_key("alphas")
-        });
-        let coalesce_pdf_alphas = any_has_pdf_alphas && any_has_split_pdf;
-
-        struct NormalizedTerm {
-            xsec_pb: f64,
-            total_rule: TotalRule,
-            term_total: AsymRel,
-            quadrature_exact: bool,
-            components: BTreeMap<String, UncComponent>,
-        }
-
-        let unique_packs: BTreeSet<&str> = terms.iter().map(|t| t.pack_id).collect();
-        let cross_pack = unique_packs.len() > 1;
-        let first_pack = terms[0].pack_id;
-
-        let mut norm_terms = Vec::with_capacity(terms.len());
-        for term in terms {
-            let term_total = term.unc.total()?;
-            let mut comps = term.unc.components.clone();
-            let mut quadrature_exact = term.unc.total_rule == TotalRule::Quadrature;
-
-            // (a) Fold empty-component `TotalRule::Given` terms into an explicit untagged `"total"` component.
-            if term.unc.total_rule == TotalRule::Given && comps.is_empty() {
-                if term_total.down > 0.0 || term_total.up > 0.0 {
-                    comps.insert(
-                        "total".to_string(),
-                        UncComponent::new(term_total.down, term_total.up, None)?,
-                    );
-                }
-                quadrature_exact = true;
-            }
-
-            // (b) Cross-pack correlation safety check BEFORE coalescing `pdf`/`alphas` into
-            // `pdf_alphas` so an untagged `alphas` can never piggyback on `pdf`'s tag.
-            if cross_pack {
-                for (comp_name, comp) in &comps {
-                    let declared = comp.correlation.is_some()
-                        || declared_cross_pack_tags.contains(comp_name)
-                        || (coalesce_pdf_alphas
-                            && matches!(comp_name.as_str(), "pdf" | "alphas")
-                            && declared_cross_pack_tags.contains("pdf_alphas"));
-                    if !declared {
-                        let other = unique_packs
-                            .iter()
-                            .copied()
-                            .find(|&p| p != term.pack_id)
-                            .unwrap_or(first_pack);
-                        return Err(XsecError::UncorrelatedCrossPackSum {
-                            left_pack: term.pack_id.to_string(),
-                            right_pack: other.to_string(),
-                            component: comp_name.clone(),
-                        });
-                    }
-                }
-            }
-
-            // (c) Coalesce `pdf`/`alphas` into `pdf_alphas` when mixed across terms.
-            // Only preserve a correlation tag when both agree (or only one of the two exists) —
-            // never promote an untagged or differently-tagged `alphas` to `pdf`'s tag.
-            if coalesce_pdf_alphas && !comps.contains_key("pdf_alphas") {
-                let pdf_opt = comps.remove("pdf");
-                let alphas_opt = comps.remove("alphas");
-                if pdf_opt.is_some() || alphas_opt.is_some() {
-                    let corr = match (&pdf_opt, &alphas_opt) {
-                        (Some(p), Some(a)) => {
-                            if p.correlation == a.correlation {
-                                p.correlation.clone()
-                            } else {
-                                None
-                            }
-                        }
-                        (Some(p), None) => p.correlation.clone(),
-                        (None, Some(a)) => a.correlation.clone(),
-                        (None, None) => None,
-                    };
-                    let (pd, pu) = match pdf_opt {
-                        Some(c) => (c.down, c.up),
-                        None => (0.0, 0.0),
-                    };
-                    let (ad, au) = match alphas_opt {
-                        Some(c) => (c.down, c.up),
-                        None => (0.0, 0.0),
-                    };
-                    let (dn, up) = match term.unc.total_rule {
-                        TotalRule::Linear => (pd + ad, pu + au),
-                        TotalRule::Envelope => (pd.max(ad), pu.max(au)),
-                        TotalRule::Quadrature | TotalRule::Given => {
-                            (libm::sqrt(pd * pd + ad * ad), libm::sqrt(pu * pu + au * au))
-                        }
-                    };
-                    comps.insert("pdf_alphas".to_string(), UncComponent::new(dn, up, corr)?);
-                }
-            }
-
-            norm_terms.push(NormalizedTerm {
-                xsec_pb: term.xsec.pb(),
-                total_rule: term.unc.total_rule,
-                term_total,
-                quadrature_exact,
-                components: comps,
-            });
-        }
-
-        // Aggregate per component name using SIGNED `xsec_pb` so correlated opposite-sign
-        // interference terms cancel linearly within each correlation tag:
-        //   Some(tag) -> sum signed `xsec_pb * rel` linearly
-        //   None      -> each term is an independent quadrature group
-        // Then combine distinct correlation groups in quadrature.
-        let mut all_names: BTreeSet<String> = BTreeSet::new();
-        let mut tag_comp_names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        let mut tag_term_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for nt in &norm_terms {
-            let mut seen_in_term: BTreeSet<&str> = BTreeSet::new();
-            for (name, comp) in &nt.components {
-                all_names.insert(name.clone());
-                if let Some(tag) = &comp.correlation {
-                    tag_comp_names
-                        .entry(tag.clone())
-                        .or_default()
-                        .insert(name.clone());
-                    if seen_in_term.insert(tag.as_str()) {
-                        *tag_term_counts.entry(tag.clone()).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-        let has_cross_name_tag = tag_comp_names.values().any(|names| names.len() > 1);
-        let multi_term_tags: BTreeSet<String> = tag_term_counts
-            .into_iter()
-            .filter_map(|(tag, cnt)| (cnt > 1).then_some(tag))
-            .collect();
-
-        let mut combined_components = BTreeMap::new();
-        let mut any_split_component = false;
-        for name in &all_names {
-            let mut tagged_signed: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-            let mut untagged_signed: Vec<(f64, f64)> = Vec::new();
-
-            for nt in &norm_terms {
-                if let Some(comp) = nt.components.get(name) {
-                    let signed_dn = nt.xsec_pb * comp.down;
-                    let signed_up = nt.xsec_pb * comp.up;
-                    match &comp.correlation {
-                        Some(tag) => {
-                            let entry = tagged_signed.entry(tag.clone()).or_insert((0.0, 0.0));
-                            entry.0 += signed_dn;
-                            entry.1 += signed_up;
-                        }
-                        None => {
-                            untagged_signed.push((signed_dn, signed_up));
-                        }
-                    }
-                }
-            }
-
-            if tagged_signed.len() <= 1 && (tagged_signed.is_empty() || untagged_signed.is_empty())
-            {
-                // Single tag or purely untagged: preserve component key directly.
-                let (dn, up, preserved_tag) =
-                    if let Some((tag, (d, u))) = tagged_signed.into_iter().next() {
-                        (d.abs(), u.abs(), Some(tag))
-                    } else {
-                        let mut dn2 = 0.0;
-                        let mut up2 = 0.0;
-                        for (d, u) in &untagged_signed {
-                            dn2 += d * d;
-                            up2 += u * u;
-                        }
-                        (libm::sqrt(dn2), libm::sqrt(up2), None)
-                    };
-                combined_components.insert(
-                    name.clone(),
-                    UncComponent::new(dn / total_pb, up / total_pb, preserved_tag)?,
-                );
-            } else {
-                // Mixed correlation tags (or tagged + untagged) under the same component name:
-                // aggregate per `(name, tag)` so every correlation tag survives into downstream
-                // ledger/Combine/correctionlib exports without collapsing into an opaque residual.
-                any_split_component = true;
-                for (tag, (d, u)) in tagged_signed {
-                    let base_key = format!("{name}__{}", sanitize_nuisance_token(&tag));
-                    let mut key = base_key.clone();
-                    let mut suffix = 2usize;
-                    while combined_components.contains_key(&key) {
-                        key = format!("{base_key}_{suffix}");
-                        suffix += 1;
-                    }
-                    combined_components.insert(
-                        key,
-                        UncComponent::new(d.abs() / total_pb, u.abs() / total_pb, Some(tag))?,
-                    );
-                }
-                if !untagged_signed.is_empty() {
-                    let mut dn2 = 0.0;
-                    let mut up2 = 0.0;
-                    for (d, u) in &untagged_signed {
-                        dn2 += d * d;
-                        up2 += u * u;
-                    }
-                    let mut key = name.clone();
-                    if combined_components.contains_key(&key) {
-                        key = format!("{name}__untagged");
-                        let mut suffix = 2usize;
-                        while combined_components.contains_key(&key) {
-                            key = format!("{name}__untagged_{suffix}");
-                            suffix += 1;
-                        }
-                    }
-                    combined_components.insert(
-                        key,
-                        UncComponent::new(
-                            libm::sqrt(dn2) / total_pb,
-                            libm::sqrt(up2) / total_pb,
-                            None,
-                        )?,
-                    );
-                }
-            }
-        }
-
-        // Global per-tag signed shifts across all terms & components (for Envelope, Linear with
-        // cross-name tags, and ensuring any combined total dominates every single nuisance tag).
-        let mut all_tag_signed: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-        for nt in &norm_terms {
-            for comp in nt.components.values() {
-                if let Some(tag) = &comp.correlation {
-                    let e = all_tag_signed.entry(tag.clone()).or_insert((0.0, 0.0));
-                    e.0 += nt.xsec_pb * comp.down;
-                    e.1 += nt.xsec_pb * comp.up;
-                }
-            }
-        }
-        let max_tag_dn = all_tag_signed
-            .values()
-            .map(|(d, _)| d.abs())
-            .fold(0.0_f64, f64::max);
-        let max_tag_up = all_tag_signed
-            .values()
-            .map(|(_, u)| u.abs())
-            .fold(0.0_f64, f64::max);
-
-        // (d) Preserve exact combination rule semantics:
-        // - All Linear -> Linear (or exact Given if a correlation tag spans distinct component names)
-        // - All Envelope -> Envelope (or exact Given if cross-name tags / distinct untagged names)
-        // - All Quadrature (including folded empty-component Given, without cross-name tags) -> Quadrature
-        // - Mixed rules / component-bearing Given -> Given with signed cross-term covariances
-        //   (never clamping individual signed covariances and never injecting inactive Envelope terms).
-        let active_rules: Vec<TotalRule> = norm_terms
-            .iter()
-            .filter(|t| {
-                t.term_total.down > 0.0 || t.term_total.up > 0.0 || !t.components.is_empty()
-            })
-            .map(|t| t.total_rule)
-            .collect();
-        let all_linear = if active_rules.is_empty() {
-            norm_terms.iter().all(|t| t.total_rule == TotalRule::Linear)
-        } else {
-            active_rules.iter().all(|&r| r == TotalRule::Linear)
-        };
-        let all_envelope =
-            !active_rules.is_empty() && active_rules.iter().all(|&r| r == TotalRule::Envelope);
-        let all_quad_exact = norm_terms.iter().all(|t| t.quadrature_exact) && !has_cross_name_tag;
-
-        let unc = if all_linear && !has_cross_name_tag && !any_split_component {
-            TheoryUnc::new(TotalRule::Linear, None, combined_components)?
-        } else if all_linear {
-            let mut lin_dn: f64 = all_tag_signed.values().map(|(d, _)| d.abs()).sum();
-            let mut lin_up: f64 = all_tag_signed.values().map(|(_, u)| u.abs()).sum();
-            let mut untagged_dn2 = 0.0_f64;
-            let mut untagged_up2 = 0.0_f64;
-            for nt in &norm_terms {
-                let mut u_dn = 0.0_f64;
-                let mut u_up = 0.0_f64;
-                for comp in nt.components.values() {
-                    if comp.correlation.is_none() {
-                        u_dn += nt.xsec_pb * comp.down;
-                        u_up += nt.xsec_pb * comp.up;
-                    }
-                }
-                untagged_dn2 += u_dn * u_dn;
-                untagged_up2 += u_up * u_up;
-            }
-            lin_dn += libm::sqrt(untagged_dn2);
-            lin_up += libm::sqrt(untagged_up2);
-            let given = AsymRel::new(lin_dn / total_pb, lin_up / total_pb)?;
-            TheoryUnc::new(TotalRule::Given, Some(given), combined_components)?
-        } else if all_envelope {
-            // Exact envelope over correlated nuisance groups + quadrature of per-term untagged envelopes.
-            let mut untagged_dn2 = 0.0_f64;
-            let mut untagged_up2 = 0.0_f64;
-            for nt in &norm_terms {
-                let mut u_dn = 0.0_f64;
-                let mut u_up = 0.0_f64;
-                for comp in nt.components.values() {
-                    if comp.correlation.is_none() {
-                        u_dn = u_dn.max((nt.xsec_pb * comp.down).abs());
-                        u_up = u_up.max((nt.xsec_pb * comp.up).abs());
-                    }
-                }
-                untagged_dn2 += u_dn * u_dn;
-                untagged_up2 += u_up * u_up;
-            }
-            let env_dn_rel = max_tag_dn.max(libm::sqrt(untagged_dn2)) / total_pb;
-            let env_up_rel = max_tag_up.max(libm::sqrt(untagged_up2)) / total_pb;
-            let candidate = TheoryUnc::new(TotalRule::Envelope, None, combined_components.clone())?;
-            let cand_tot = candidate.total()?;
-            if (cand_tot.down - env_dn_rel).abs() <= 1e-12
-                && (cand_tot.up - env_up_rel).abs() <= 1e-12
-            {
-                candidate
-            } else {
-                let given = AsymRel::new(env_dn_rel, env_up_rel)?;
-                TheoryUnc::new(TotalRule::Given, Some(given), combined_components)?
-            }
-        } else if all_quad_exact {
-            TheoryUnc::new(TotalRule::Quadrature, None, combined_components)?
-        } else {
-            // Mixed rules, component-bearing Given, or cross-name correlation tags:
-            // compute signed cross-term covariances without clamping individual cross-terms,
-            // and never allow inactive Envelope components to inject covariance.
-            let mut cov_tag_dn: BTreeMap<String, f64> = BTreeMap::new();
-            let mut cov_tag_dn_sq: BTreeMap<String, f64> = BTreeMap::new();
-            let mut cov_tag_up: BTreeMap<String, f64> = BTreeMap::new();
-            let mut cov_tag_up_sq: BTreeMap<String, f64> = BTreeMap::new();
-            let mut tot_dn2 = 0.0_f64;
-            let mut tot_up2 = 0.0_f64;
-
-            for nt in &norm_terms {
-                let ad = nt.xsec_pb * nt.term_total.down;
-                let au = nt.xsec_pb * nt.term_total.up;
-                tot_dn2 += ad * ad;
-                tot_up2 += au * au;
-
-                match nt.total_rule {
-                    TotalRule::Envelope => {
-                        if let Some(tag) = active_envelope_tag(
-                            &nt.components,
-                            nt.term_total.down,
-                            false,
-                            &multi_term_tags,
-                        ) {
-                            *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += ad;
-                            *cov_tag_dn_sq.entry(tag).or_insert(0.0) += ad * ad;
-                        }
-                        if let Some(tag) = active_envelope_tag(
-                            &nt.components,
-                            nt.term_total.up,
-                            true,
-                            &multi_term_tags,
-                        ) {
-                            *cov_tag_up.entry(tag.clone()).or_insert(0.0) += au;
-                            *cov_tag_up_sq.entry(tag).or_insert(0.0) += au * au;
-                        }
-                    }
-                    TotalRule::Linear | TotalRule::Given => {
-                        let mut term_tag_dn: BTreeMap<String, f64> = BTreeMap::new();
-                        let mut term_tag_up: BTreeMap<String, f64> = BTreeMap::new();
-                        for comp in nt.components.values() {
-                            if let Some(tag) = &comp.correlation {
-                                *term_tag_dn.entry(tag.clone()).or_insert(0.0) +=
-                                    nt.xsec_pb * comp.down;
-                                *term_tag_up.entry(tag.clone()).or_insert(0.0) +=
-                                    nt.xsec_pb * comp.up;
-                            }
-                        }
-                        for (tag, d) in term_tag_dn {
-                            *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += d;
-                            *cov_tag_dn_sq.entry(tag).or_insert(0.0) += d * d;
-                        }
-                        for (tag, u) in term_tag_up {
-                            *cov_tag_up.entry(tag.clone()).or_insert(0.0) += u;
-                            *cov_tag_up_sq.entry(tag).or_insert(0.0) += u * u;
-                        }
-                    }
-                    TotalRule::Quadrature => {
-                        for comp in nt.components.values() {
-                            if let Some(tag) = &comp.correlation {
-                                let d = nt.xsec_pb * comp.down;
-                                let u = nt.xsec_pb * comp.up;
-                                *cov_tag_dn.entry(tag.clone()).or_insert(0.0) += d;
-                                *cov_tag_dn_sq.entry(tag.clone()).or_insert(0.0) += d * d;
-                                *cov_tag_up.entry(tag.clone()).or_insert(0.0) += u;
-                                *cov_tag_up_sq.entry(tag.clone()).or_insert(0.0) += u * u;
-                            }
-                        }
-                    }
-                }
-            }
-
-            for (tag, d_sum) in &cov_tag_dn {
-                let sq_d = cov_tag_dn_sq[tag];
-                tot_dn2 += d_sum * d_sum - sq_d;
-            }
-            for (tag, u_sum) in &cov_tag_up {
-                let sq_u = cov_tag_up_sq[tag];
-                tot_up2 += u_sum * u_sum - sq_u;
-            }
-
-            let final_dn = libm::sqrt(tot_dn2.max(0.0)).max(max_tag_dn);
-            let final_up = libm::sqrt(tot_up2.max(0.0)).max(max_tag_up);
-            let given = AsymRel::new(final_dn / total_pb, final_up / total_pb)?;
-            TheoryUnc::new(TotalRule::Given, Some(given), combined_components)?
-        };
+        let terms = normalize_sum_terms(terms, declared_cross_pack_tags)?;
+        let unc = combine_sum_terms(&terms, total_pb)?;
         Ok((total_xsec, unc))
     }
 
@@ -776,52 +341,409 @@ impl TheoryUnc {
         let labelled: Vec<UncFactor<'_>> = factors
             .iter()
             .enumerate()
-            .map(|(idx, &unc)| UncFactor {
-                role: if idx == 0 {
-                    UncFactorRole::Anchor
-                } else {
-                    UncFactorRole::Br
-                },
-                entry_ref: None,
-                unc,
+            .map(|(idx, &unc)| match idx {
+                0 => UncFactor::anchor(None, unc),
+                _ => UncFactor::br(None, unc),
             })
             .collect();
         Self::product_factors(&labelled)
     }
 }
 
-/// Return the correlation tag of the active (envelope-defining) component for a `TotalRule::Envelope`
-/// record in either the `down` (`is_up == false`) or `up` (`is_up == true`) direction.
-///
-/// Inactive components strictly smaller than `target` return `None` so they never inject spurious
-/// cross-term covariance in mixed-rule aggregations. If multiple tagged components tie for the exact
-/// maximum, prefers the first tag (in deterministic `BTreeMap` order) that participates in a multi-term
-/// correlation group, otherwise the first active tag.
-pub(crate) fn active_envelope_tag(
-    components: &BTreeMap<String, UncComponent>,
-    target: f64,
-    is_up: bool,
-    multi_term_tags: &BTreeSet<String>,
-) -> Option<String> {
-    if target <= 0.0 {
-        return None;
+/// A `(down, up)` pair accumulated while combining uncertainties: relative magnitudes, or signed
+/// absolute shifts in pb when summing processes.
+#[derive(Clone, Copy)]
+struct Shift {
+    down: f64,
+    up: f64,
+}
+
+impl Shift {
+    const ZERO: Self = Self::new(0.0, 0.0);
+
+    const fn new(down: f64, up: f64) -> Self {
+        Self { down, up }
     }
-    let tol = 1e-15 * target.max(1.0);
-    let mut first_active_tag: Option<String> = None;
-    for comp in components.values() {
-        let val = if is_up { comp.up } else { comp.down };
-        if (val - target).abs() <= tol {
-            if let Some(tag) = &comp.correlation {
-                if multi_term_tags.contains(tag) {
-                    return Some(tag.clone());
+
+    fn plus(self, other: Self) -> Self {
+        Self::new(self.down + other.down, self.up + other.up)
+    }
+
+    fn plus_squared(self, other: Self) -> Self {
+        self.plus(Self::new(other.down * other.down, other.up * other.up))
+    }
+
+    fn max(self, other: Self) -> Self {
+        let larger = |a: f64, b: f64| if b > a { b } else { a };
+        Self::new(larger(self.down, other.down), larger(self.up, other.up))
+    }
+
+    fn map(self, f: impl Fn(f64) -> f64) -> Self {
+        Self::new(f(self.down), f(self.up))
+    }
+
+    fn abs(self) -> Self {
+        self.map(f64::abs)
+    }
+
+    fn sqrt(self) -> Self {
+        self.map(libm::sqrt)
+    }
+}
+
+/// One summed term after its components are put on a common footing by [`normalize_sum_terms`].
+struct NormalizedTerm {
+    xsec_pb: f64,
+    total_rule: TotalRule,
+    total: AsymRel,
+    /// Adding the components in quadrature reproduces `total` exactly.
+    quadrature_exact: bool,
+    components: BTreeMap<String, UncComponent>,
+}
+
+impl NormalizedTerm {
+    /// Whether the term contributes any uncertainty (or declares a component, even a zero one).
+    fn is_active(&self) -> bool {
+        self.total.down > 0.0 || self.total.up > 0.0 || !self.components.is_empty()
+    }
+
+    /// Signed absolute shift, so correlated opposite-sign interference terms cancel linearly.
+    fn shift(&self, comp: &UncComponent) -> Shift {
+        Shift::new(self.xsec_pb * comp.down, self.xsec_pb * comp.up)
+    }
+
+    fn tagged_shifts(&self) -> impl Iterator<Item = (&str, Shift)> {
+        self.components
+            .values()
+            .filter_map(|c| Some((c.correlation.as_deref()?, self.shift(c))))
+    }
+
+    fn untagged_shifts(&self) -> impl Iterator<Item = Shift> + '_ {
+        self.components
+            .values()
+            .filter(|c| c.correlation.is_none())
+            .map(|c| self.shift(c))
+    }
+}
+
+/// Whether some terms quote a merged `pdf_alphas` component while others split it.
+fn mixes_merged_and_split_pdf<'a>(mut uncs: impl Iterator<Item = &'a TheoryUnc> + Clone) -> bool {
+    uncs.clone()
+        .any(|unc| unc.components.contains_key("pdf_alphas"))
+        && uncs
+            .any(|unc| unc.components.contains_key("pdf") || unc.components.contains_key("alphas"))
+}
+
+fn normalize_sum_terms(
+    terms: &[ProcessSumTerm<'_>],
+    declared_cross_pack_tags: &BTreeSet<String>,
+) -> Result<Vec<NormalizedTerm>> {
+    let coalesce_pdf_alphas = mixes_merged_and_split_pdf(terms.iter().map(|t| t.unc));
+    let packs: BTreeSet<&str> = terms.iter().map(|t| t.pack_id).collect();
+
+    let mut normalized = Vec::with_capacity(terms.len());
+    for term in terms {
+        let total = term.unc.total()?;
+        let total_rule = term.unc.total_rule;
+        let mut components = term.unc.components.clone();
+
+        // (a) Fold empty-component `TotalRule::Given` terms into an explicit untagged `"total"` component.
+        let is_bare_total = total_rule == TotalRule::Given && components.is_empty();
+        if is_bare_total && (total.down > 0.0 || total.up > 0.0) {
+            let bare_total = UncComponent::new(total.down, total.up, None)?;
+            components.insert("total".to_string(), bare_total);
+        }
+
+        // (b) Cross-pack correlation safety check BEFORE coalescing `pdf`/`alphas` into
+        // `pdf_alphas` so an untagged `alphas` can never piggyback on `pdf`'s tag.
+        if let Some(other_pack) = packs.iter().find(|&&pack| pack != term.pack_id) {
+            let is_declared = |name: &str| {
+                declared_cross_pack_tags.contains(name)
+                    || (coalesce_pdf_alphas
+                        && matches!(name, "pdf" | "alphas")
+                        && declared_cross_pack_tags.contains("pdf_alphas"))
+            };
+            let undeclared = components
+                .iter()
+                .find(|(name, comp)| comp.correlation.is_none() && !is_declared(name));
+            if let Some((name, _)) = undeclared {
+                return Err(XsecError::UncorrelatedCrossPackSum {
+                    left_pack: term.pack_id.to_string(),
+                    right_pack: other_pack.to_string(),
+                    component: name.clone(),
+                });
+            }
+        }
+
+        // (c) Coalesce `pdf`/`alphas` into `pdf_alphas` when mixed across terms.
+        if coalesce_pdf_alphas && !components.contains_key("pdf_alphas") {
+            let merged = match (components.remove("pdf"), components.remove("alphas")) {
+                (Some(pdf), Some(alphas)) => Some(merge_pdf_alphas(pdf, alphas, total_rule)?),
+                (pdf, alphas) => pdf.or(alphas),
+            };
+            components.extend(merged.map(|comp| ("pdf_alphas".to_string(), comp)));
+        }
+
+        normalized.push(NormalizedTerm {
+            xsec_pb: term.xsec.pb(),
+            total_rule,
+            total,
+            quadrature_exact: is_bare_total || total_rule == TotalRule::Quadrature,
+            components,
+        });
+    }
+    Ok(normalized)
+}
+
+/// Merge split `pdf` and `alphas` components following the record's own combination rule.
+///
+/// The correlation tag survives only when both agree: an untagged or differently-tagged `alphas`
+/// is never promoted to `pdf`'s tag.
+fn merge_pdf_alphas(
+    pdf: UncComponent,
+    alphas: UncComponent,
+    rule: TotalRule,
+) -> Result<UncComponent> {
+    let combine = |p: f64, a: f64| match rule {
+        TotalRule::Linear => p + a,
+        TotalRule::Envelope => p.max(a),
+        TotalRule::Quadrature | TotalRule::Given => libm::sqrt(p * p + a * a),
+    };
+    let down = combine(pdf.down, alphas.down);
+    let up = combine(pdf.up, alphas.up);
+    let agreed = pdf.correlation == alphas.correlation;
+    UncComponent::new(down, up, pdf.correlation.filter(|_| agreed))
+}
+
+/// `base`, or the first free `base_2`, `base_3`, ... when `base` is already a component name.
+fn unused_component_name(components: &BTreeMap<String, UncComponent>, base: String) -> String {
+    let mut name = base.clone();
+    let mut suffix = 2usize;
+    while components.contains_key(&name) {
+        name = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    name
+}
+
+/// Combine normalized terms into one record relative to `|total_pb|`.
+///
+/// The combination rule survives when it still reproduces the exact total:
+/// - all `Linear` -> `Linear` (or exact `Given` if a correlation tag spans distinct component names);
+/// - all `Envelope` -> `Envelope` (or exact `Given` if cross-name tags / distinct untagged names);
+/// - all `Quadrature` (including folded bare totals, without cross-name tags) -> `Quadrature`;
+/// - mixed rules / component-bearing `Given` -> `Given` with signed cross-term covariances.
+fn combine_sum_terms(terms: &[NormalizedTerm], total_pb: f64) -> Result<TheoryUnc> {
+    let mut names_by_tag: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut terms_by_tag: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    let mut shift_by_tag: BTreeMap<&str, Shift> = BTreeMap::new();
+    let mut component_names: BTreeSet<&str> = BTreeSet::new();
+    for (idx, term) in terms.iter().enumerate() {
+        for (name, comp) in &term.components {
+            component_names.insert(name);
+            if let Some(tag) = comp.correlation.as_deref() {
+                names_by_tag.entry(tag).or_default().insert(name);
+                terms_by_tag.entry(tag).or_default().insert(idx);
+                add_shift(&mut shift_by_tag, tag, term.shift(comp));
+            }
+        }
+    }
+    let has_cross_name_tag = names_by_tag.values().any(|names| names.len() > 1);
+
+    let mut components = BTreeMap::new();
+    let mut any_split_component = false;
+    for name in component_names {
+        any_split_component |= combine_component(&mut components, name, terms, total_pb)?;
+    }
+
+    let any_active = terms.iter().any(NormalizedTerm::is_active);
+    let every_rule_is = |rule| {
+        let mut relevant = terms.iter().filter(|t| t.is_active() || !any_active);
+        relevant.all(|t| t.total_rule == rule)
+    };
+    let given = |total: Shift, components| {
+        let total = AsymRel::new(total.down / total_pb, total.up / total_pb)?;
+        TheoryUnc::new(TotalRule::Given, Some(total), components)
+    };
+    // No combined total may fall below the shift of any single nuisance.
+    let largest_tag = shift_by_tag
+        .values()
+        .fold(Shift::ZERO, |max, shift| max.max(shift.abs()));
+
+    if every_rule_is(TotalRule::Linear) {
+        if !has_cross_name_tag && !any_split_component {
+            return TheoryUnc::new(TotalRule::Linear, None, components);
+        }
+        let tagged = shift_by_tag
+            .values()
+            .fold(Shift::ZERO, |sum, shift| sum.plus(shift.abs()));
+        let untagged = terms
+            .iter()
+            .map(|t| t.untagged_shifts().fold(Shift::ZERO, Shift::plus))
+            .fold(Shift::ZERO, Shift::plus_squared)
+            .sqrt();
+        given(tagged.plus(untagged), components)
+    } else if any_active && every_rule_is(TotalRule::Envelope) {
+        // Exact envelope over correlated nuisance groups + quadrature of per-term untagged envelopes.
+        let untagged = terms
+            .iter()
+            .map(|t| {
+                t.untagged_shifts()
+                    .fold(Shift::ZERO, |max, shift| max.max(shift.abs()))
+            })
+            .fold(Shift::ZERO, Shift::plus_squared)
+            .sqrt();
+        let exact = largest_tag.max(untagged);
+        let candidate = TheoryUnc::new(TotalRule::Envelope, None, components)?;
+        let total = candidate.total()?;
+        if (total.down - exact.down / total_pb).abs() <= 1e-12
+            && (total.up - exact.up / total_pb).abs() <= 1e-12
+        {
+            return Ok(candidate);
+        }
+        given(exact, candidate.components)
+    } else if terms.iter().all(|t| t.quadrature_exact) && !has_cross_name_tag {
+        TheoryUnc::new(TotalRule::Quadrature, None, components)
+    } else {
+        let is_shared = |tag: &str| terms_by_tag[tag].len() > 1;
+        let total = covariance_total(terms, is_shared);
+        given(total.max(largest_tag), components)
+    }
+}
+
+fn add_shift<'a>(shifts: &mut BTreeMap<&'a str, Shift>, tag: &'a str, shift: Shift) {
+    let sum = shifts.entry(tag).or_insert(Shift::ZERO);
+    *sum = sum.plus(shift);
+}
+
+/// Combine one component name across all terms: signed shifts add linearly within a correlation
+/// tag, and untagged shifts add in quadrature.
+///
+/// Returns whether the name had to be split, one output component per tag, so that every tag
+/// survives into ledger, Combine, and correctionlib exports instead of an opaque residual.
+fn combine_component(
+    components: &mut BTreeMap<String, UncComponent>,
+    name: &str,
+    terms: &[NormalizedTerm],
+    total_pb: f64,
+) -> Result<bool> {
+    let mut tagged: BTreeMap<&str, Shift> = BTreeMap::new();
+    let mut untagged: Option<Shift> = None;
+    for term in terms {
+        let Some(comp) = term.components.get(name) else {
+            continue;
+        };
+        let shift = term.shift(comp);
+        match comp.correlation.as_deref() {
+            Some(tag) => add_shift(&mut tagged, tag, shift),
+            None => untagged = Some(untagged.unwrap_or(Shift::ZERO).plus_squared(shift)),
+        }
+    }
+
+    let is_split = tagged.len() + usize::from(untagged.is_some()) > 1;
+    for (tag, shift) in tagged {
+        let key = if is_split {
+            format!("{name}__{}", sanitize_nuisance_token(tag))
+        } else {
+            name.to_string()
+        };
+        let key = unused_component_name(components, key);
+        let shift = shift.abs();
+        let comp = UncComponent::new(
+            shift.down / total_pb,
+            shift.up / total_pb,
+            Some(tag.to_string()),
+        )?;
+        components.insert(key, comp);
+    }
+    if let Some(sum_sq) = untagged {
+        let key = if components.contains_key(name) {
+            unused_component_name(components, format!("{name}__untagged"))
+        } else {
+            name.to_string()
+        };
+        let shift = sum_sq.sqrt();
+        let comp = UncComponent::new(shift.down / total_pb, shift.up / total_pb, None)?;
+        components.insert(key, comp);
+    }
+    Ok(is_split)
+}
+
+/// Total of terms with mixed rules: term totals in quadrature plus the signed covariance between
+/// terms that share a tag (never clamping an individual cross-term, and never letting an inactive
+/// envelope component inject covariance).
+fn covariance_total(terms: &[NormalizedTerm], is_shared: impl Fn(&str) -> bool) -> Shift {
+    let mut total_sq = Shift::ZERO;
+    // Per tag: the sum of the shifts, and the sum of their squares.
+    let mut by_tag: BTreeMap<&str, (Shift, Shift)> = BTreeMap::new();
+    let mut correlate = |tag, shift| {
+        let (sum, sum_sq) = by_tag.entry(tag).or_insert((Shift::ZERO, Shift::ZERO));
+        *sum = sum.plus(shift);
+        *sum_sq = sum_sq.plus_squared(shift);
+    };
+
+    for term in terms {
+        let term_total = Shift::new(term.xsec_pb * term.total.down, term.xsec_pb * term.total.up);
+        total_sq = total_sq.plus_squared(term_total);
+        match term.total_rule {
+            TotalRule::Envelope => {
+                if let Some(tag) = active_envelope_tag(term, |rel| rel.down, &is_shared) {
+                    correlate(tag, Shift::new(term_total.down, 0.0));
                 }
-                if first_active_tag.is_none() {
-                    first_active_tag = Some(tag.clone());
+                if let Some(tag) = active_envelope_tag(term, |rel| rel.up, &is_shared) {
+                    correlate(tag, Shift::new(0.0, term_total.up));
+                }
+            }
+            TotalRule::Linear | TotalRule::Given => {
+                let mut term_shifts = BTreeMap::new();
+                for (tag, shift) in term.tagged_shifts() {
+                    add_shift(&mut term_shifts, tag, shift);
+                }
+                for (tag, shift) in term_shifts {
+                    correlate(tag, shift);
+                }
+            }
+            TotalRule::Quadrature => {
+                for (tag, shift) in term.tagged_shifts() {
+                    correlate(tag, shift);
                 }
             }
         }
     }
-    first_active_tag
+
+    for (sum, sum_sq) in by_tag.into_values() {
+        total_sq = total_sq.plus(Shift::new(
+            sum.down * sum.down - sum_sq.down,
+            sum.up * sum.up - sum_sq.up,
+        ));
+    }
+    total_sq.map(|sq| sq.max(0.0)).sqrt()
+}
+
+/// Return the correlation tag of the active (envelope-defining) component in one direction
+/// of a [`TotalRule::Envelope`] term.
+///
+/// Inactive components strictly smaller than the envelope return `None` so they never inject spurious
+/// cross-term covariance in mixed-rule aggregations. If multiple tagged components tie for the exact
+/// maximum, prefers the first tag (in deterministic `BTreeMap` order) shared with another term,
+/// otherwise the first active tag.
+fn active_envelope_tag<'a>(
+    term: &'a NormalizedTerm,
+    side: impl Fn(AsymRel) -> f64,
+    is_shared: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let envelope = side(term.total);
+    if envelope <= 0.0 {
+        return None;
+    }
+    let tolerance = 1e-15 * envelope.max(1.0);
+    let mut active = term
+        .components
+        .values()
+        .filter(|&c| (side(c.asym_rel()) - envelope).abs() <= tolerance)
+        .filter_map(|c| c.correlation.as_deref());
+    let first = active.clone().next();
+    active.find(|&tag| is_shared(tag)).or(first)
 }
 
 /// Role of a factor inside [`TheoryUnc::product_factors`].
@@ -873,12 +795,10 @@ pub fn sanitize_nuisance_token(raw: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('_');
-    if trimmed.is_empty() {
-        "nuis".to_string()
-    } else if !trimmed.as_bytes()[0].is_ascii_alphabetic() {
-        format!("n_{trimmed}")
-    } else {
-        trimmed.to_string()
+    match trimmed.chars().next() {
+        None => "nuis".to_string(),
+        Some(first) if first.is_ascii_alphabetic() => trimmed.to_string(),
+        Some(_) => format!("n_{trimmed}"),
     }
 }
 
@@ -887,12 +807,19 @@ pub fn canonical_pack_slug(entry_ref: &str) -> Option<(&str, &str)> {
     if let Some((pack, _ed, slug)) = crate::lock::parse_process_edition_ref(entry_ref) {
         return Some((pack, slug));
     }
-    let (pack, slug) = entry_ref.split_once(':')?;
-    if pack.is_empty() || slug.is_empty() {
-        None
-    } else {
-        Some((pack, slug))
-    }
+    entry_ref
+        .split_once(':')
+        .filter(|(pack, slug)| !pack.is_empty() && !slug.is_empty())
+}
+
+/// The trimmed correlation tag, treating a blank one as absent.
+fn explicit_tag(correlation: Option<&str>) -> Option<&str> {
+    correlation.map(str::trim).filter(|tag| !tag.is_empty())
+}
+
+/// Correlation tag of an untagged component of a pack entry (no edition, no `sqrt_s`, no `params`).
+fn implicit_tag((pack, slug): (&str, &str), component: &str) -> String {
+    format!("{pack}:{slug}/{component}")
 }
 
 /// Shared canonical correlation identity across `NormLedger`, Combine/`pyhf`, and `correctionlib`.
@@ -906,15 +833,13 @@ pub fn effective_correlation_key(
     comp_name: &str,
     explicit_correlation: Option<&str>,
 ) -> Option<String> {
-    if let Some(tag) = explicit_correlation
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-    {
-        return Some(tag.to_string());
+    match explicit_tag(explicit_correlation) {
+        Some(tag) => Some(tag.to_string()),
+        None => Some(implicit_tag(
+            canonical_pack_slug(sample_process?)?,
+            comp_name,
+        )),
     }
-    let proc_ref = sample_process?;
-    let (pack, slug) = canonical_pack_slug(proc_ref)?;
-    Some(format!("{pack}:{slug}/{comp_name}"))
 }
 
 /// Canonical Combine & `correctionlib` nuisance prefix derived from a correlation key (`xsec_<token>`).
@@ -943,8 +868,7 @@ pub struct EffectiveNuisance {
 /// per-sample `residual` nuisance rather than individually labelled components).
 pub fn uses_legacy_residual_decomposition(sample_process: Option<&str>, unc: &TheoryUnc) -> bool {
     effective_nuisance_components(sample_process, unc)
-        .map(|effs| effs.iter().any(|n| n.component_name == "residual"))
-        .unwrap_or(false)
+        .is_ok_and(|effs| effs.iter().any(|n| n.component_name == "residual"))
 }
 
 /// Decompose a sample's [`TheoryUnc`] into independent nuisance contributions using the unified
@@ -953,153 +877,97 @@ pub fn effective_nuisance_components(
     sample_process: Option<&str>,
     unc: &TheoryUnc,
 ) -> Result<Vec<EffectiveNuisance>> {
-    let mut out = Vec::new();
-    match unc.total_rule {
-        TotalRule::Quadrature if !unc.components.is_empty() => {
-            for (name, comp) in &unc.components {
-                if comp.down == 0.0 && comp.up == 0.0 {
-                    continue;
-                }
-                out.push(EffectiveNuisance {
-                    component_name: name.clone(),
-                    correlation_key: effective_correlation_key(
-                        sample_process,
-                        name,
-                        comp.correlation.as_deref(),
-                    ),
-                    down_rel: comp.down,
-                    up_rel: comp.up,
-                });
-            }
-            Ok(out)
+    let nuisance = |name: &str, tag: Option<&str>, down_rel, up_rel| EffectiveNuisance {
+        component_name: name.to_string(),
+        correlation_key: effective_correlation_key(sample_process, name, tag),
+        down_rel,
+        up_rel,
+    };
+    let per_component = || -> Vec<EffectiveNuisance> {
+        unc.components
+            .iter()
+            .filter(|(_, c)| c.down != 0.0 || c.up != 0.0)
+            .map(|(name, c)| nuisance(name, c.correlation.as_deref(), c.down, c.up))
+            .collect()
+    };
+    if unc.total_rule == TotalRule::Quadrature && !unc.components.is_empty() {
+        return Ok(per_component());
+    }
+
+    let total = unc.total()?;
+    if unc.total_rule == TotalRule::Given && !unc.components.is_empty() {
+        let grouped = GroupedQuadrature::of(unc);
+        if grouped.reproduces(total) {
+            return Ok(per_component());
         }
-        TotalRule::Given => {
-            let tot = unc.total()?;
-            if unc.components.is_empty() {
-                if tot.down > 0.0 || tot.up > 0.0 {
-                    out.push(EffectiveNuisance {
-                        component_name: "total".to_string(),
-                        correlation_key: effective_correlation_key(sample_process, "total", None),
-                        down_rel: tot.down,
-                        up_rel: tot.up,
-                    });
-                }
-                return Ok(out);
+        let sum = grouped.sum_sq.sqrt();
+        if grouped.has_tag && total.down + 1e-12 >= sum.down && total.up + 1e-12 >= sum.up {
+            // Legacy v0.1.0 compatibility (e.g. ttbar * w_to_lnu^2): preserve tagged components
+            // with identical nuisance names as v0.2.0 and add exact quadrature residual.
+            let mut out = per_component();
+            let residual = |total: f64, sum_sq: f64| libm::sqrt((total * total - sum_sq).max(0.0));
+            let down = residual(total.down, grouped.sum_sq.down);
+            let up = residual(total.up, grouped.sum_sq.up);
+            if down > 1e-12 || up > 1e-12 {
+                out.push(nuisance("residual", None, down, up));
             }
-            let mut grouped_tagged: BTreeMap<&str, (f64, f64, usize)> = BTreeMap::new();
-            let mut untagged_dn2 = 0.0_f64;
-            let mut untagged_up2 = 0.0_f64;
-            let mut has_explicit_tag = false;
-            for c in unc.components.values() {
-                if let Some(tag) = c
-                    .correlation
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                {
-                    has_explicit_tag = true;
-                    let entry = grouped_tagged.entry(tag).or_insert((0.0, 0.0, 0));
-                    entry.0 += c.down;
-                    entry.1 += c.up;
-                    entry.2 += 1;
-                } else {
-                    untagged_dn2 += c.down * c.down;
-                    untagged_up2 += c.up * c.up;
-                }
-            }
-            let has_shared_tag = grouped_tagged.values().any(|&(_, _, count)| count > 1);
-            let mut grouped_dn2 = untagged_dn2;
-            let mut grouped_up2 = untagged_up2;
-            for &(gd, gu, _) in grouped_tagged.values() {
-                grouped_dn2 += gd * gd;
-                grouped_up2 += gu * gu;
-            }
-            let gq_dn = libm::sqrt(grouped_dn2);
-            let gq_up = libm::sqrt(grouped_up2);
-            // When two or more components share an explicit correlation tag (e.g. LHCHWG Report 5
-            // `ggf` where `thu` + `pdf_th` share `higgs_ggf_thu` and `sqrt((thu+pdf_th)^2 + pdf^2
-            // + alphas^2) == total` to ~0.008%), allow 5e-4 (0.05%) printed-table rounding. When
-            // all tags are distinct (e.g. legacy v0.1.0 `ttbar * w_to_lnu^2`), keep strict 1e-9
-            // so genuine quadrature residuals are never swallowed!
-            let match_tol = if has_shared_tag { 5e-4 } else { 1e-9 };
-            if (gq_dn - tot.down).abs() <= match_tol
-                && (gq_up - tot.up).abs() <= match_tol
-                && (tot.down > 0.0 || gq_dn == 0.0)
-                && (tot.up > 0.0 || gq_up == 0.0)
-            {
-                for (name, comp) in &unc.components {
-                    if comp.down == 0.0 && comp.up == 0.0 {
-                        continue;
-                    }
-                    out.push(EffectiveNuisance {
-                        component_name: name.clone(),
-                        correlation_key: effective_correlation_key(
-                            sample_process,
-                            name,
-                            comp.correlation.as_deref(),
-                        ),
-                        down_rel: comp.down,
-                        up_rel: comp.up,
-                    });
-                }
-                return Ok(out);
-            }
-            if has_explicit_tag && tot.down + 1e-12 >= gq_dn && tot.up + 1e-12 >= gq_up {
-                // Legacy v0.1.0 compatibility (e.g. ttbar * w_to_lnu^2): preserve tagged components
-                // with identical nuisance names as v0.2.0 and add exact quadrature residual.
-                for (name, comp) in &unc.components {
-                    if comp.down == 0.0 && comp.up == 0.0 {
-                        continue;
-                    }
-                    out.push(EffectiveNuisance {
-                        component_name: name.clone(),
-                        correlation_key: effective_correlation_key(
-                            sample_process,
-                            name,
-                            comp.correlation.as_deref(),
-                        ),
-                        down_rel: comp.down,
-                        up_rel: comp.up,
-                    });
-                }
-                let res_dn = libm::sqrt((tot.down * tot.down - grouped_dn2).max(0.0));
-                let res_up = libm::sqrt((tot.up * tot.up - grouped_up2).max(0.0));
-                if res_dn > 1e-12 || res_up > 1e-12 {
-                    out.push(EffectiveNuisance {
-                        component_name: "residual".to_string(),
-                        correlation_key: effective_correlation_key(
-                            sample_process,
-                            "residual",
-                            None,
-                        ),
-                        down_rel: res_dn,
-                        up_rel: res_up,
-                    });
-                }
-                return Ok(out);
-            }
-            if tot.down > 0.0 || tot.up > 0.0 {
-                out.push(EffectiveNuisance {
-                    component_name: "total".to_string(),
-                    correlation_key: effective_correlation_key(sample_process, "total", None),
-                    down_rel: tot.down,
-                    up_rel: tot.up,
-                });
-            }
-            Ok(out)
+            return Ok(out);
         }
-        TotalRule::Linear | TotalRule::Envelope | TotalRule::Quadrature => {
-            let tot = unc.total()?;
-            if tot.down > 0.0 || tot.up > 0.0 {
-                out.push(EffectiveNuisance {
-                    component_name: "total".to_string(),
-                    correlation_key: effective_correlation_key(sample_process, "total", None),
-                    down_rel: tot.down,
-                    up_rel: tot.up,
-                });
+    }
+    if total.down > 0.0 || total.up > 0.0 {
+        Ok(vec![nuisance("total", None, total.down, total.up)])
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// A record's components added linearly within each explicit correlation tag, then in quadrature
+/// across tags and untagged components.
+struct GroupedQuadrature {
+    sum_sq: Shift,
+    has_tag: bool,
+    has_shared_tag: bool,
+}
+
+impl GroupedQuadrature {
+    fn of(unc: &TheoryUnc) -> Self {
+        let mut tagged: BTreeMap<&str, Shift> = BTreeMap::new();
+        let mut tagged_count = 0;
+        let mut sum_sq = Shift::ZERO;
+        for comp in unc.components.values() {
+            let shift = Shift::new(comp.down, comp.up);
+            if let Some(tag) = explicit_tag(comp.correlation.as_deref()) {
+                add_shift(&mut tagged, tag, shift);
+                tagged_count += 1;
+            } else {
+                sum_sq = sum_sq.plus_squared(shift);
             }
-            Ok(out)
         }
+        Self {
+            sum_sq: tagged.values().copied().fold(sum_sq, Shift::plus_squared),
+            has_tag: !tagged.is_empty(),
+            has_shared_tag: tagged_count > tagged.len(),
+        }
+    }
+
+    /// Whether the components account for the quoted total on their own.
+    ///
+    /// When two or more components share an explicit correlation tag (e.g. LHCHWG Report 5
+    /// `ggf` where `thu` + `pdf_th` share `higgs_ggf_thu` and `sqrt((thu+pdf_th)^2 + pdf^2
+    /// + alphas^2) == total` to ~0.008%), allow 5e-4 (0.05%) printed-table rounding. When
+    /// all tags are distinct (e.g. legacy v0.1.0 `ttbar * w_to_lnu^2`), keep strict 1e-9
+    /// so genuine quadrature residuals are never swallowed!
+    fn reproduces(&self, total: AsymRel) -> bool {
+        let tolerance = if self.has_shared_tag { 5e-4 } else { 1e-9 };
+        let sum = self.sum_sq.sqrt();
+        self.matches_within(total, tolerance)
+            && (total.down > 0.0 || sum.down == 0.0)
+            && (total.up > 0.0 || sum.up == 0.0)
+    }
+
+    fn matches_within(&self, total: AsymRel, tolerance: f64) -> bool {
+        let sum = self.sum_sq.sqrt();
+        (sum.down - total.down).abs() <= tolerance && (sum.up - total.up).abs() <= tolerance
     }
 }
 
@@ -1110,44 +978,27 @@ pub fn combine_labelled_sample_uncs(
     anchor_unc: Option<&TheoryUnc>,
     br_factors: &[(&str, &TheoryUnc)],
 ) -> Result<Option<TheoryUnc>> {
-    match (anchor_unc, br_factors.is_empty()) {
-        (None, true) => Ok(None),
-        (Some(au), true) => {
-            let mut out = au.clone();
-            if let Some((pack, slug)) = anchor_ref.and_then(canonical_pack_slug) {
-                for (comp_name, comp) in &mut out.components {
-                    let has_tag = comp
-                        .correlation
-                        .as_deref()
-                        .map(str::trim)
-                        .is_some_and(|t| !t.is_empty());
-                    if !has_tag {
-                        comp.correlation = Some(format!("{pack}:{slug}/{comp_name}"));
-                    }
+    if br_factors.is_empty() {
+        let mut out = anchor_unc.cloned();
+        if let (Some(unc), Some(pack_slug)) = (&mut out, anchor_ref.and_then(canonical_pack_slug)) {
+            for (name, comp) in &mut unc.components {
+                if explicit_tag(comp.correlation.as_deref()).is_none() {
+                    comp.correlation = Some(implicit_tag(pack_slug, name));
                 }
             }
-            Ok(Some(out))
         }
-        _ => {
-            let mut factors: Vec<UncFactor<'_>> =
-                Vec::with_capacity(br_factors.len() + usize::from(anchor_unc.is_some()));
-            if let Some(au) = anchor_unc {
-                factors.push(UncFactor {
-                    role: UncFactorRole::Anchor,
-                    entry_ref: anchor_ref,
-                    unc: au,
-                });
-            }
-            for &(br_ref, br_u) in br_factors {
-                factors.push(UncFactor {
-                    role: UncFactorRole::Br,
-                    entry_ref: Some(br_ref),
-                    unc: br_u,
-                });
-            }
-            Ok(Some(TheoryUnc::product_factors(&factors)?))
-        }
+        return Ok(out);
     }
+    let factors: Vec<UncFactor<'_>> = anchor_unc
+        .map(|unc| UncFactor::anchor(anchor_ref, unc))
+        .into_iter()
+        .chain(
+            br_factors
+                .iter()
+                .map(|&(br_ref, unc)| UncFactor::br(Some(br_ref), unc)),
+        )
+        .collect();
+    TheoryUnc::product_factors(&factors).map(Some)
 }
 
 impl TheoryUnc {
@@ -1174,124 +1025,76 @@ impl TheoryUnc {
     ///   `Err(XsecError::InvalidUncertainty(...))`.
     pub fn product_factors(factors: &[UncFactor<'_>]) -> Result<TheoryUnc> {
         let mut components: BTreeMap<String, UncComponent> = BTreeMap::new();
-        let mut prod_dn2 = 0.0_f64;
-        let mut prod_up2 = 0.0_f64;
+        let mut insert_distinct = |key: String, down, up, tag| {
+            if components.contains_key(&key) {
+                return Err(XsecError::InvalidUncertainty(format!(
+                    "duplicate uncertainty component key '{key}' across product factors"
+                )));
+            }
+            components.insert(key, UncComponent::new(down, up, tag)?);
+            Ok(())
+        };
+        let mut total_sq = Shift::ZERO;
         let mut preserve_given_total = false;
 
         for (idx, factor) in factors.iter().enumerate() {
-            let tot = factor.unc.total()?;
-            if tot.down == 0.0 && tot.up == 0.0 && factor.unc.components.is_empty() {
-                continue;
-            }
-            prod_dn2 += tot.down * tot.down;
-            prod_up2 += tot.up * tot.up;
+            let unc = factor.unc;
+            let total = unc.total()?;
+            total_sq = total_sq.plus_squared(Shift::new(total.down, total.up));
 
-            let canonical_ref = factor.entry_ref.and_then(canonical_pack_slug);
-            let br_key_slug = canonical_ref
-                .map(|(_, slug)| {
-                    slug.strip_prefix("br_")
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(slug)
-                        .to_string()
-                })
-                .unwrap_or_else(|| format!("factor{idx}"));
+            let pack_slug = factor.entry_ref.and_then(canonical_pack_slug);
+            // `None` for the anchor, whose components keep their own names.
+            let br_prefix = (factor.role == UncFactorRole::Br).then(|| match pack_slug {
+                Some((_, slug)) => match slug.strip_prefix("br_") {
+                    Some(rest) if !rest.is_empty() => format!("br_{rest}"),
+                    _ => format!("br_{slug}"),
+                },
+                None => format!("br_factor{idx}"),
+            });
 
-            let (is_decomposable, needs_given) = match factor.unc.total_rule {
-                TotalRule::Quadrature => (!factor.unc.components.is_empty(), false),
-                TotalRule::Given if !factor.unc.components.is_empty() => {
-                    let mut grouped_tagged: BTreeMap<&str, (f64, f64, usize)> = BTreeMap::new();
-                    let mut untagged_dn2 = 0.0_f64;
-                    let mut untagged_up2 = 0.0_f64;
-                    for c in factor.unc.components.values() {
-                        if let Some(tag) = c
-                            .correlation
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|t| !t.is_empty())
-                        {
-                            let entry = grouped_tagged.entry(tag).or_insert((0.0, 0.0, 0));
-                            entry.0 += c.down;
-                            entry.1 += c.up;
-                            entry.2 += 1;
-                        } else {
-                            untagged_dn2 += c.down * c.down;
-                            untagged_up2 += c.up * c.up;
-                        }
-                    }
-                    let has_shared_tag = grouped_tagged.values().any(|&(_, _, count)| count > 1);
-                    let mut grouped_dn2 = untagged_dn2;
-                    let mut grouped_up2 = untagged_up2;
-                    for &(gd, gu, _) in grouped_tagged.values() {
-                        grouped_dn2 += gd * gd;
-                        grouped_up2 += gu * gu;
-                    }
-                    let gq_dn = libm::sqrt(grouped_dn2);
-                    let gq_up = libm::sqrt(grouped_up2);
-                    let match_tol = if has_shared_tag { 5e-4 } else { 1e-9 };
-                    let decomposable = (gq_dn - tot.down).abs() <= match_tol
-                        && (gq_up - tot.up).abs() <= match_tol
-                        && (tot.down > 0.0 || gq_dn == 0.0)
-                        && (tot.up > 0.0 || gq_up == 0.0);
-                    let needs_given = decomposable
-                        && (has_shared_tag
-                            || (gq_dn - tot.down).abs() > 1e-12
-                            || (gq_up - tot.up).abs() > 1e-12);
-                    (decomposable, needs_given)
+            let is_decomposable = match unc.total_rule {
+                _ if unc.components.is_empty() => false,
+                TotalRule::Quadrature => true,
+                TotalRule::Given => {
+                    let grouped = GroupedQuadrature::of(unc);
+                    let reproduces = grouped.reproduces(total);
+                    preserve_given_total |= reproduces
+                        && (grouped.has_shared_tag || !grouped.matches_within(total, 1e-12));
+                    reproduces
                 }
-                _ => (false, false),
+                TotalRule::Linear | TotalRule::Envelope => false,
             };
 
             if is_decomposable {
-                if needs_given {
-                    preserve_given_total = true;
-                }
-                for (comp_name, comp) in &factor.unc.components {
-                    let key = match factor.role {
-                        UncFactorRole::Anchor => comp_name.clone(),
-                        UncFactorRole::Br => format!("br_{br_key_slug}_{comp_name}"),
+                for (name, comp) in &unc.components {
+                    let key = match &br_prefix {
+                        Some(prefix) => format!("{prefix}_{name}"),
+                        None => name.clone(),
                     };
-                    let has_explicit_tag = comp
-                        .correlation
-                        .as_deref()
-                        .map(str::trim)
-                        .is_some_and(|t| !t.is_empty());
-                    let corr = if has_explicit_tag {
-                        comp.correlation.clone()
-                    } else {
-                        canonical_ref.map(|(pack, slug)| format!("{pack}:{slug}/{comp_name}"))
+                    let tag = match explicit_tag(comp.correlation.as_deref()) {
+                        Some(_) => comp.correlation.clone(),
+                        None => pack_slug.map(|pack_slug| implicit_tag(pack_slug, name)),
                     };
-                    if components.contains_key(&key) {
-                        return Err(XsecError::InvalidUncertainty(format!(
-                            "duplicate uncertainty component key '{key}' across product factors"
-                        )));
-                    }
-                    components.insert(key, UncComponent::new(comp.down, comp.up, corr)?);
+                    insert_distinct(key, comp.down, comp.up, tag)?;
                 }
-            } else {
-                if tot.down == 0.0 && tot.up == 0.0 {
-                    continue;
-                }
-                let (key, corr) = match factor.role {
-                    UncFactorRole::Anchor => (
-                        "anchor".to_string(),
-                        canonical_ref.map(|(pack, slug)| format!("{pack}:{slug}/anchor")),
+            } else if total.down != 0.0 || total.up != 0.0 {
+                let (key, tag) = match br_prefix {
+                    Some(prefix) => (
+                        prefix,
+                        pack_slug.map(|(pack, slug)| format!("{pack}:{slug}")),
                     ),
-                    UncFactorRole::Br => (
-                        format!("br_{br_key_slug}"),
-                        canonical_ref.map(|(pack, slug)| format!("{pack}:{slug}")),
+                    None => (
+                        "anchor".to_string(),
+                        pack_slug.map(|pack_slug| implicit_tag(pack_slug, "anchor")),
                     ),
                 };
-                if components.contains_key(&key) {
-                    return Err(XsecError::InvalidUncertainty(format!(
-                        "duplicate uncertainty component key '{key}' across product factors"
-                    )));
-                }
-                components.insert(key, UncComponent::new(tot.down, tot.up, corr)?);
+                insert_distinct(key, total.down, total.up, tag)?;
             }
         }
 
         if preserve_given_total {
-            let given = AsymRel::new(libm::sqrt(prod_dn2), libm::sqrt(prod_up2))?;
+            let total = total_sq.sqrt();
+            let given = AsymRel::new(total.down, total.up)?;
             TheoryUnc::new(TotalRule::Given, Some(given), components)
         } else {
             TheoryUnc::new(TotalRule::Quadrature, None, components)
@@ -1311,7 +1114,7 @@ pub struct ProvenanceSumTerm<'a> {
     pub pack_id: &'a str,
     pub xsec: CrossSection,
     pub unc: &'a TheoryUnc,
-    pub derivation: &'a crate::provenance::Derivation,
+    pub derivation: &'a Derivation,
 }
 
 /// Combined cross section, correlated uncertainty, and self-verifying `Derivation::Sum` provenance.
@@ -1320,8 +1123,8 @@ pub struct ProvenanceSumTerm<'a> {
 pub struct ProcessSumResult {
     pub xsec: CrossSection,
     pub unc: TheoryUnc,
-    pub derivation: crate::provenance::Derivation,
-    pub unc_derivation: crate::provenance::UncDerivation,
+    pub derivation: Derivation,
+    pub unc_derivation: UncDerivation,
 }
 
 impl TheoryUnc {
@@ -1337,50 +1140,11 @@ impl TheoryUnc {
             ));
         }
 
-        // Verify each individual term's derivation is internally consistent, carries an explicit
-        // cross-section unit, and matches `t.xsec` (auto-wrapping non-pb units in `UnitConversion`).
-        let mut deriv_terms = Vec::with_capacity(terms.len());
-        for (idx, t) in terms.iter().enumerate() {
-            let d_val = t.derivation.recompute_value()?;
-            let tol = if t.derivation.contains_interpolation() {
-                1e-6
-            } else {
-                1e-12
-            };
-            let Some(u) = t.derivation.unit() else {
-                return Err(XsecError::InvalidUncertainty(format!(
-                    "sum term[{idx}] derivation has no cross-section unit (dimensionless); cannot sum in pb"
-                )));
-            };
-            let factor = u.to_pb_factor();
-            let d_val_pb = d_val * factor;
-            if !d_val_pb.is_finite() {
-                return Err(XsecError::value(
-                    "sum_term_derivation",
-                    d_val_pb,
-                    "converted derivation value in pb is not finite",
-                ));
-            }
-            let denom = t.xsec.pb().abs().max(d_val_pb.abs()).max(1e-30);
-            if (d_val_pb - t.xsec.pb()).abs() / denom > tol {
-                return Err(XsecError::InvalidUncertainty(format!(
-                    "sum term[{idx}] derivation value {d_val} {u} ({d_val_pb} pb) disagrees with xsec {} pb",
-                    t.xsec.pb()
-                )));
-            }
-            if u == crate::units::XsecUnit::Pb {
-                deriv_terms.push(t.derivation.clone());
-            } else {
-                deriv_terms.push(crate::provenance::Derivation::UnitConversion {
-                    from: u,
-                    to: crate::units::XsecUnit::Pb,
-                    factor,
-                    inner: Box::new(t.derivation.clone()),
-                    value: t.xsec.pb(),
-                });
-            }
-        }
-
+        let deriv_terms = terms
+            .iter()
+            .enumerate()
+            .map(|(idx, term)| verified_derivation_in_pb(idx, term))
+            .collect::<Result<_>>()?;
         let plain: Vec<ProcessSumTerm<'_>> = terms
             .iter()
             .map(|t| ProcessSumTerm {
@@ -1390,15 +1154,20 @@ impl TheoryUnc {
             })
             .collect();
         let (xsec, unc) = Self::sum_processes(&plain, declared_cross_pack_tags)?;
-        let derivation = crate::provenance::Derivation::Sum {
+        let derivation = Derivation::Sum {
             terms: deriv_terms,
-            unit: Some(crate::units::XsecUnit::Pb),
+            unit: Some(XsecUnit::Pb),
             value: xsec.pb(),
         };
-        let _ = derivation.recompute_value()?;
+        derivation.recompute_value()?;
 
-        let notes = build_process_sum_unc_notes(terms, declared_cross_pack_tags, &unc)?;
-        let unc_derivation = crate::provenance::UncDerivation::from_theory_unc(&unc, notes)?;
+        let labels: Vec<String> = terms
+            .iter()
+            .enumerate()
+            .map(|(idx, term)| provenance_term_label(idx, term))
+            .collect();
+        let notes = process_sum_unc_notes(&plain, &labels, declared_cross_pack_tags, &unc)?;
+        let unc_derivation = UncDerivation::from_theory_unc(&unc, notes)?;
         Ok(ProcessSumResult {
             xsec,
             unc,
@@ -1408,197 +1177,180 @@ impl TheoryUnc {
     }
 }
 
-fn provenance_term_label(idx: usize, term: &ProvenanceSumTerm<'_>) -> String {
-    fn inner_label(d: &crate::provenance::Derivation) -> Option<String> {
-        match d {
-            crate::provenance::Derivation::UnitConversion { inner, .. } => inner_label(inner),
-            crate::provenance::Derivation::Transcribed {
-                pack_id,
-                edition,
-                entry_id,
-                ..
-            }
-            | crate::provenance::Derivation::Derived {
-                pack_id,
-                edition,
-                entry_id,
-                ..
-            }
-            | crate::provenance::Derivation::Interpolated {
-                pack_id,
-                edition,
-                entry_id,
-                ..
-            }
-            | crate::provenance::Derivation::Imported {
-                pack_id,
-                edition,
-                entry_id,
-                ..
-            } => {
-                if pack_id.is_empty() {
-                    Some(entry_id.clone())
-                } else {
-                    let slug = entry_id.split_once(':').map(|(_, s)| s).unwrap_or(entry_id);
-                    if edition.is_empty() {
-                        Some(format!("{pack_id}:{slug}"))
-                    } else {
-                        Some(format!("{pack_id}@{edition}:{slug}"))
-                    }
-                }
-            }
-            crate::provenance::Derivation::GeneratorAnchor { sample, .. }
-            | crate::provenance::Derivation::Override { sample, .. } => Some(sample.clone()),
-            crate::provenance::Derivation::Literal { label, .. } => Some(label.clone()),
-            _ => None,
-        }
+/// Verify that a term's derivation is internally consistent, carries an explicit cross-section
+/// unit, and matches `term.xsec`; non-pb derivations are wrapped in a `UnitConversion`.
+fn verified_derivation_in_pb(idx: usize, term: &ProvenanceSumTerm<'_>) -> Result<Derivation> {
+    let derivation = term.derivation;
+    let value = derivation.recompute_value()?;
+    let Some(unit) = derivation.unit() else {
+        return Err(XsecError::InvalidUncertainty(format!(
+            "sum term[{idx}] derivation has no cross-section unit (dimensionless); cannot sum in pb"
+        )));
+    };
+    let factor = unit.to_pb_factor();
+    let value_pb = value * factor;
+    if !value_pb.is_finite() {
+        return Err(XsecError::value(
+            "sum_term_derivation",
+            value_pb,
+            "converted derivation value in pb is not finite",
+        ));
     }
-    inner_label(term.derivation).unwrap_or_else(|| format!("term[{idx}] ({})", term.pack_id))
+    let xsec_pb = term.xsec.pb();
+    let tolerance = if derivation.contains_interpolation() {
+        1e-6
+    } else {
+        1e-12
+    };
+    let scale = xsec_pb.abs().max(value_pb.abs()).max(1e-30);
+    if (value_pb - xsec_pb).abs() / scale > tolerance {
+        return Err(XsecError::InvalidUncertainty(format!(
+            "sum term[{idx}] derivation value {value} {unit} ({value_pb} pb) disagrees with xsec {xsec_pb} pb"
+        )));
+    }
+    Ok(match unit {
+        XsecUnit::Pb => derivation.clone(),
+        _ => Derivation::UnitConversion {
+            from: unit,
+            to: XsecUnit::Pb,
+            factor,
+            inner: Box::new(derivation.clone()),
+            value: xsec_pb,
+        },
+    })
 }
 
-fn build_process_sum_unc_notes(
-    terms: &[ProvenanceSumTerm<'_>],
+fn provenance_term_label(idx: usize, term: &ProvenanceSumTerm<'_>) -> String {
+    let mut derivation = term.derivation;
+    while let Derivation::UnitConversion { inner, .. } = derivation {
+        derivation = inner;
+    }
+    match derivation {
+        Derivation::Transcribed {
+            pack_id,
+            edition,
+            entry_id,
+            ..
+        }
+        | Derivation::Derived {
+            pack_id,
+            edition,
+            entry_id,
+            ..
+        }
+        | Derivation::Interpolated {
+            pack_id,
+            edition,
+            entry_id,
+            ..
+        }
+        | Derivation::Imported {
+            pack_id,
+            edition,
+            entry_id,
+            ..
+        } => {
+            let slug = entry_id.split_once(':').map_or(&**entry_id, |(_, s)| s);
+            match (pack_id.is_empty(), edition.is_empty()) {
+                (true, _) => entry_id.clone(),
+                (false, true) => format!("{pack_id}:{slug}"),
+                (false, false) => format!("{pack_id}@{edition}:{slug}"),
+            }
+        }
+        Derivation::GeneratorAnchor { sample, .. } | Derivation::Override { sample, .. } => {
+            sample.clone()
+        }
+        Derivation::Literal { label, .. } => label.clone(),
+        _ => format!("term[{idx}] ({})", term.pack_id),
+    }
+}
+
+/// Describe how [`TheoryUnc::sum_processes`] grouped each component of `terms`.
+fn process_sum_unc_notes(
+    terms: &[ProcessSumTerm<'_>],
+    labels: &[String],
     declared_cross_pack_tags: &BTreeSet<String>,
     combined: &TheoryUnc,
 ) -> Result<Vec<String>> {
     let mut notes = Vec::new();
-    let unique_packs: BTreeSet<&str> = terms.iter().map(|t| t.pack_id).collect();
-    let cross_pack = unique_packs.len() > 1;
-
-    let any_has_pdf_alphas = terms
-        .iter()
-        .any(|t| t.unc.components.contains_key("pdf_alphas"));
-    let any_has_split_pdf = terms
-        .iter()
-        .any(|t| t.unc.components.contains_key("pdf") || t.unc.components.contains_key("alphas"));
-    let coalesce_pdf_alphas = any_has_pdf_alphas && any_has_split_pdf;
-    if coalesce_pdf_alphas {
+    let is_cross_pack = terms.iter().any(|t| t.pack_id != terms[0].pack_id);
+    let coalesced_pdf_alphas = mixes_merged_and_split_pdf(terms.iter().map(|t| t.unc));
+    if coalesced_pdf_alphas {
         notes.push(
             "coalesced split 'pdf'/'alphas' components into 'pdf_alphas' across mixed terms"
                 .to_string(),
         );
     }
+    let is_declared = |name: &str| {
+        declared_cross_pack_tags.contains(name)
+            || (name == "pdf_alphas"
+                && coalesced_pdf_alphas
+                && ["pdf", "alphas"]
+                    .iter()
+                    .any(|&split| declared_cross_pack_tags.contains(split)))
+    };
 
-    // Mirror normalized component sets (including empty-component `Given` -> `"total"` and coalescing).
-    let mut term_labels: Vec<String> = Vec::with_capacity(terms.len());
-    let mut term_comps: Vec<BTreeMap<String, Option<String>>> = Vec::with_capacity(terms.len());
-    let mut all_names: BTreeSet<String> = BTreeSet::new();
-    let mut all_linear = true;
-    let mut all_envelope = true;
-    let mut any_active = false;
-    let mut all_quad_exact = true;
-
-    for (idx, t) in terms.iter().enumerate() {
-        term_labels.push(provenance_term_label(idx, t));
-        let term_tot = t.unc.total()?;
-        let mut cmap: BTreeMap<String, Option<String>> = t
-            .unc
-            .components
-            .iter()
-            .map(|(k, v)| (k.clone(), v.correlation.clone()))
-            .collect();
-        let mut quad_exact = t.unc.total_rule == TotalRule::Quadrature;
-        if t.unc.total_rule == TotalRule::Given && cmap.is_empty() {
-            if term_tot.down > 0.0 || term_tot.up > 0.0 {
-                cmap.insert("total".to_string(), None);
-            }
-            quad_exact = true;
-        }
-        let is_active = term_tot.down > 0.0 || term_tot.up > 0.0 || !cmap.is_empty();
-        if is_active {
-            any_active = true;
-            if t.unc.total_rule != TotalRule::Linear {
-                all_linear = false;
-            }
-            if t.unc.total_rule != TotalRule::Envelope {
-                all_envelope = false;
-            }
-        }
-        if !quad_exact {
-            all_quad_exact = false;
-        }
-        if coalesce_pdf_alphas && !cmap.contains_key("pdf_alphas") {
-            let pdf_opt = cmap.remove("pdf");
-            let alphas_opt = cmap.remove("alphas");
-            if pdf_opt.is_some() || alphas_opt.is_some() {
-                let corr = match (pdf_opt, alphas_opt) {
-                    (Some(pcorr), Some(acorr)) => {
-                        if pcorr == acorr {
-                            pcorr
-                        } else {
-                            None
-                        }
-                    }
-                    (Some(pcorr), None) => pcorr,
-                    (None, Some(acorr)) => acorr,
-                    (None, None) => None,
-                };
-                cmap.insert("pdf_alphas".to_string(), corr);
-            }
-        }
-        for name in cmap.keys() {
-            all_names.insert(name.clone());
-        }
-        term_comps.push(cmap);
-    }
-    let all_envelope = any_active && all_envelope;
-
-    for comp_name in &all_names {
-        let mut tagged: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut untagged: Vec<String> = Vec::new();
-        for (label, cmap) in term_labels.iter().zip(term_comps.iter()) {
-            if let Some(corr_opt) = cmap.get(comp_name) {
-                match corr_opt {
-                    Some(tag) => tagged.entry(tag.clone()).or_default().push(label.clone()),
-                    None => untagged.push(label.clone()),
+    let terms = normalize_sum_terms(terms, declared_cross_pack_tags)?;
+    let component_names: BTreeSet<&String> =
+        terms.iter().flat_map(|t| t.components.keys()).collect();
+    for name in component_names {
+        let mut tagged: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut untagged: Vec<&str> = Vec::new();
+        for (label, term) in labels.iter().zip(&terms) {
+            if let Some(comp) = term.components.get(name) {
+                match comp.correlation.as_deref() {
+                    Some(tag) => tagged.entry(tag).or_default().push(label),
+                    None => untagged.push(label),
                 }
             }
         }
         for (tag, members) in &tagged {
-            if members.len() > 1 {
-                notes.push(format!(
-                    "component '{comp_name}': correlation tag '{tag}' summed linearly across [{}]",
-                    members.join(", ")
-                ));
+            let how = if members.len() > 1 {
+                format!("summed linearly across [{}]", members.join(", "))
             } else if tagged.len() > 1 || !untagged.is_empty() {
-                notes.push(format!(
-                    "component '{comp_name}': correlation tag '{tag}' on [{}] combined in quadrature with other groups",
-                    members.join(", ")
-                ));
-            }
+                format!(
+                    "on [{}] combined in quadrature with other groups",
+                    members[0]
+                )
+            } else {
+                continue;
+            };
+            notes.push(format!("component '{name}': correlation tag '{tag}' {how}"));
         }
         if !untagged.is_empty() && (untagged.len() > 1 || !tagged.is_empty()) {
-            let declared_cross = declared_cross_pack_tags.contains(comp_name)
-                || (comp_name == "pdf_alphas"
-                    && coalesce_pdf_alphas
-                    && (declared_cross_pack_tags.contains("pdf")
-                        || declared_cross_pack_tags.contains("alphas")));
-            let cross_note = if cross_pack && declared_cross {
+            let cross_note = if is_cross_pack && is_declared(name) {
                 " (declared cross-pack uncorrelated)"
             } else {
                 ""
             };
             notes.push(format!(
-                "component '{comp_name}': untagged terms [{}] combined in quadrature{cross_note}",
+                "component '{name}': untagged terms [{}] combined in quadrature{cross_note}",
                 untagged.join(", ")
             ));
         }
         if tagged.len() > 1 {
-            let tags: Vec<&str> = tagged.keys().map(String::as_str).collect();
+            let tags: Vec<&str> = tagged.into_keys().collect();
             notes.push(format!(
-                "component '{comp_name}': distinct correlation tags [{}] combined in quadrature",
+                "component '{name}': distinct correlation tags [{}] combined in quadrature",
                 tags.join(", ")
             ));
         }
     }
 
-    if !all_linear && !all_envelope && !all_quad_exact && combined.total_rule == TotalRule::Given {
+    let has_mixed_rules = |rule| {
+        let mut active = terms.iter().filter(|t| t.is_active());
+        active.any(|t| t.total_rule != rule)
+    };
+    if combined.total_rule == TotalRule::Given
+        && has_mixed_rules(TotalRule::Linear)
+        && has_mixed_rules(TotalRule::Envelope)
+        && !terms.iter().all(|t| t.quadrature_exact)
+    {
         notes.push(
             "mixed total_rule across summed terms: exact combined total preserved in TotalRule::Given"
                 .to_string(),
         );
     }
-
     Ok(notes)
 }
 
