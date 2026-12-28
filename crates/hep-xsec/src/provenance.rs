@@ -17,7 +17,7 @@ use crate::util::{agrees_within, powi};
 
 /// Largest relative difference allowed between a recorded value and the same value recomputed.
 const ALGEBRAIC_REL_TOL: f64 = 1e-12;
-/// The same when the derivation interpolates.
+/// Maximum relative tolerance for interpolated derivations.
 const INTERPOLATED_REL_TOL: f64 = 1e-6;
 
 /// High-level kind of bibliographic or technical source referenced by a pack.
@@ -34,7 +34,7 @@ pub enum SourceKind {
 }
 
 impl SourceKind {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Paper => "paper",
@@ -62,7 +62,7 @@ pub enum DerivedOp {
 }
 
 impl DerivedOp {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sum => "sum",
@@ -361,7 +361,7 @@ impl Derivation {
         }
     }
 
-    /// The nodes this one is computed from, or replaces.
+    /// Direct child nodes that feed into (or are replaced by) this derivation.
     fn children(&self) -> Vec<&Self> {
         match self {
             Self::Derived { inputs, .. } => inputs.iter().collect(),

@@ -233,7 +233,7 @@ fn era_bin(bin_prefix: &str, sample: &ExportSample<'_>) -> Result<String> {
 /// Columns keyed by `(bin, process)`, each cell holding at most one sample.
 type ColumnCells = BTreeMap<(String, String), CombineColumn>;
 
-/// Add a column; `clash` completes the error for a cell that is already taken.
+/// Inserts a `(bin, process)` column, returning an error formatted with `clash` if the cell is occupied.
 fn insert_column(
     cells: &mut ColumnCells,
     column: CombineColumn,
@@ -773,7 +773,7 @@ fn datacard_columns(export: &CombineExport, opts: &CombineOptions) -> Result<Vec
         }
         return Ok(cells.into_values().collect());
     }
-    // Without a process map, samples whose sanitized names clash are told apart by a suffix.
+    // Without a process map, disambiguate colliding sanitized sample names with numeric suffixes.
     let mut used = BTreeSet::new();
     sample_columns
         .map(|column| {

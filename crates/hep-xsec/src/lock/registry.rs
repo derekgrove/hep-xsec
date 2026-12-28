@@ -390,7 +390,7 @@ impl PackRegistry {
     }
 }
 
-/// Derived entries may refer to derived entries; stop well before a reference cycle can recurse away.
+/// Maximum recursion depth when expanding derived provenance inputs, guarding against reference cycles.
 const MAX_EXPANSION_DEPTH: usize = 8;
 
 /// Where the inputs of a derived entry are looked up, and at which coordinates.
@@ -417,7 +417,7 @@ fn unique_alias<'a>(alias: &str, ids: &'a [String]) -> Result<&'a str> {
     }
 }
 
-/// An entry, the pack it came from, and the sorted superseded editions passed over to reach it.
+/// Resolved entry, its owning pack, and any sorted superseded editions skipped during auto-resolution.
 type Selected<'a, T> = (&'a Pack, &'a T, Vec<String>);
 
 /// Pick the only entry, or the only one whose edition is not superseded.

@@ -14,8 +14,8 @@ pub fn escape_latex(s: &str) -> String {
     escape_with(s, |_| None)
 }
 
-/// Escape a BibTeX field value. BibTeX counts braces even when they are escaped, so literal ones
-/// become balanced macros; `<`, `>` and `|` stay as they are.
+/// Escape a BibTeX field value. BibTeX counts braces even when backslash-escaped, so literal braces
+/// become balanced macros; `<`, `>`, and `|` remain unchanged.
 pub(in crate::export) fn escape_bibtex_value(value: &str) -> String {
     escape_with(value, |ch| match ch {
         '{' => Some("\\textbraceleft{}"),

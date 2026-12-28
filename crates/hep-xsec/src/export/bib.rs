@@ -30,7 +30,7 @@ pub fn bibtex_cite_key(raw: &str) -> String {
     }
 }
 
-/// What a raw reference stands for: a source of the lock, or only its own text.
+/// Resolved target of a raw citation string: either a structured `SourceEntry` or a literal label.
 #[derive(PartialEq)]
 enum Cited<'a> {
     Source(&'a SourceEntry),
@@ -153,7 +153,7 @@ pub fn export_bibtex(lock: &LockFile) -> String {
     out
 }
 
-/// Replace the key of a BibTeX record, leaving text without a `@type{key,` start as it is.
+/// Replaces the citation key of a BibTeX record; returns text unchanged if it lacks a `@type{key,` header.
 fn with_cite_key(bibtex: &str, key: &str) -> String {
     let parts = bibtex
         .split_once('{')

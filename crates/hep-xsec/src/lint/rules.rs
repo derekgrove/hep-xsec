@@ -232,8 +232,8 @@ impl LintReport {
         });
     }
 
-    /// Put suppressed lints in an order that does not depend on the order of the manifest, which
-    /// keeps the digests of locks and ledgers independent of it too.
+    /// Sorts suppressed lints deterministically so lock and ledger digests do not depend on
+    /// manifest ordering.
     pub(crate) fn sort_suppressed(&mut self) {
         self.suppressed.sort_by(|a, b| {
             (&a.sample, &a.code, &a.rule, &a.reason).cmp(&(&b.sample, &b.code, &b.rule, &b.reason))

@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::hash::{hash_fields, hash_json};
 use crate::pickle::{reduce, require_text};
 
-/// Single emitted lint diagnostic (`XS001`..`XS021`).
+/// Single emitted lint diagnostic (`XS001`..`XS025`).
 #[pyclass(frozen, eq, module = "hep_xsec._hep_xsec", name = "LintDiagnostic")]
 #[derive(Clone, PartialEq, Eq)]
 pub struct PyLintDiagnostic {

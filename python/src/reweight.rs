@@ -33,8 +33,9 @@ fn invalid_plan(err: XsecError) -> Error {
     XsecError::InvalidReweightPlan(reason).into()
 }
 
-/// The library accepts a derivation whose recomputed value matches the scale factor. The recorded
-/// value has to match too: for an interpolated one, the two may differ by up to 1e-6.
+/// In addition to recomputed derivation validation in core, verifies that the recorded
+/// `derivation.value()` matches `entry.scale_factor` (interpolated nodes allow up to 1e-6 drift
+/// against recomputation).
 fn check_recorded_scale(entry: &ReweightEntry) -> Result<()> {
     if let (Some(scale), Some(derivation)) = (entry.scale_factor, &entry.derivation) {
         let recorded = derivation.value();

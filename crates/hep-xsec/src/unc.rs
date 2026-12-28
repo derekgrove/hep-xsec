@@ -90,7 +90,7 @@ pub enum UncKind {
 }
 
 impl UncKind {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Rel => "rel",
@@ -139,7 +139,7 @@ pub enum TotalRule {
 }
 
 impl TotalRule {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Quadrature => "quadrature",
@@ -401,7 +401,7 @@ impl Shift {
     }
 }
 
-/// One summed term after its components are put on a common footing by [`normalize_sum_terms`].
+/// One summed term after component normalization by [`normalize_sum_terms`].
 struct NormalizedTerm {
     xsec_pb: f64,
     total_rule: TotalRule,
@@ -618,8 +618,9 @@ fn add_shift<'a>(shifts: &mut BTreeMap<&'a str, Shift>, tag: &'a str, shift: Shi
 /// Combine one component name across all terms: signed shifts add linearly within a correlation
 /// tag, and untagged shifts add in quadrature.
 ///
-/// Returns whether the name had to be split, one output component per tag, so that every tag
-/// survives into ledger, Combine, and correctionlib exports instead of an opaque residual.
+/// Returns `true` if the component had to be split into one output entry per correlation tag so
+/// every tag survives into ledger, Combine, and correctionlib exports instead of collapsing into
+/// an opaque residual.
 fn combine_component(
     components: &mut BTreeMap<String, UncComponent>,
     name: &str,
@@ -948,7 +949,7 @@ impl GroupedQuadrature {
         }
     }
 
-    /// Whether the components account for the quoted total on their own.
+    /// Returns `true` if the components reproduce the quoted total without a residual.
     ///
     /// Components sharing a tag come from printed tables, so they get 5e-4 (0.05%) of rounding:
     /// LHCHWG Report 5 `ggf`, where `thu` and `pdf_th` share `higgs_ggf_thu`, closes to ~0.008%.

@@ -301,13 +301,13 @@ impl<'a> Table<'a> {
         self.numbers.len() + 4
     }
 
-    /// Rows, group titles, and footnotes: what decides whether the table fits on one page.
+    /// Total visual row count (data rows, group headers, and footnotes) used to switch to `longtable`.
     fn visual_rows(&self) -> usize {
         self.rows().count() + self.groups.keys().flatten().count() + self.footnotes.len()
     }
 }
 
-/// The cross section, and the optional columns that at least one row has something to show in.
+/// Active numeric columns: always `Sigma`, plus optional columns populated by at least one row.
 fn number_columns(rows: &[RowValues<'_>], unit: Option<&'static str>) -> Vec<NumberColumn> {
     let any_factor = |is_shown: fn(&LockedFactors) -> bool| {
         rows.iter()

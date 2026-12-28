@@ -267,7 +267,7 @@ fn randomly_damaged_documents_never_panic_and_accepted_ones_round_trip() {
     assert!((20..380).contains(&accepted_packs), "{accepted_packs}");
 }
 
-/// Whatever an importer accepts must be a pack that this library can load.
+/// Every pack produced by an importer must parse cleanly through `Pack::from_toml_str`.
 #[test]
 fn randomly_damaged_imports_never_panic_and_give_loadable_packs() {
     const SUSY: &str = include_str!("fixtures/susy_wg_fuenf_2d_noparams.json");
@@ -513,7 +513,7 @@ fn one_dimensional_queries_stay_inside_the_table() {
             assert!(grid.eval("p", 150.0).is_err());
             continue;
         }
-        // A flat stretch stays flat, and no curve leaves the range of its neighbours.
+        // A flat stretch stays flat, and no curve leaves the range of its neighbors.
         for step in 1..100 {
             let x = 100.0 + 3.0 * f64::from(step);
             let below = xs.partition_point(|&node| node <= x) - 1;
@@ -818,7 +818,7 @@ fn leaves(value: &Value, path: &str, found: &mut Vec<String>) {
     }
 }
 
-/// Change every value of `document` in turn and return those whose change is accepted.
+/// Mutate each JSON leaf value one at a time and return paths whose mutation is accepted.
 fn unnoticed_changes(document: &str, accepts: impl Fn(&str) -> bool) -> Vec<String> {
     assert!(accepts(document));
     let original: Value = serde_json::from_str(document).unwrap();
@@ -1069,7 +1069,7 @@ fn accents_next_to_braces_keep_bibtex_balanced() {
     }
 }
 
-/// Names are free text. Whatever is in them, each sample stays on one row of a table.
+/// Special characters in sample names must be escaped so each sample stays on a single table row.
 #[test]
 fn hostile_sample_names_stay_on_one_table_row() {
     let hostile = [
@@ -1154,7 +1154,7 @@ mod command_line {
         command.args(args).output().unwrap()
     }
 
-    /// The command fails with a message, and prints nothing that could be taken for a result.
+    /// Assert the command exits with code 1, emits an error on stderr, and writes nothing to stdout.
     fn assert_refused(args: &[&str]) -> String {
         let output = run(args);
         let message = String::from_utf8(output.stderr).unwrap();
@@ -1189,7 +1189,7 @@ mod command_line {
         assert_refused(&["lock", "/no/such/manifest.toml"]);
     }
 
-    /// `--switch=value` would otherwise look as if the value had been taken into account.
+    /// Boolean switches must reject `=value` syntax instead of silently ignoring the value.
     #[test]
     fn switches_do_not_take_values() {
         let plain = run(&["about", "--json"]);

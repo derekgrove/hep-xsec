@@ -154,7 +154,7 @@ pub enum ReweightStatus {
 }
 
 impl ReweightStatus {
-    /// Lowercase name, as serialized.
+    /// Canonical snake_case string identifier used in serialized files, reports, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unchanged => "unchanged",
@@ -175,7 +175,7 @@ pub enum ReweightKind {
 }
 
 impl ReweightKind {
-    /// Lowercase name, as serialized.
+    /// Canonical snake_case string identifier used in serialized files, reports, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LockXsec => "lock_xsec",
@@ -216,7 +216,7 @@ pub struct ReweightEntry {
 }
 
 impl ReweightEntry {
-    /// An entry that must be reskimmed for `reasons`, with nothing else filled in.
+    /// Creates a `MustReskim` entry with the given `reasons` and empty values/metadata.
     fn blocked(name: impl Into<String>, reasons: Vec<ReskimReason>) -> Self {
         Self {
             name: name.into(),
@@ -672,7 +672,7 @@ impl ReweightEntry {
     }
 }
 
-/// Shortest decimal form, or `-` when there is no value.
+/// Formats an optional `f64` using its shortest decimal form, or `"-"` when `None`.
 pub(crate) fn optional_number(value: Option<f64>) -> String {
     value.map_or_else(|| "-".to_string(), |value| value.to_string())
 }

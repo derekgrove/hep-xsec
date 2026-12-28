@@ -14,8 +14,8 @@ use crate::units::{CrossSection, XsecUnit};
 /// Maximum dimensionality for N-D rectilinear multilinear interpolation (RFC Decision 4.8).
 pub const MAX_RECTILINEAR_DIMS: usize = 6;
 
-/// Most cells that a grid may span, so that scattered points cannot exhaust memory: `n` points
-/// that share no coordinate span `n^d` cells.
+/// Maximum number of tensor cells a rectilinear grid may allocate; guards against memory
+/// exhaustion from scattered points (`n` points with distinct coordinates span `n^d` cells).
 const MAX_TENSOR_CELLS: usize = 1 << 24;
 
 /// Full tensor-product N-D rectilinear grid (`2 <= N <= 6`) with multilinear interpolation in transformed coordinates.
@@ -281,7 +281,7 @@ impl RectilinearGrid {
     }
 }
 
-/// A cell corner, or the partial result of collapsing several, in interpolation space.
+/// A cell corner or intermediate partially collapsed point in interpolation space.
 struct Corner {
     y: f64,
     unc: TheoryUnc,

@@ -14,7 +14,7 @@ pub(crate) trait DatasetSample {
 /// A sample together with the name it has in its snapshot.
 type Named<'a, S> = (&'a str, &'a S);
 
-/// What became of one sample between two snapshots.
+/// Classification of a sample between two snapshots.
 pub(crate) enum Pairing<'a, S> {
     Matched {
         old: Named<'a, S>,
@@ -65,7 +65,8 @@ pub(crate) fn pair_by_name<'a, S>(
 /// Samples of one snapshot by dataset, then campaign.
 type DatasetIndex<'a, S> = BTreeMap<&'a str, BTreeMap<Option<&'a str>, Named<'a, S>>>;
 
-/// Every sample must name a dataset, and no two samples may share `(dataset, campaign)`.
+/// Indexes samples by `(dataset, campaign)`, requiring every sample to specify a non-empty dataset
+/// and rejecting duplicate `(dataset, campaign)` keys.
 fn index_by_dataset<'a, S: DatasetSample>(
     samples: &'a BTreeMap<String, S>,
     side: &str,

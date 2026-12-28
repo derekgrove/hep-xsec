@@ -39,8 +39,9 @@ impl Number {
         Self::new(value.to_string(), None)
     }
 
-    /// `value` and its uncertainty, all rounded to the decimal place that `rounding` gives the
-    /// smaller non-zero bound. Without an uncertainty large enough to show, the exact value.
+    /// Formats `value` and its uncertainty rounded to the decimal place chosen by `rounding` on
+    /// the smaller non-zero bound, falling back to [`Self::exact`] when the uncertainty is absent
+    /// or negligible.
     pub(super) fn with_unc(value: f64, unc: Option<AsymRel>, rounding: LatexRounding) -> Self {
         unc.and_then(|unc| Self::rounded_to_unc(value, unc, rounding))
             .unwrap_or_else(|| Self::exact(value))

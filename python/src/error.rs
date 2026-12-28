@@ -152,8 +152,7 @@ pub fn add_exception_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Error of a binding function: any Python exception, or a library error converted to one, so
-/// that `?` works on both.
+/// Wraps any Python exception or converted `XsecError` so `?` works uniformly in bindings.
 pub struct Error(PyErr);
 
 pub type Result<T> = std::result::Result<T, Error>;

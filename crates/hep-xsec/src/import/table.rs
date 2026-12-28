@@ -167,7 +167,7 @@ impl TableCheckReport {
         }
     }
 
-    /// Warn (`XS013`) where a cross section rises along an automatically recognized binned family.
+    /// Emits `XS013` warnings wherever cross sections rise across an auto-detected binned family.
     fn check_families(&mut self) {
         let mut families: BTreeMap<String, Vec<(f64, &str, f64)>> = BTreeMap::new();
         for row in &self.rows {

@@ -369,7 +369,7 @@ impl ExplainReport {
     }
 }
 
-/// One row of the variable table: a number that enters a derivation, and where it is from.
+/// One row in the variable provenance table: an input value and its bibliographic origin.
 ///
 /// Shared with the Python bindings; not part of the stable API.
 #[doc(hidden)]
@@ -418,7 +418,7 @@ impl Derivation {
         }
     }
 
-    /// Where the value stands in its source; for a product, that of its anchor.
+    /// Source locator (e.g. table or page) for this value; for a product, taken from its anchor.
     #[doc(hidden)]
     pub fn primary_locator(&self) -> Option<&str> {
         match self {
@@ -625,7 +625,7 @@ impl Derivation {
         rows.push(row);
     }
 
-    /// `(pack, entry)` of every pack value whose position in its source is not recorded.
+    /// Collects `(pack_id, entry_id)` for transcribed pack entries that lack a recorded locator.
     fn collect_unlocated_entries<'a>(&'a self, entries: &mut BTreeSet<(&'a str, &'a str)>) {
         if let Self::Transcribed {
             pack_id,

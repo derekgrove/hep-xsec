@@ -259,7 +259,8 @@ impl LockDiff {
             && self.samples.is_empty()
     }
 
-    /// Whether the locks differ only in a way that no section of the report describes.
+    /// Returns `true` when no report section (packs, digests, sources, suppressed lints, samples)
+    /// contains differences.
     fn has_no_section(&self) -> bool {
         self.pack_changes.is_empty()
             && self.pack_digest_changes.is_empty()
@@ -510,7 +511,7 @@ fn diff_pack_editions(
     changes
 }
 
-/// Editions by pack ID. A key without an edition is told apart by its license.
+/// Groups editions by pack ID, falling back to the license string for keys without `@edition`.
 fn editions_by_pack(packs: &BTreeMap<String, LockedPackRef>) -> BTreeMap<&str, BTreeSet<&str>> {
     let mut editions: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (key, pinned) in packs {

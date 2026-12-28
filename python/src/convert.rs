@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
-/// The option called `raw`, in any case. `expected` lists the names to suggest otherwise.
+/// Matches `raw` case-insensitively against `options`, citing `expected` on failure.
 pub fn choice<T, const N: usize>(
     what: &str,
     raw: &str,

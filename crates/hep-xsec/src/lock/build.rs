@@ -351,7 +351,7 @@ impl<'a> LockBuilder<'a> {
         let theory = match process_query {
             Some(query) => match self.bind_process(sample, query, sqrt_s)? {
                 Some(bound) => Some((query, bound)),
-                // Tabulated at another energy only: already denied, so leave the sample out.
+                // Process exists only at another energy; XS005 was emitted, so skip locking it.
                 None => return Ok(()),
             },
             None => None,
@@ -504,7 +504,7 @@ impl<'a> LockBuilder<'a> {
         }
     }
 
-    /// The generator's cross section, if there is a usable one (`XS001`, `XS009`, `XS010`).
+    /// Validates and returns the generator cross section if usable (`XS001`, `XS009`, `XS010`).
     fn generator_xsec(&mut self, sample: &'a SampleSpec) -> Result<Option<CrossSection>> {
         let name = &sample.name;
         let Some(witness) = &sample.generator else {
@@ -628,7 +628,7 @@ impl<'a> LockBuilder<'a> {
                 let entry = format!("branching ratio '{query}'");
                 self.check_auto_resolved(sample, &entry, &reference, &superseded);
             }
-            // An identical ratio applied again is 100% self-correlated: count it, don't re-add it.
+            // Repeated identical BR is 100% self-correlated: increment its exponent instead of adding a new term.
             let seen = factors
                 .from_packs
                 .iter_mut()

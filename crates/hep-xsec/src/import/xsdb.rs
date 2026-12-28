@@ -287,7 +287,7 @@ impl XsdbRecord {
         .any(|text| campaign_matches(text, campaign))
     }
 
-    /// The trimmed campaign tag, when there is one.
+    /// Trimmed campaign tag, if present and non-empty.
     fn campaign_tag(&self) -> Option<&str> {
         self.campaign
             .as_deref()
@@ -398,7 +398,7 @@ impl XsdbSanitizeReport {
         Ok(pack.finish())
     }
 
-    /// Give every record a unique pack slug, adding the campaign where a process name repeats.
+    /// Assigns each record a unique pack slug, appending the campaign when a process name repeats.
     fn records_by_slug(&self) -> Result<BTreeMap<String, &XsdbRecord>> {
         let mut by_name: BTreeMap<&str, Vec<&XsdbRecord>> = BTreeMap::new();
         for record in &self.records {

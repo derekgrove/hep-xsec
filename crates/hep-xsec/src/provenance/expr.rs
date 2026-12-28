@@ -44,7 +44,7 @@ impl Notation {
         }
     }
 
-    /// A pack entry's own symbol, or its label.
+    /// Returns the pack entry's LaTeX/math symbol if set, otherwise formats its pack/edition/id label.
     fn entry(self, symbol: Option<&String>, (pack, edition, id): (&str, &str, &str)) -> String {
         match symbol {
             Some(symbol) => symbol.clone(),
@@ -52,7 +52,7 @@ impl Notation {
         }
     }
 
-    /// `(m_h=125, tan_beta=2)`, or nothing without coordinates.
+    /// Formats axis coordinates as `(m_h=125, tan_beta=2)`, or returns empty if `coords` is empty.
     pub(super) fn coordinates(self, coords: &BTreeMap<String, f64>) -> String {
         if coords.is_empty() {
             return String::new();
@@ -148,7 +148,7 @@ impl Notation {
                 .map(|factor| raise(factor.label.clone(), true, factor.power))
                 .collect(),
             Self::Latex => {
-                // A symbol that stands for several different factors would be ambiguous.
+                // Avoid reusing an identical symbol across distinct factors.
                 let mut labels_by_symbol: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
                 for factor in factors {
                     if let Some(symbol) = factor.node.symbol() {
@@ -420,7 +420,7 @@ impl Derivation {
         }
     }
 
-    /// Equations of the factors that are themselves computed, innermost first and without repeats.
+    /// Collects deduplicated sub-equations for computed factors in bottom-up order.
     pub(super) fn sub_equations(&self, notation: Notation) -> Vec<Equation> {
         let mut equations = Vec::new();
         self.collect_sub_equations(notation, &mut equations);

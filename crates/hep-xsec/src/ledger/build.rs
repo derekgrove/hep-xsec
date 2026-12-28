@@ -185,8 +185,7 @@ impl<'a> LedgerBuilder<'a> {
         invalid_sample(name, reason)
     }
 
-    /// The era named by the ledger entry, else the era named like the locked campaign, else the
-    /// global luminosity.
+    /// Resolves the sample's luminosity from its explicit era, matching campaign era, or global lumi.
     fn resolve_lumi(
         &mut self,
         input: &'a LedgerSampleInput,
@@ -466,8 +465,8 @@ pub(super) fn combine_mc_stat(samples: &BTreeMap<String, LedgerSample>) -> Optio
 }
 
 impl YieldShift {
-    /// `Y * (1 - down)` and `Y * (1 + up)`. A negative interference yield scales the same way,
-    /// so "up" is the larger magnitude for either sign.
+    /// Computes `Y * (1 - down)` and `Y * (1 + up)`. Negative interference yields scale the same
+    /// way, so `up` always corresponds to the larger magnitude.
     pub(super) fn scaled(expected_yield: f64, down_rel: f64, up_rel: f64) -> Self {
         Self {
             down_yield: normalize_zero(expected_yield * (1.0 - down_rel)),

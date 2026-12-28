@@ -15,7 +15,7 @@ use crate::provenance::PyProvenance;
 use crate::reweight::{PyReweightEntry, PyReweightPlan};
 use crate::values::{PyCrossSection, PyTheoryUnc};
 
-/// The `__reduce__` of an object that [`_unpickle`] rebuilds from `payload`.
+/// Returns the `__reduce__` tuple that reconstructs an object via [`_unpickle`] from `payload`.
 pub fn reduce<'py>(py: Python<'py>, class: &str, payload: String) -> Result<Bound<'py, PyTuple>> {
     let unpickle = py.import("hep_xsec._hep_xsec")?.getattr("_unpickle")?;
     Ok((unpickle, (class, payload)).into_pyobject(py)?)
@@ -55,8 +55,7 @@ pub fn malformed(class: &str, reason: impl Display) -> Error {
     Error::invalid_value(format!("malformed {class} pickle: {reason}"))
 }
 
-/// Take one field out of a pickled object. `parse` is `serde_json::from_value`, which reads the
-/// type that the caller needs; an absent field reads as `null`.
+/// Extracts a named field from a JSON pickle payload, treating missing fields as `null`.
 pub fn take_field<T>(
     payload: &mut Value,
     name: &str,
@@ -80,7 +79,7 @@ pub fn agree(a: f64, b: f64, rel_tol: f64) -> bool {
     (a - b).abs() <= rel_tol * a.abs().max(b.abs()).max(1e-30)
 }
 
-/// Pickle a sample as the whole document that it belongs to, and its name in there.
+/// Pickles a sample by storing its parent serialized document alongside the sample name.
 pub fn reduce_sample<'py>(
     py: Python<'py>,
     class: &str,

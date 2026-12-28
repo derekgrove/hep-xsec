@@ -277,7 +277,7 @@ impl Points {
     }
 }
 
-/// The lower and upper edge of `y` under a relative shift, whatever the sign of `y`.
+/// Lower and upper bounds `(lo, hi)` of `y` under a relative shift, ordered correctly for either sign of `y`.
 fn shifted_bounds(y: f64, shift: AsymRel) -> (f64, f64) {
     let down = y * (1.0 - shift.down);
     let up = y * (1.0 + shift.up);
@@ -360,7 +360,7 @@ fn fits_log_axis(values: &[f64], range: Option<[f64; 2]>) -> bool {
     values.iter().all(|value| *value > 0.0) && range.is_none_or(|[lo, _]| lo > 0.0)
 }
 
-/// Label, colour, and opacity of the components with a fixed style, in drawing order.
+/// Label, color, and opacity for components with a fixed style, in drawing order.
 const COMPONENT_STYLES: [(&str, &str, &str, f64); 6] = [
     ("scale", "Scale unc.", "#FFA90E", 0.30),
     ("thu", "Theory (THU) unc.", "#FFA90E", 0.30),
@@ -614,7 +614,7 @@ pub fn export_fig_process_curve(
         points.push(x, eval.xsec.in_unit(opts.unit), Some(eval.unc.total()?));
     }
     let label = format!("{id} ({})", process.order.label);
-    // Without an interpolation method nothing is known between the nodes, so only they are drawn.
+    // Without interpolation (or with fewer than 2 nodes), omit the continuous curve and plot nodes only.
     let curve = if interp != InterpMethod::None && nodes.len() >= 2 {
         let mut curve = Curve {
             label: label.clone(),
@@ -689,7 +689,7 @@ fn canonical_process_id(sample: &LockedSample) -> Option<(&str, &str)> {
     }
 }
 
-/// What the samples of a lock are plotted against.
+/// X-axis variable selected for plotting a lockfile summary.
 enum LockAxis {
     Param(String),
     Energy,

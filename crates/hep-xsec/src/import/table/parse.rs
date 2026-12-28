@@ -9,7 +9,7 @@ use crate::error::{Result, XsecError};
 use crate::import::JsonObject;
 use crate::units::{split_unit_suffix, XsecUnit};
 
-/// Why a row's cross section could not be trusted even though the table itself is readable.
+/// Row-level validation defect in an otherwise parseable table.
 #[derive(Clone, Copy)]
 pub(super) enum RowProblem {
     ColumnCount { found: usize, expected: usize },

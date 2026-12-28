@@ -68,7 +68,7 @@ unc = { kind = "rel", total_rule = "quadrature", scale = { down = 0.04, up = 0.0
 
 
 def documents() -> Tuple[hx.Catalog, hx.NormLedger, hx.ReweightPlan]:
-    """A catalog, its ledger, and the plan that leaves the catalog as it is."""
+    """Build a catalog, its ledger, and a no-op self-reweight plan."""
     catalog, _ = hx.lock(MANIFEST, warn_lints=False)
     ledger, _ = hx.build_ledger(LEDGER, catalog, warn_lints=False)
     return catalog, ledger, hx.reweight(catalog, catalog)
@@ -264,7 +264,7 @@ class TestPickles(unittest.TestCase):
                     loaded = ext._unpickle(tag, json.dumps(forged))
                 except (hx.XsecError, KeyError):
                     continue
-                # Whatever is accepted must be a complete object of the same class.
+                # Any accepted payload must deserialize to a valid instance of the same class.
                 self.assertIs(type(loaded), type(original))
                 self.assertEqual(pickle.loads(pickle.dumps(loaded)), loaded)
                 self.assertIsInstance(repr(loaded), str)

@@ -17,7 +17,7 @@ use crate::util::{agrees_within, normalize_zero};
 
 /// Largest relative difference allowed between recorded numbers that must be equal.
 const RECORDED_REL_TOL: f64 = 1e-12;
-/// The same for statistical errors and shifts, which go through square roots and sums.
+/// Maximum relative tolerance for derived statistical uncertainties and shifts.
 const DERIVED_REL_TOL: f64 = 1e-9;
 
 impl NormLedgerPayload {
@@ -414,8 +414,8 @@ fn is_magnitude(value: f64) -> bool {
     value.is_finite() && value >= 0.0
 }
 
-/// Compare `(field, recorded, expected)` triples, with a tolerance relative to the total yield for
-/// absolute quantities and to one for relative (`_rel`) ones.
+/// Checks `(field, recorded, expected)` triples, scaling tolerance by `yield_scale` for absolute
+/// yields and by `1.0` for relative (`_rel`) fields.
 fn check_recomputed<const N: usize>(
     label: impl fmt::Display,
     yield_scale: f64,

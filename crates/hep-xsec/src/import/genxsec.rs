@@ -91,7 +91,7 @@ impl SummaryLine {
     }
 }
 
-/// The most complete cross section a report offers, with where and how it was measured.
+/// Best available cross-section stage in a report, with its source line and baked-in factors.
 struct ReportedStage {
     name: &'static str,
     xsec_pb: f64,
@@ -151,7 +151,7 @@ impl GenXSecReport {
         Ok(report)
     }
 
-    /// Whether a line of this kind can no longer belong to the current summary block.
+    /// Returns `true` if a summary line of this kind cannot belong to the current summary block.
     fn has_seen(&self, kind: SummaryLine) -> bool {
         let after_filter = self.after_filter_pb.is_some();
         match kind {
@@ -400,7 +400,7 @@ struct Measurement {
     unit: Option<XsecUnit>,
 }
 
-/// One log line, which knows its number for error messages.
+/// A trimmed log line paired with its 1-based line number for error reporting.
 struct LogLine<'a> {
     number: usize,
     text: &'a str,

@@ -481,7 +481,7 @@ pub fn about_json_value(reg: &PackRegistry) -> Value {
     })
 }
 
-/// How far the pack's supersession reaches, for packs that are superseded at all.
+/// Returns the supersession scope string if `pack` is marked superseded.
 fn supersession_scope_label(pack: &Pack) -> Option<&'static str> {
     pack.superseded_by
         .as_ref()
@@ -2390,7 +2390,7 @@ fn cmd_audit(args: &[String], io: &mut CliIo<'_>) -> CliResult {
 // Option parsers
 // ============================================================================
 
-/// Map an option's spelling to its value; `expected` lists the documented spellings.
+/// Maps a CLI flag string to its typed value, quoting `expected` in the error on mismatch.
 fn choose<T: Copy>(option: &str, raw: &str, choices: &[(&str, T)], expected: &str) -> CliResult<T> {
     choices
         .iter()

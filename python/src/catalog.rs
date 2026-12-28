@@ -31,9 +31,13 @@ use crate::registry::{
 };
 use crate::values::{pb_to, PyTheoryUnc};
 
-/// The first characters of a digest, for display.
+/// First 12 characters of a digest, for display (UTF-8 safe).
 pub fn short_digest(digest: &str) -> &str {
-    digest.get(..12).unwrap_or(digest)
+    let end = digest
+        .char_indices()
+        .nth(12)
+        .map_or(digest.len(), |(idx, _)| idx);
+    &digest[..end]
 }
 
 /// Typed locked sample entry inside an `xsec-lock/0` catalog.
@@ -560,7 +564,7 @@ pub fn match_mode(match_by: &str) -> Result<MatchMode> {
     )
 }
 
-/// The rendered comparison, and whether anything changed if that was asked for.
+/// Rendered diff text, optionally paired with a boolean indicating whether any difference exists.
 #[derive(IntoPyObject)]
 pub enum Comparison {
     Rendered(String),

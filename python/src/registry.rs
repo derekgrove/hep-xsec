@@ -132,7 +132,7 @@ impl PyPack {
     }
 }
 
-/// How far the pack's supersession reaches, for packs that are superseded at all.
+/// Returns the supersession scope string if `pack` is marked superseded.
 fn supersession_scope(pack: &Pack) -> Option<&'static str> {
     let superseded_by = pack.superseded_by.as_ref();
     superseded_by.map(|_| pack.supersession_scope.as_str())
@@ -178,7 +178,7 @@ pub fn load_pack(path: &Path) -> Result<Pack> {
     let text = read_text(path)?;
     let extension = path.extension().unwrap_or_default();
     let is_json = extension.eq_ignore_ascii_case("json");
-    // A malformed document is reported by the pack parser below.
+    // Malformed documents are reported by the pack parser below.
     let document: Value = if is_json {
         serde_json::from_str(&text).unwrap_or_default()
     } else {
@@ -191,7 +191,7 @@ pub fn load_pack(path: &Path) -> Result<Pack> {
         let table_path = directory.join(relative_path(name, "table")?);
         match std::fs::read_to_string(&table_path) {
             Ok(csv) => drop(tables.insert(name, csv)),
-            // So is a table that does not exist.
+            // Missing tables are reported by the pack parser below.
             Err(err) if err.kind() == ErrorKind::NotFound => {}
             Err(err) => return Err(Error::io(&table_path, &err)),
         }
@@ -398,8 +398,8 @@ pub fn registry_or_bundled(registry: Option<&PyPackRegistry>) -> Result<Arc<Pack
     registry.map_or_else(bundled_registry, PyPackRegistry::snapshot)
 }
 
-/// The registry to resolve the samples of `lock` with: the one that was passed, or else the bundled
-/// packs if they include every pack that the lock pins.
+/// Returns the explicitly passed registry, or falls back to the bundled packs if they include
+/// every pack pinned by `lock`.
 pub fn registry_for_lock(
     lock: &LockFile,
     registry: Option<&PyPackRegistry>,
@@ -427,7 +427,8 @@ pub fn about<'py>(py: Python<'py>, registry: Option<&PyPackRegistry>) -> Result<
 /// Every `XS025` warning emitted so far; each is shown once per process.
 static SHOWN_WARNINGS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-/// Warn, once, that an unpinned `query` was resolved by passing over `superseded` editions.
+/// Emits an `XsecLintWarning` (once per process) when an unpinned `query` auto-resolves past
+/// `superseded` editions.
 pub fn warn_auto_resolved(
     py: Python<'_>,
     query: &str,

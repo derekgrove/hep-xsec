@@ -56,7 +56,7 @@ impl PmgRow {
             .then_some((self.rel_uncert_down, self.rel_uncert_up))
     }
 
-    /// Whether two rows agree in everything but their position in the file.
+    /// Returns `true` if two rows have identical fields (ignoring source `line` number).
     fn same_data_as(&self, other: &Self) -> bool {
         let moved = Self {
             line: self.line,

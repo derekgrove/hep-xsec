@@ -137,7 +137,7 @@ pub enum QcdOrder {
 }
 
 impl QcdOrder {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lo => "lo",
@@ -159,7 +159,7 @@ pub enum ResumOrder {
 }
 
 impl ResumOrder {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ll => "ll",
@@ -179,7 +179,7 @@ pub enum EwOrder {
 }
 
 impl EwOrder {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lo => "lo",
@@ -244,7 +244,7 @@ pub enum IncludeKind {
 }
 
 impl IncludeKind {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Br => "br",
@@ -401,7 +401,7 @@ pub enum AxisScale {
 }
 
 impl AxisScale {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Log => "log",
@@ -449,7 +449,7 @@ pub struct GridDatum {
     pub unc: TheoryUnc,
 }
 
-/// Read the coordinate `axis` that evaluating `process` requires.
+/// Returns the required coordinate for `axis`, or `MissingParameter` if absent.
 pub(crate) fn required_param(
     params: &BTreeMap<String, f64>,
     axis: &str,
@@ -464,7 +464,7 @@ pub(crate) fn required_param(
         })
 }
 
-/// Reject any parameter that names none of the grid's `axes`.
+/// Returns `UnexpectedParameter` if `params` contains any key not in `axes`.
 pub(crate) fn reject_extra_params(
     params: &BTreeMap<String, f64>,
     axes: &[AxisSpec],
@@ -553,7 +553,7 @@ impl Process {
         }
     }
 
-    /// The subset of `params` this process is tabulated in; evaluation rejects any other.
+    /// Returns the subset of `params` matching this process's tabulated axes.
     pub(crate) fn select_params(&self, params: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
         self.axis_names()
             .into_iter()
@@ -640,8 +640,7 @@ impl BranchingRatio {
                 nodes_unc,
             } => {
                 let x = required_param(params, &axis.name, &entry_id)?;
-                // Interpolated like a cross section in pb. Only the nodes on either side of `x`
-                // contribute an uncertainty, so the others do without a copy of theirs.
+                // Evaluate through Grid1D; only the two bracketing nodes need their uncertainties cloned.
                 let next = nodes_x.partition_point(|&node| node < x);
                 let datum = |(idx, (&value, unc)): (usize, (&f64, &TheoryUnc))| {
                     let is_adjacent = idx == next || idx + 1 == next;

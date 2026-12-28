@@ -29,7 +29,7 @@ pub enum SusyWgFormat {
 }
 
 impl SusyWgFormat {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -301,7 +301,7 @@ fn first_datum_leaf(map: &JsonObject) -> Option<&JsonObject> {
     })
 }
 
-/// The process slug and the identifiers the file gives for it.
+/// Extracts the sanitized process slug and raw upstream identifiers from an entry.
 fn process_ids(entry: &JsonObject, index: usize) -> (String, Vec<String>) {
     let text = |value: &Value| {
         let trimmed = value.as_str()?.trim();
@@ -345,7 +345,7 @@ fn check_embedded_energy(obj: &JsonObject, expected_sqrt_s_tev: f64) -> Result<(
     Ok(())
 }
 
-/// Every embedded energy field of `obj`, most explicit first, with its parsed value in TeV.
+/// Yields embedded energy fields in `obj` (most explicit keys first), parsed into TeV.
 pub(crate) fn embedded_energies_tev(
     obj: &JsonObject,
 ) -> impl Iterator<Item = (&'static str, Result<Option<f64>>)> + '_ {
@@ -504,7 +504,7 @@ fn parse_mass_key_list(raw_key: &str) -> Result<Vec<MassMeV>> {
     }
 }
 
-/// Why a grid point has no value.
+/// Reason a grid point could not be parsed: skippable upstream placeholder vs. fatal format error.
 enum PointError {
     /// The upstream file marks the point as invalid; skip it with this reason.
     Skip(String),
@@ -573,14 +573,14 @@ fn declared_xsec_unit(entry: &JsonObject) -> Result<XsecUnit> {
 enum UncUnit {
     Rel,
     Percent,
-    /// Absolute, in the unit of the cross section it belongs to.
+    /// Absolute uncertainty in the same unit as the entry's cross section.
     SameAsXsec,
     Abs(XsecUnit),
-    /// Whatever the entry's uncertainty-type field declares, absolute if it is silent.
+    /// Uses the entry's declared uncertainty unit, defaulting to absolute when unspecified.
     Declared,
 }
 
-/// The unit of uncertainty fields that do not name their own.
+/// Default uncertainty unit for fields without an explicit unit suffix.
 fn declared_unc_unit(entry: &JsonObject) -> UncUnit {
     let hint = ["unc_kind", "uncertainty_type", "unc_type"]
         .iter()
@@ -719,7 +719,7 @@ const TOTAL_FIELDS: UncFields = UncFields {
 /// Reads the grid points of one entry, collecting a warning for each point it has to skip.
 struct GridReader<'a> {
     slug: &'a str,
-    /// Unit of cross-section fields that do not name their own.
+    /// Default unit for cross-section fields without an explicit unit suffix.
     xsec_unit: XsecUnit,
     /// Resolves [`UncUnit::Declared`].
     unc_unit: UncUnit,

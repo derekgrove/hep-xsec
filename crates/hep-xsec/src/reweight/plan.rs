@@ -192,7 +192,8 @@ fn build_plan<P: SnapshotPair>(pair: &P, opts: &ReweightOptions) -> Result<Rewei
     })
 }
 
-/// Entry name for a removed sample; its own name may since have been given to another sample.
+/// Chooses a unique entry name for a removed sample when its original name is reused by another
+/// sample in the new snapshot.
 fn removed_entry_name(
     name: &str,
     dataset: Option<&str>,
@@ -329,7 +330,7 @@ impl<'a> PairReview<'a> {
         }
     }
 
-    /// Whether `new / old` is a usable scale; blocks the transition when it is not.
+    /// Checks that `new / old` is a valid positive scale ratio; records `SignFlipOrNonPositive` otherwise.
     fn check_signs(&mut self, old: f64, new: f64, both_unsigned: bool) -> bool {
         let usable = old.is_finite()
             && new.is_finite()
@@ -351,7 +352,7 @@ impl<'a> PairReview<'a> {
         });
     }
 
-    /// Without a dataset on either side, only the sample name says the events are the same.
+    /// Requires `--trust-sample-names` when `dataset` is absent on both sides and the value changed.
     fn check_identity_known(&mut self, old: f64, new: f64) {
         let ratio = new / old;
         if ratio.is_finite() && (ratio - 1.0).abs() > UNCHANGED_TOL {
@@ -412,7 +413,7 @@ impl<'a> PairReview<'a> {
     }
 }
 
-/// Whether two references name the same process, whatever pack edition they pin.
+/// Returns `true` if two process references name the same canonical process regardless of pinned edition.
 fn is_same_process(old: &str, new: &str) -> bool {
     fn identity(reference: &str) -> Option<(&str, &str)> {
         match parse_process_edition_ref(reference) {

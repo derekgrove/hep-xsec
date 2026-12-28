@@ -1,4 +1,5 @@
-//! The numbers of a locked sample, evaluating deferred off-node ones from the pinned packs.
+//! Resolution of locked sample cross sections and uncertainties, evaluating deferred off-node
+//! samples from pinned packs when a registry is provided.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -21,7 +22,8 @@ pub(crate) struct SampleNumbers<'a> {
 }
 
 impl LockedSample {
-    /// The sample's numbers, or `None` when it is deferred and `registry` cannot resolve it.
+    /// Resolves this sample's cross section and uncertainties, or returns `None` if deferred and
+    /// no `registry` is provided.
     pub(crate) fn numbers(
         &self,
         registry: Option<&PackRegistry>,

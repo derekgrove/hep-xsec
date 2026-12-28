@@ -57,7 +57,7 @@ pub enum SupersessionScope {
 }
 
 impl SupersessionScope {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::All => "all",
@@ -494,7 +494,7 @@ fn build_scalar_unc(raw: RawScalarUnc, central: f64) -> Result<TheoryUnc> {
     TheoryUnc::new(raw.total_rule, given_total, components)
 }
 
-/// Where a grid entry's rows come from, and how to read them.
+/// Raw grid input (inline points or external CSV path) and parsing metadata.
 struct RawGrid<'r> {
     axes: &'r [AxisSpec],
     columns: Vec<String>,
@@ -505,7 +505,7 @@ struct RawGrid<'r> {
     unc: Option<RawGridUncSpec>,
 }
 
-/// Turns raw pack entries into validated ones, remembering every CSV table it reads.
+/// Converts raw pack entries into validated entries, recording every loaded CSV table for hashing.
 struct EntryBuilder<'p, 'a, F> {
     pack_id: &'p str,
     edition: &'p str,

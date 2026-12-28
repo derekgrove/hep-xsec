@@ -134,7 +134,7 @@ def _peek_json_file(path: PathOrStr) -> Tuple[Optional[str], str]:
 
 
 def _catalog(lock_or_path: Union[Catalog, PathOrStr]) -> Catalog:
-    """Return a `Catalog` as it is, or read it from a lockfile path."""
+    """Return a `Catalog` unchanged, or load one from a lockfile path."""
     if isinstance(lock_or_path, Catalog):
         return lock_or_path
     return Catalog.from_lock(Path(lock_or_path))
@@ -143,7 +143,7 @@ def _catalog(lock_or_path: Union[Catalog, PathOrStr]) -> Catalog:
 def _catalog_or_ledger(
     source: Union[Catalog, NormLedger, PathOrStr], *, param_name: str
 ) -> Union[Catalog, NormLedger]:
-    """Return a `Catalog` or `NormLedger` as it is, or read it from a path according to its schema."""
+    """Return a `Catalog` or `NormLedger` unchanged, or load one from a path based on its schema."""
     if isinstance(source, (Catalog, NormLedger)):
         return source
     if not isinstance(source, (str, os.PathLike)):

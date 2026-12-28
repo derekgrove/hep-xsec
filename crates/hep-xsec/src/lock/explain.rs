@@ -414,7 +414,8 @@ impl FactorProduct {
         Ok(())
     }
 
-    /// The product node, or its only factor when there is nothing to multiply.
+    /// Returns the sole factor directly when `factors` has length 1 with `power == 1`, otherwise
+    /// wraps all factors in `Derivation::Product`.
     fn into_derivation(mut self) -> Derivation {
         match &self.factors[..] {
             [factor] if factor.power == 1 => self.factors.remove(0).node,
@@ -538,7 +539,8 @@ fn scalar_derivation(role: &str, value: f64) -> Derivation {
     }
 }
 
-/// `(pack_id, edition, entry_id)` of a parsed reference; an unparsed one is all entry ID.
+/// Splits a parsed reference into `(pack_id, edition, entry_id)`, falling back to `("", "", reference)`
+/// if unparsed.
 fn split_reference(
     reference: &str,
     parsed: Option<(&str, &str, &str)>,

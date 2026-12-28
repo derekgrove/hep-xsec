@@ -27,7 +27,7 @@ pub enum TableAuditStatus {
 }
 
 impl TableAuditStatus {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Match => "match",
@@ -255,7 +255,7 @@ pub fn audit_table_against_lock_full(
     })
 }
 
-/// What the lock says about one sample, as far as it can be resolved.
+/// Resolved cross section, uncertainty, and sign policy for one locked sample.
 struct LockedValue {
     xsec_pb: Option<f64>,
     unc: Option<AsymRel>,
@@ -374,7 +374,9 @@ fn verify_sample_against_registry(sample: &LockedSample, registry: &PackRegistry
             let (pack, br) = registry.resolve_br(reference)?;
             let (value, unc) = br.evaluate(&sample.params)?;
             expected_pb *= powi(value, count as i32)?;
-            brs.insert(pack.pinned_ref(&br.id.slug), (unc, count));
+            brs.entry(pack.pinned_ref(&br.id.slug))
+                .and_modify(|(_, seen)| *seen += count)
+                .or_insert((unc, count));
         }
         expected_pb *= recipe.filter_eff * recipe.multiplicity * recipe.k_factor * recipe.k_ew;
     } else {

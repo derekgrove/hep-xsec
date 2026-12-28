@@ -27,7 +27,7 @@ pub enum MatchingScheme {
 }
 
 impl MatchingScheme {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -69,7 +69,7 @@ pub struct GeneratorWitness {
     pub includes: BTreeSet<IncludeTag>,
 }
 
-/// The values that are set among the four unit-suffixed cross-section fields.
+/// Collects populated `(value, unit)` pairs from the four unit-suffixed cross-section fields.
 fn values_with_units(
     pb: Option<f64>,
     fb: Option<f64>,
@@ -304,7 +304,7 @@ pub enum LintLevel {
 }
 
 impl LintLevel {
-    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    /// Canonical string identifier used in serialized files, reports, CLI output, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Allow => "allow",
@@ -355,7 +355,8 @@ pub(crate) fn find_non_finite_toml_float(document: &toml::Value) -> Option<(Stri
     Some((path, bad))
 }
 
-/// Leave `path` at the first non-finite float below `value`, or as it was if there is none.
+/// Recursively searches `value` for the first non-finite float, leaving its dotted key path in
+/// `path` (or restoring `path` unchanged if all floats are finite).
 fn descend_to_non_finite(value: &toml::Value, path: &mut String) -> Option<f64> {
     let parent = path.len();
     match value {

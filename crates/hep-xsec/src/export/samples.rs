@@ -12,7 +12,7 @@ use crate::util::unused_name;
 pub(super) struct ExportSample<'a> {
     pub(super) name: &'a str,
     pub(super) process: Option<&'a str>,
-    /// Era label, or the campaign when there is none.
+    /// Era label, falling back to `campaign` if absent.
     pub(super) era: Option<&'a str>,
     /// Cross section in pb, luminosity weight, or expected yield, depending on the exporter.
     pub(super) value: f64,
@@ -75,7 +75,8 @@ pub(super) fn verify_lock(lock: &LockFile, registry: Option<&PackRegistry>) -> R
     registry.map_or(Ok(()), |registry| lock.verify_lock_packs(registry))
 }
 
-/// The sample's numbers, or an error saying why `exporter` cannot have them.
+/// Resolves a locked sample's cross section and uncertainties, or returns an `ExportError` if
+/// deferred without a registry.
 pub(super) fn require_numbers<'a>(
     name: &str,
     sample: &'a LockedSample,
@@ -88,7 +89,8 @@ pub(super) fn require_numbers<'a>(
     })
 }
 
-/// Why [`LockedSample::numbers`] gave nothing; `needs_registry` ends the message about a missing one.
+/// Formats an error explaining why [`LockedSample::numbers`] returned `None`; `needs_registry`
+/// provides the exporter-specific suffix when `registry` is absent.
 pub(super) fn unresolved_reason(
     name: &str,
     sample: &LockedSample,
@@ -124,7 +126,8 @@ pub(super) struct NuisanceNames {
 }
 
 impl NuisanceNames {
-    /// The name already given to `key`, else a new one. Without a key the name is always new.
+    /// Returns the name already assigned to `key`, or allocates a unique name (appending `_2`, `_3`,
+    /// ... on collision). When `key` is `None`, always allocates a fresh unique name.
     pub(super) fn assign(&mut self, key: Option<&str>, base: &str) -> String {
         if let Some(name) = key.and_then(|key| self.by_key.get(key)) {
             return name.clone();

@@ -136,7 +136,7 @@ pub enum SignedNormPolicy {
 }
 
 impl SignedNormPolicy {
-    /// Lowercase name, as serialized.
+    /// Canonical snake_case string identifier used in serialized files, reports, and Python.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AlgebraicSigned => "algebraic_signed",
