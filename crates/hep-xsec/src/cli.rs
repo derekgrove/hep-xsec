@@ -27,8 +27,8 @@ use crate::import::{
     susy_wg::embedded_energies_tev, GenXSecReport, ImportMeta, PmgDatabase, SusyWgFormat,
     TableFormat, DEFAULT_IMPORT_LICENSE,
 };
-use crate::text::trim_decimal_zeros;
 use crate::unc::uses_legacy_residual_decomposition;
+use crate::util::trim_decimal_zeros;
 use crate::{
     build_ledger, build_lock, plan_ledger_reweight_with_options, plan_reweight_with_options,
     AnalysisManifest, ExplainReport, LedgerManifest, LedgerOptions, LintReport, LockFile,

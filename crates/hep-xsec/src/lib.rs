@@ -110,9 +110,9 @@ pub mod process;
 pub mod provenance;
 pub mod reweight;
 pub mod sample;
-mod text;
 pub mod unc;
 pub mod units;
+mod util;
 
 pub use diff::{diff_locks, diff_locks_with_options};
 pub use error::{Result, XsecError};

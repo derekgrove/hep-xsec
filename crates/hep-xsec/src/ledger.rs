@@ -9,16 +9,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, XsecError};
 use crate::lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
-use crate::lock::{LockFile, LockedPackRef, PackRegistry};
+use crate::lock::{LockFile, LockedPackRef, PackRegistry, LOCK_SCHEMA};
 use crate::process::SqrtSGeV;
 use crate::provenance::{Derivation, ExplainReport, ProductFactor};
 use crate::sample::{LintLevel, LintSuppression};
-use crate::text::{hex, normalize_zero, sha256_hex};
 use crate::unc::{effective_nuisance_components, TheoryUnc};
 use crate::units::{CrossSection, LumiUnit, Luminosity, SignedNormPolicy, XsecUnit};
+use crate::util::{hex, normalize_zero, sha256_hex};
 
 const LEDGER_SCHEMA: &str = "xsec-ledger/0";
-const LOCK_SCHEMA: &str = "xsec-lock/0";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

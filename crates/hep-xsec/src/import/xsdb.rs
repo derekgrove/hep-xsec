@@ -8,8 +8,8 @@ use crate::import::{
     validate_import_meta, write_imported_origin_toml, ImportMeta,
 };
 use crate::process::{validate_slug, SqrtSGeV};
-use crate::text::sha256_hex;
 use crate::units::XsecUnit;
+use crate::util::sha256_hex;
 
 /// One sanitized, strictly positive record parsed from an offline CMS XSDB JSON dump.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

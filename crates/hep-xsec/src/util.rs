@@ -1,4 +1,4 @@
-//! Hashing and number/CSV formatting shared by the lock, ledger, import, and export code.
+//! Hashing, tolerance, and number/CSV formatting helpers shared across the crate.
 
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -61,4 +61,9 @@ pub(crate) fn csv_field(field: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(field)
     }
+}
+
+/// Whether two values agree to a relative tolerance; `false` when either is not finite.
+pub(crate) fn agrees_within(a: f64, b: f64, rel_tol: f64) -> bool {
+    (a - b).abs() / a.abs().max(b.abs()).max(1e-30) <= rel_tol
 }

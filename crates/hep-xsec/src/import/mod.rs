@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::process::{EwOrder, Order, QcdOrder, ResumOrder};
-use crate::text::sha256_hex;
+use crate::util::sha256_hex;
 
 pub mod genxsec;
 pub mod pmg;

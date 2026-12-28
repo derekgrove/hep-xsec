@@ -8,8 +8,8 @@ use crate::import::{
 };
 use crate::process::{validate_slug, IncludeKind, IncludeTag, SqrtSGeV};
 use crate::sample::{GeneratorWitness, MatchingScheme};
-use crate::text::sha256_hex;
 use crate::units::{CrossSection, XsecUnit};
+use crate::util::sha256_hex;
 
 /// Composite primary key for ATLAS `PMGxsecDB_mc{15,16,21,23}.txt` rows.
 ///

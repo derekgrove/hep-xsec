@@ -5,8 +5,8 @@ use crate::error::{Result, XsecError};
 use crate::export::bib::resolve_cite_key_map;
 use crate::export::json::resolve_off_node_sample;
 use crate::lock::{LockFile, LockedFactors, LockedSample, PackRegistry};
-use crate::text::{normalize_zero, trim_decimal_zeros};
 use crate::unc::AsymRel;
+use crate::util::{normalize_zero, trim_decimal_zeros};
 
 /// Output markup format for [`export_table`].
 #[non_exhaustive]

@@ -21,11 +21,11 @@ use crate::export::json::resolve_off_node_sample;
 use crate::ledger::NormLedger;
 use crate::lock::{LockFile, LockedPackRef, PackRegistry};
 use crate::reweight::{ReweightKind, ReweightPlan, ReweightStatus};
-use crate::text::normalize_zero;
 use crate::unc::{
     effective_nuisance_components, nuisance_name_from_correlation_key, sample_nuisance_name,
     TheoryUnc,
 };
+use crate::util::normalize_zero;
 
 #[derive(Debug, Serialize)]
 struct CorrectionSet {

@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use crate::error::Result;
 use crate::export::json::{build_export, ExportPayload};
 use crate::lock::{LockFile, PackRegistry};
-use crate::text::{csv_f64, csv_field};
+use crate::util::{csv_f64, csv_field};
 
 const CSV_HEADER: &str = "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs\n";
 

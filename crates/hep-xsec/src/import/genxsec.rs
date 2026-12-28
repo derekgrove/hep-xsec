@@ -8,8 +8,8 @@ use crate::import::{
 };
 use crate::process::{validate_slug, IncludeKind, IncludeTag, SqrtSGeV};
 use crate::sample::{GeneratorWitness, MatchingScheme};
-use crate::text::sha256_hex;
 use crate::units::XsecUnit;
+use crate::util::sha256_hex;
 
 /// Parsed summary fields from a CMS `GenXSecAnalyzer` stdout log.
 ///

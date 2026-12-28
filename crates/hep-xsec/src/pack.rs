@@ -10,9 +10,9 @@ use crate::process::{
     SourceEntry, SqrtSGeV,
 };
 use crate::provenance::EntryOrigin;
-use crate::text::hex;
 use crate::unc::{TheoryUnc, TotalRule, UncComponent, UncKind};
 use crate::units::{CrossSection, XsecUnit};
+use crate::util::hex;
 
 /// Recognized uncertainty component stems in grid tables (in addition to any key listed in `unc.correlations`).
 const KNOWN_GRID_UNC_COMPONENTS: &[&str] = &[
@@ -222,6 +222,28 @@ impl Pack {
             branching_ratios,
             extensions,
         })
+    }
+
+    /// `pack@edition:slug`, which resolves to this edition only.
+    pub(crate) fn pinned_ref(&self, slug: &str) -> String {
+        format!("{}@{}:{slug}", self.id, self.edition)
+    }
+
+    pub(crate) fn find_process(&self, slug: &str, sqrt_s_gev: u32) -> Option<&Process> {
+        self.processes
+            .iter()
+            .find(|p| p.id.slug == slug && p.sqrt_s.gev() == sqrt_s_gev)
+    }
+
+    /// The recorded sources behind an entry: its own, then its method references.
+    pub(crate) fn cited_sources<'a>(
+        &'a self,
+        source: &'a String,
+        method_refs: &'a [String],
+    ) -> impl Iterator<Item = &'a SourceEntry> {
+        std::iter::once(source)
+            .chain(method_refs)
+            .filter_map(|key| self.sources.get(key))
     }
 
     /// Attach or update supersession metadata strictly outside `content_sha256`.

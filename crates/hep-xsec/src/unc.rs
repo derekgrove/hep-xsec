@@ -1009,6 +1009,25 @@ pub fn combine_labelled_sample_uncs(
     TheoryUnc::product_factors(&factors).map(Some)
 }
 
+/// [`combine_labelled_sample_uncs`] for branching ratios that may each be applied several times.
+///
+/// A repeated ratio is 100% self-correlated, so its uncertainty scales linearly (`BR^2` -> `2 dBR/BR`).
+pub(crate) fn combine_repeated_brs(
+    anchor_ref: Option<&str>,
+    anchor_unc: Option<&TheoryUnc>,
+    brs: BTreeMap<String, (TheoryUnc, usize)>,
+) -> Result<Option<TheoryUnc>> {
+    let scaled: Vec<(String, TheoryUnc)> = brs
+        .into_iter()
+        .map(|(reference, (unc, count))| match count {
+            1 => Ok((reference, unc)),
+            _ => Ok((reference, unc.scale_linear(count as f64)?)),
+        })
+        .collect::<Result<_>>()?;
+    let factors: Vec<(&str, &TheoryUnc)> = scaled.iter().map(|(r, u)| (r.as_str(), u)).collect();
+    combine_labelled_sample_uncs(anchor_ref, anchor_unc, &factors)
+}
+
 impl TheoryUnc {
     /// Combine uncertainties of labelled independent multiplicative factors (anchor + branching ratios)
     /// without merging distinct factors under colliding component keys, attaching implicit pack-derived

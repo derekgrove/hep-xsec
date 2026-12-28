@@ -538,6 +538,14 @@ impl Process {
         }
     }
 
+    /// The subset of `params` this process is tabulated in; evaluation rejects any other.
+    pub(crate) fn select_params(&self, params: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
+        self.axis_names()
+            .into_iter()
+            .filter_map(|axis| Some((axis.to_string(), *params.get(axis)?)))
+            .collect()
+    }
+
     pub fn axis_names(&self) -> Vec<&str> {
         match &self.grid {
             ProcessGrid::Scalar(_) => Vec::new(),

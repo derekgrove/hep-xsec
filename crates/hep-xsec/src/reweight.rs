@@ -14,8 +14,8 @@ use crate::ledger::{is_valid_sha256, verify_lock_hash, LedgerSample, NormLedger}
 use crate::lock::{LockFile, LockedPackRef, LockedSample, PackRegistry};
 use crate::process::SourceEntry;
 use crate::provenance::{Derivation, ExplainReport, ProductFactor};
-use crate::text::{csv_f64, csv_field, sha256_hex, short_hash};
 use crate::units::SignedNormPolicy;
+use crate::util::{csv_f64, csv_field, sha256_hex, short_hash};
 
 const REWEIGHT_SCHEMA: &str = "xsec-reweight/0";
 

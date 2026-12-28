@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use crate::error::{Result, XsecError};
 use crate::lock::{LockFile, LockedPackRef, LockedSample};
 use crate::reweight::{pair_samples, MatchMode, SamplePairing};
-use crate::text::short_hash;
+use crate::util::short_hash;
 
 /// Output format for [`LockDiff::format`].
 #[non_exhaustive]
