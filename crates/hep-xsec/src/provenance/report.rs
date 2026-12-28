@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
 use super::expr::Notation;
-use super::{format_entry_label, Derivation, ALGEBRAIC_REL_TOL};
+use super::{format_entry_label, Derivation, ProductFactor, ALGEBRAIC_REL_TOL};
 use crate::error::Result;
 use crate::export::bib::bibtex_cite_key;
 use crate::export::latex::escape_latex;
@@ -160,7 +160,7 @@ impl ExplainReport {
                 widest.unwrap_or(0).max(header.len())
             };
             let name_width = width("variable", |row| &row.name);
-            let value_width = width("value", |row| &row.value);
+            let value_width = width("value", |row| &row.quantity);
             writeln!(
                 out,
                 "\n{:<name_width$}  {:<value_width$}  origin",
@@ -168,13 +168,12 @@ impl ExplainReport {
             )?;
             let (name_rule, value_rule) = ("-".repeat(name_width), "-".repeat(value_width));
             writeln!(out, "{name_rule}  {value_rule}  ------")?;
-            for Variable {
-                name,
-                value,
-                origin,
-            } in &rows
-            {
-                writeln!(out, "{name:<name_width$}  {value:<value_width$}  {origin}")?;
+            for row in &rows {
+                writeln!(
+                    out,
+                    "{:<name_width$}  {:<value_width$}  {}",
+                    row.name, row.quantity, row.origin
+                )?;
             }
         }
 
@@ -329,7 +328,7 @@ impl ExplainReport {
         writeln!(out, "Variable & Value & Origin \\\\")?;
         writeln!(out, "\\midrule")?;
         for row in &rows {
-            let cells = [&row.name, &row.value, &row.origin]
+            let cells = [&row.name, &row.quantity, &row.origin]
                 .map(|cell| format!("{{\\raggedright {}}}", escape_latex_wrappable(cell)));
             writeln!(out, "{} \\\\", cells.join(" & "))?;
         }
@@ -347,24 +346,99 @@ impl ExplainReport {
     }
 }
 
-/// One row of the variable table: a number that enters the derivation, and where it is from.
-struct Variable {
-    name: String,
-    value: String,
-    origin: String,
+/// One row of the variable table: a number that enters a derivation, and where it is from.
+///
+/// Shared with the Python bindings; not part of the stable API.
+#[doc(hidden)]
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct Variable {
+    pub name: String,
+    pub value: f64,
+    pub unit: Option<String>,
+    pub origin: String,
+    pub source: Option<String>,
+    pub locator: Option<String>,
+    pub printed: Option<String>,
+    /// The value and its unit, as shown in reports.
+    quantity: String,
+}
+
+impl Variable {
+    /// A row for the value of `node`, without a reference to where that value was published.
+    fn new(name: String, node: &Derivation, origin: String) -> Self {
+        Self {
+            name,
+            value: node.value(),
+            unit: node.unit().map(|unit| unit.to_string()),
+            origin,
+            source: None,
+            locator: None,
+            printed: None,
+            quantity: Notation::Plain.quantity(node.value(), node.unit()),
+        }
+    }
 }
 
 impl Derivation {
+    /// Key of the source that the value was taken from; for a product, that of its anchor.
+    #[doc(hidden)]
+    pub fn primary_source(&self) -> Option<String> {
+        match self {
+            Self::Transcribed { source_key, .. } => non_empty(source_key),
+            Self::GeneratorAnchor { source, .. } | Self::Override { source, .. } => {
+                non_empty(source)
+            }
+            Self::Imported { importer, file, .. } => Some(format!("{importer}:{file}")),
+            Self::Literal { .. } => None,
+            _ => self.first_of_children(Self::primary_source),
+        }
+    }
+
+    /// Where the value stands in its source; for a product, that of its anchor.
+    #[doc(hidden)]
+    pub fn primary_locator(&self) -> Option<String> {
+        match self {
+            Self::Transcribed { locator, .. } => locator.clone(),
+            Self::Imported { location, .. } => Some(location.clone()),
+            Self::GeneratorAnchor { .. } | Self::Literal { .. } => None,
+            Self::Derived { note, .. } => self
+                .first_of_children(Self::primary_locator)
+                .or_else(|| note.clone()),
+            _ => self.first_of_children(Self::primary_locator),
+        }
+    }
+
+    /// The value as printed in its source, if it is a single published number.
+    #[doc(hidden)]
+    pub fn primary_printed(&self) -> Option<String> {
+        match self {
+            Self::Transcribed { printed, .. } => printed.clone(),
+            Self::UnitConversion { inner, .. } => inner.primary_printed(),
+            _ => None,
+        }
+    }
+
+    fn first_of_children(&self, find: fn(&Self) -> Option<String>) -> Option<String> {
+        let anchor = match self {
+            Self::Product { factors, .. } => factors.iter().find(|f| f.role == "anchor"),
+            _ => None,
+        };
+        anchor
+            .and_then(|factor| find(&factor.node))
+            .or_else(|| self.children().into_iter().find_map(find))
+    }
+
     /// The numbers this derivation starts from, in the order they appear.
-    fn variables(&self) -> Vec<Variable> {
+    #[doc(hidden)]
+    pub fn variables(&self) -> Vec<Variable> {
         let mut rows = Vec::new();
         self.collect_variables(&mut rows);
         rows
     }
 
     fn collect_variables(&self, rows: &mut Vec<Variable>) {
-        let quantity = |node: &Self| Notation::Plain.quantity(node.value(), node.unit());
-        let (name, origin) = match self {
+        let row = match self {
             Self::Transcribed {
                 pack_id,
                 edition,
@@ -377,17 +451,22 @@ impl Derivation {
             } => {
                 let label = format_entry_label(pack_id, edition, entry_id);
                 let name = format!("{label}{}", Notation::Plain.coordinates(coords));
-                let printed = match printed {
+                let printed_note = match printed {
                     Some(printed) => format!(" (printed: {printed})"),
                     None => String::new(),
                 };
                 let origin = match locator {
-                    Some(locator) if source_key.is_empty() => format!("{locator}{printed}"),
-                    Some(locator) => format!("{source_key}: {locator}{printed}"),
+                    Some(locator) if source_key.is_empty() => format!("{locator}{printed_note}"),
+                    Some(locator) => format!("{source_key}: {locator}{printed_note}"),
                     None if source_key.is_empty() => missing_locator_note(pack_id),
                     None => format!("{source_key} ({})", missing_locator_note(pack_id)),
                 };
-                (name, origin)
+                Variable {
+                    source: non_empty(source_key),
+                    locator: locator.clone(),
+                    printed: printed.clone(),
+                    ..Variable::new(name, self, origin)
+                }
             }
             Self::Derived {
                 pack_id,
@@ -406,7 +485,11 @@ impl Derivation {
                 if let Some(note) = note {
                     let _ = write!(origin, ": {note}");
                 }
-                (format_entry_label(pack_id, edition, entry_id), origin)
+                let name = format_entry_label(pack_id, edition, entry_id);
+                Variable {
+                    locator: note.clone(),
+                    ..Variable::new(name, self, origin)
+                }
             }
             Self::Derived { .. } | Self::Interpolated { .. } | Self::Sum { .. } => {
                 for child in self.children() {
@@ -416,33 +499,7 @@ impl Derivation {
             }
             Self::Product { factors, .. } => {
                 for factor in factors {
-                    // A factor written in the manifest rather than taken from a pack.
-                    let origin = match &factor.node {
-                        Self::Transcribed {
-                            pack_id,
-                            source_key,
-                            locator,
-                            printed,
-                            ..
-                        } if pack_id.is_empty() && source_key.is_empty() => {
-                            match (locator, printed) {
-                                (Some(locator), Some(printed)) => {
-                                    format!("{locator} (printed: {printed})")
-                                }
-                                (Some(locator), None) => locator.clone(),
-                                (None, _) => format!("manifest factor ({})", factor.role),
-                            }
-                        }
-                        node => {
-                            node.collect_variables(rows);
-                            continue;
-                        }
-                    };
-                    rows.push(Variable {
-                        name: factor.label.clone(),
-                        value: quantity(&factor.node),
-                        origin,
-                    });
+                    factor.collect_variables(rows);
                 }
                 return;
             }
@@ -454,12 +511,13 @@ impl Derivation {
                 ..
             } => {
                 inner.collect_variables(rows);
-                rows.push(Variable {
-                    name: format!("conv({from}->{to})"),
-                    value: factor.to_string(),
-                    origin: format!("exact SI unit conversion (1 {from} = {factor} {to})"),
-                });
-                return;
+                let origin = format!("exact SI unit conversion (1 {from} = {factor} {to})");
+                Variable {
+                    value: *factor,
+                    unit: Some(format!("{to}/{from}")),
+                    quantity: factor.to_string(),
+                    ..Variable::new(format!("conv({from}->{to})"), self, origin)
+                }
             }
             Self::GeneratorAnchor {
                 sample,
@@ -475,7 +533,10 @@ impl Derivation {
                     let _ = write!(origin, ", includes=[{}]", tags.join(", "));
                 }
                 origin.push(')');
-                (format!("sigma_gen({sample})"), origin)
+                Variable {
+                    source: Some(source.clone()),
+                    ..Variable::new(format!("sigma_gen({sample})"), self, origin)
+                }
             }
             Self::Imported {
                 pack_id,
@@ -494,43 +555,51 @@ impl Derivation {
                 if let Some(transform) = transform {
                     let _ = write!(origin, " [{transform}]");
                 }
-                (format_entry_label(pack_id, edition, entry_id), origin)
+                let name = format_entry_label(pack_id, edition, entry_id);
+                Variable {
+                    source: self.primary_source(),
+                    locator: Some(location.clone()),
+                    ..Variable::new(name, self, origin)
+                }
             }
             Self::Override {
                 sample,
                 reason,
                 source,
+                base,
                 ..
-            } => (
-                format!("override({sample})"),
-                format!("override ({source}): {reason}"),
-            ),
-            Self::Literal { label, note, .. } => (
-                label.clone(),
-                note.as_deref().unwrap_or("declared numeric input").into(),
-            ),
+            } => {
+                let origin = format!("override ({source}): {reason}");
+                rows.push(Variable {
+                    source: Some(source.clone()),
+                    locator: Some(reason.clone()),
+                    ..Variable::new(format!("override({sample})"), self, origin)
+                });
+                let Some(base) = base else { return };
+                let origin = "underlying pre-override calculation".to_string();
+                Variable {
+                    source: base.primary_source(),
+                    locator: base.primary_locator(),
+                    printed: base.primary_printed(),
+                    ..Variable::new(format!("base({sample}) [replaced]"), base, origin)
+                }
+            }
+            Self::Literal {
+                label,
+                unit_label,
+                note,
+                ..
+            } => {
+                let origin = note.as_deref().unwrap_or("declared numeric input").into();
+                Variable {
+                    unit: unit_label.clone(),
+                    locator: note.clone(),
+                    quantity: self.equation(Notation::Plain).1,
+                    ..Variable::new(label.clone(), self, origin)
+                }
+            }
         };
-        let value = match self {
-            Self::Literal { .. } => self.equation(Notation::Plain).1,
-            _ => quantity(self),
-        };
-        rows.push(Variable {
-            name,
-            value,
-            origin,
-        });
-        if let Self::Override {
-            sample,
-            base: Some(base),
-            ..
-        } = self
-        {
-            rows.push(Variable {
-                name: format!("base({sample}) [replaced]"),
-                value: quantity(base),
-                origin: "underlying pre-override calculation".to_string(),
-            });
-        }
+        rows.push(row);
     }
 
     /// `(pack, entry)` of every pack value whose position in its source is not recorded.
@@ -573,6 +642,37 @@ impl Derivation {
             keys.insert(bibtex_cite_key(source.trim()));
         }
     }
+}
+
+impl ProductFactor {
+    fn collect_variables(&self, rows: &mut Vec<Variable>) {
+        match &self.node {
+            // A factor written in the manifest rather than taken from a pack.
+            Derivation::Transcribed {
+                pack_id,
+                source_key,
+                locator,
+                printed,
+                ..
+            } if pack_id.is_empty() && source_key.is_empty() => {
+                let origin = match (locator, printed) {
+                    (Some(locator), Some(printed)) => format!("{locator} (printed: {printed})"),
+                    (Some(locator), None) => locator.clone(),
+                    (None, _) => format!("manifest factor ({})", self.role),
+                };
+                rows.push(Variable {
+                    locator: locator.clone(),
+                    printed: printed.clone(),
+                    ..Variable::new(self.label.clone(), &self.node, origin)
+                });
+            }
+            node => node.collect_variables(rows),
+        }
+    }
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn missing_locator_note(pack: &str) -> String {

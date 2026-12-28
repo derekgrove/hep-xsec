@@ -135,6 +135,16 @@ pub enum SignedNormPolicy {
     AbsoluteMagnitude,
 }
 
+impl SignedNormPolicy {
+    /// Lowercase name, as serialized.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AlgebraicSigned => "algebraic_signed",
+            Self::AbsoluteMagnitude => "absolute_magnitude",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawCrossSection {

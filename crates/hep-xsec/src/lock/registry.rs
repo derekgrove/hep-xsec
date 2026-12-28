@@ -189,21 +189,7 @@ impl PackRegistry {
         sqrt_s: SqrtSGeV,
         params: &BTreeMap<String, f64>,
     ) -> Result<ExplainReport> {
-        let LookupOutcome {
-            pack,
-            process,
-            eval,
-            ..
-        } = self.lookup(query, sqrt_s, params)?;
-        ExplainReport::from_derivation(
-            pack.pinned_ref(&process.id.slug),
-            Some(sqrt_s.tev()),
-            eval.provenance,
-            Some(UncDerivation::from_theory_unc(&eval.unc, Vec::new())?),
-            keyed(pack.cited_sources(&process.source, &process.method_refs)),
-            None,
-            BTreeMap::new(),
-        )
+        self.lookup(query, sqrt_s, params)?.into_report()
     }
 
     /// Build a complete, self-verifying [`ExplainReport`] for a branching-ratio lookup.
@@ -479,4 +465,28 @@ pub struct LookupOutcome<'a> {
     /// Non-empty sorted list of superseded `"pack@edition:slug"` candidates filtered out
     /// when an unpinned lookup auto-resolved across multiple mounted editions.
     pub auto_resolved_from: Vec<String>,
+}
+
+impl LookupOutcome<'_> {
+    /// The self-verifying report behind [`PackRegistry::explain_process`].
+    ///
+    /// Shared with the Python bindings; not part of the stable API.
+    #[doc(hidden)]
+    pub fn into_report(self) -> Result<ExplainReport> {
+        let Self {
+            pack,
+            process,
+            eval,
+            ..
+        } = self;
+        ExplainReport::from_derivation(
+            pack.pinned_ref(&process.id.slug),
+            Some(process.sqrt_s.tev()),
+            eval.provenance,
+            Some(UncDerivation::from_theory_unc(&eval.unc, Vec::new())?),
+            keyed(pack.cited_sources(&process.source, &process.method_refs)),
+            None,
+            BTreeMap::new(),
+        )
+    }
 }

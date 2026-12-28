@@ -63,7 +63,7 @@ pub enum LatexRounding {
 
 /// Configuration for the Analysis Note table exporter ([`export_table`]).
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LatexOptions {
     pub format: LatexTableFormat,
     pub group_by: LatexGroupBy,
@@ -118,21 +118,6 @@ impl LatexOptions {
     pub fn with_caption(mut self, caption: impl Into<String>) -> Self {
         self.caption = Some(caption.into());
         self
-    }
-}
-
-impl Default for LatexOptions {
-    fn default() -> Self {
-        Self {
-            format: LatexTableFormat::Latex,
-            group_by: LatexGroupBy::None,
-            units: LatexUnits::Auto,
-            rounding: LatexRounding::SigFig2,
-            siunitx: false,
-            longtable: false,
-            provenance_appendix: false,
-            caption: None,
-        }
     }
 }
 

@@ -59,7 +59,7 @@ from ._hep_xsec import (
     __version__,
     about as _rust_about,
     build_ledger_manifest as _build_ledger_manifest,
-    check_table_with_status as _rust_check_table_with_status,
+    check_table_with_status as _check_table_with_status,
     compute_input_digest,
     diff as _rust_diff,
     explain_br as _rust_explain_br,
@@ -98,67 +98,79 @@ def _looks_like_file_path(text: str) -> bool:
     return "/" in stripped or "\\" in stripped
 
 
-def _read_path_or_text_with_origin(
+def _read_path_or_text(
     path_or_str: PathOrStr, *, param_name: str
 ) -> Tuple[str, Optional[Path]]:
     """Read UTF-8 text from a file path or return raw inline text alongside its resolved path (if any)."""
     if isinstance(path_or_str, os.PathLike):
         p = Path(path_or_str)
         return p.read_text(encoding="utf-8"), p
-    if isinstance(path_or_str, str):
-        if "\n" not in path_or_str and "\r" not in path_or_str:
-            p = Path(path_or_str)
-            try:
-                is_file = p.is_file()
-            except OSError:
-                is_file = False
-            if is_file:
-                return p.read_text(encoding="utf-8"), p
-            try:
-                is_dir = p.is_dir()
-            except OSError:
-                is_dir = False
-            if is_dir:
-                return p.read_text(encoding="utf-8"), p
-            if _looks_like_file_path(path_or_str):
-                raise FileNotFoundError(f"File not found: {path_or_str}")
-        return path_or_str, None
-    raise TypeError(
-        f"{param_name} must be a str or os.PathLike, got {type(path_or_str).__name__}"
-    )
+    if not isinstance(path_or_str, str):
+        raise TypeError(
+            f"{param_name} must be a str or os.PathLike, got {type(path_or_str).__name__}"
+        )
+    if "\n" not in path_or_str and "\r" not in path_or_str:
+        p = Path(path_or_str)
+        try:
+            exists = p.is_file() or p.is_dir()
+        except OSError:
+            exists = False
+        if exists:
+            return p.read_text(encoding="utf-8"), p
+        if _looks_like_file_path(path_or_str):
+            raise FileNotFoundError(f"File not found: {path_or_str}")
+    return path_or_str, None
 
 
-def _read_path_or_text(path_or_str: PathOrStr, *, param_name: str) -> str:
-    """Read UTF-8 text if `path_or_str` is a PathLike or file path, else return raw text."""
-    text, _ = _read_path_or_text_with_origin(path_or_str, param_name=param_name)
-    return text
-
-
-def _peek_json_file(path: Path) -> Tuple[Optional[str], str]:
+def _peek_json_file(path: PathOrStr) -> Tuple[Optional[str], str]:
     """Read a JSON file and return `(schema_str_or_none, raw_text)`."""
-    text = path.read_text(encoding="utf-8")
+    text = Path(path).read_text(encoding="utf-8")
     try:
         parsed = json.loads(text)
     except ValueError:
         return None, text
-    if isinstance(parsed, dict) and isinstance(parsed.get("schema"), str):
-        return parsed["schema"], text
-    return None, text
+    schema = parsed.get("schema") if isinstance(parsed, dict) else None
+    return schema if isinstance(schema, str) else None, text
+
+
+def _catalog(lock_or_path: Union[Catalog, PathOrStr]) -> Catalog:
+    """Return a `Catalog` as it is, or read it from a lockfile path."""
+    if isinstance(lock_or_path, Catalog):
+        return lock_or_path
+    return Catalog.from_lock(Path(lock_or_path))
+
+
+def _catalog_or_ledger(
+    source: Union[Catalog, NormLedger, PathOrStr], *, param_name: str
+) -> Union[Catalog, NormLedger]:
+    """Return a `Catalog` or `NormLedger` as it is, or read it from a path according to its schema."""
+    if isinstance(source, (Catalog, NormLedger)):
+        return source
+    if not isinstance(source, (str, os.PathLike)):
+        raise TypeError(
+            f"{param_name} must be Catalog, NormLedger, or path, got {type(source).__name__}"
+        )
+    schema, text = _peek_json_file(source)
+    if schema == "xsec-ledger/0":
+        return NormLedger.from_json(text)
+    if schema == "xsec-lock/0":
+        return Catalog.from_lock_json(text)
+    raise InvalidValueError(
+        f"unsupported schema {schema!r} in '{source}' (expected 'xsec-lock/0' or 'xsec-ledger/0')"
+    )
+
+
+def _as_list(items: Optional[Iterable[str]]) -> Optional[List[str]]:
+    return None if items is None else list(items)
 
 
 def _resolve_registry(packs: PacksArg) -> Optional[PackRegistry]:
     """Resolve an optional `packs` argument into a `PackRegistry` (or `None` for cached bundled packs)."""
-    if packs is None:
-        return None
-    if isinstance(packs, PackRegistry):
+    if packs is None or isinstance(packs, PackRegistry):
         return packs
-    if isinstance(packs, (Pack, str, os.PathLike)):
-        registry = PackRegistry.bundled()
-        registry.mount(packs if isinstance(packs, Pack) else load_pack(packs))
-        registry.check_alias_uniqueness()
-        return registry
+    items = [packs] if isinstance(packs, (Pack, str, os.PathLike)) else packs
     registry = PackRegistry.bundled()
-    for item in packs:
+    for item in items:
         if isinstance(item, Pack):
             registry.mount(item)
         elif isinstance(item, (str, os.PathLike)):
@@ -171,34 +183,27 @@ def _resolve_registry(packs: PacksArg) -> Optional[PackRegistry]:
     return registry
 
 
-def _raise_if_denied(report: LintReport) -> None:
-    """Raise :class:`LintDeniedError` when ``report.denied_count > 0``."""
-    if report.denied_count <= 0:
-        return
-    denied_diags = [d for d in report.diagnostics if d.level == "deny"]
-    details = "; ".join(
-        f"{d.code} ({d.rule})"
-        + (f" [{d.sample}]" if d.sample else "")
-        + f": {d.message}"
-        for d in denied_diags[:3]
-    )
-    suffix = f" ({details})" if details else ""
-    raise LintDeniedError(
-        f"lint check failed with {report.denied_count} denied diagnostic(s){suffix}",
-        report=report,
-    )
+def _review_lints(report: LintReport, *, check: bool, warn_lints: bool) -> None:
+    """Raise :class:`LintDeniedError` for ``deny`` diagnostics, and warn about ``warn`` diagnostics.
 
+    The warnings point at the caller of the public function that calls this one.
+    """
 
-def _emit_lint_warnings(report: LintReport, *, stacklevel: int = 3) -> None:
-    """Emit :class:`XsecLintWarning` for each ``warn``-level diagnostic in ``report``."""
-    for diag in report.diagnostics:
-        if diag.level == "warn":
-            sample_tag = f" [{diag.sample}]" if diag.sample else ""
-            warnings.warn(
-                f"{diag.code} ({diag.rule}){sample_tag}: {diag.message}",
-                XsecLintWarning,
-                stacklevel=stacklevel,
-            )
+    def describe(diag: LintDiagnostic) -> str:
+        sample_tag = f" [{diag.sample}]" if diag.sample else ""
+        return f"{diag.code} ({diag.rule}){sample_tag}: {diag.message}"
+
+    if check and report.denied_count > 0:
+        denied = [describe(diag) for diag in report.diagnostics if diag.level == "deny"]
+        raise LintDeniedError(
+            f"lint check failed with {report.denied_count} denied diagnostic(s)"
+            f" ({'; '.join(denied[:3])})",
+            report=report,
+        )
+    if warn_lints:
+        for diag in report.diagnostics:
+            if diag.level == "warn":
+                warnings.warn(describe(diag), XsecLintWarning, stacklevel=3)
 
 
 def load_pack(path: PathOrStr) -> Pack:
@@ -237,29 +242,23 @@ def lock(
     Returns:
         A `(Catalog, LintReport)` tuple.
     """
-    manifest_toml, manifest_path = _read_path_or_text_with_origin(
+    manifest_toml, manifest_path = _read_path_or_text(
         manifest_path_or_str, param_name="manifest_path_or_str"
     )
-    resolved_manifest_dir: Optional[Path]
+    overlay_dir: Optional[Path] = None
     if manifest_dir is not None:
-        resolved_manifest_dir = Path(manifest_dir)
+        overlay_dir = Path(manifest_dir)
     elif manifest_path is not None:
-        resolved_manifest_dir = manifest_path.parent
-    else:
-        resolved_manifest_dir = None
-    registry = _resolve_registry(packs)
+        overlay_dir = manifest_path.parent
 
-    cat, report = _lock_manifest(
+    catalog, report = _lock_manifest(
         manifest_toml,
-        registry=registry,
+        registry=_resolve_registry(packs),
         strict=strict,
-        manifest_dir=resolved_manifest_dir,
+        manifest_dir=overlay_dir,
     )
-    if check:
-        _raise_if_denied(report)
-    if warn_lints:
-        _emit_lint_warnings(report)
-    return cat, report
+    _review_lints(report, check=check, warn_lints=warn_lints)
+    return catalog, report
 
 
 def build_ledger(
@@ -285,26 +284,16 @@ def build_ledger(
     Returns:
         A `(NormLedger, LintReport)` tuple.
     """
-    manifest_text, manifest_path = _read_path_or_text_with_origin(
-        manifest, param_name="manifest"
-    )
-    is_json: Optional[bool] = (
-        manifest_path.suffix.lower() == ".json" if manifest_path is not None else None
-    )
-    lock_cat = lock if isinstance(lock, Catalog) else Catalog.from_lock(Path(lock))
-    registry = _resolve_registry(packs)
-
+    manifest_text, manifest_path = _read_path_or_text(manifest, param_name="manifest")
+    is_json = None if manifest_path is None else manifest_path.suffix.lower() == ".json"
     compiled, report = _build_ledger_manifest(
         manifest_text,
-        lock_cat,
+        _catalog(lock),
         is_json=is_json,
-        registry=registry,
+        registry=_resolve_registry(packs),
         strict=strict,
     )
-    if check:
-        _raise_if_denied(report)
-    if warn_lints:
-        _emit_lint_warnings(report)
+    _review_lints(report, check=check, warn_lints=warn_lints)
     return compiled, report
 
 
@@ -345,74 +334,9 @@ def reweight(
     if registry is not None and packs is not None:
         raise InvalidValueError("cannot specify both 'packs' and 'registry' in reweight()")
     shared_registry = registry if registry is not None else _resolve_registry(packs)
-    anchor_list = (
-        list(allow_anchor_change) if allow_anchor_change is not None else None
-    )
-
-    if isinstance(old, Catalog) and isinstance(new, Catalog):
-        return _plan_reweight_locks(
-            old,
-            new,
-            registry=shared_registry,
-            old_registry=old_registry,
-            new_registry=new_registry,
-            allow_anchor_change=anchor_list,
-            trust_sample_names=trust_sample_names,
-            allow_sumw_change=allow_sumw_change,
-            match_by=match_by,
-        )
-    if isinstance(old, NormLedger) and isinstance(new, NormLedger):
-        return _plan_reweight_ledgers(
-            old,
-            new,
-            allow_anchor_change=anchor_list,
-            trust_sample_names=trust_sample_names,
-            allow_sumw_change=allow_sumw_change,
-            match_by=match_by,
-        )
-    if isinstance(old, (Catalog, NormLedger)) and isinstance(
-        new, (Catalog, NormLedger)
-    ):
-        raise InvalidValueError(
-            "cannot reweight across mismatched types (pass two Catalogs or two NormLedgers)"
-        )
-
-    old_obj: Union[Catalog, NormLedger]
-    new_obj: Union[Catalog, NormLedger]
-
-    if isinstance(old, (Catalog, NormLedger)):
-        old_obj = old
-    elif isinstance(old, (str, os.PathLike)):
-        schema, text = _peek_json_file(Path(old))
-        if schema == "xsec-ledger/0":
-            old_obj = NormLedger.from_json(text)
-        elif schema == "xsec-lock/0":
-            old_obj = Catalog.from_lock_json(text)
-        else:
-            raise InvalidValueError(
-                f"unsupported schema {schema!r} in '{old}' (expected 'xsec-lock/0' or 'xsec-ledger/0')"
-            )
-    else:
-        raise TypeError(
-            f"old must be Catalog, NormLedger, or path, got {type(old).__name__}"
-        )
-
-    if isinstance(new, (Catalog, NormLedger)):
-        new_obj = new
-    elif isinstance(new, (str, os.PathLike)):
-        schema, text = _peek_json_file(Path(new))
-        if schema == "xsec-ledger/0":
-            new_obj = NormLedger.from_json(text)
-        elif schema == "xsec-lock/0":
-            new_obj = Catalog.from_lock_json(text)
-        else:
-            raise InvalidValueError(
-                f"unsupported schema {schema!r} in '{new}' (expected 'xsec-lock/0' or 'xsec-ledger/0')"
-            )
-    else:
-        raise TypeError(
-            f"new must be Catalog, NormLedger, or path, got {type(new).__name__}"
-        )
+    anchors = _as_list(allow_anchor_change)
+    old_obj = _catalog_or_ledger(old, param_name="old")
+    new_obj = _catalog_or_ledger(new, param_name="new")
 
     if isinstance(old_obj, Catalog) and isinstance(new_obj, Catalog):
         return _plan_reweight_locks(
@@ -421,7 +345,7 @@ def reweight(
             registry=shared_registry,
             old_registry=old_registry,
             new_registry=new_registry,
-            allow_anchor_change=anchor_list,
+            allow_anchor_change=anchors,
             trust_sample_names=trust_sample_names,
             allow_sumw_change=allow_sumw_change,
             match_by=match_by,
@@ -430,10 +354,14 @@ def reweight(
         return _plan_reweight_ledgers(
             old_obj,
             new_obj,
-            allow_anchor_change=anchor_list,
+            allow_anchor_change=anchors,
             trust_sample_names=trust_sample_names,
             allow_sumw_change=allow_sumw_change,
             match_by=match_by,
+        )
+    if old_obj is old and new_obj is new:
+        raise InvalidValueError(
+            "cannot reweight across mismatched types (pass two Catalogs or two NormLedgers)"
         )
     raise InvalidValueError(
         "cannot reweight across mismatched schemas (both inputs must be 'xsec-lock/0' or both 'xsec-ledger/0')"
@@ -480,13 +408,10 @@ def plan_ledger_reweight(
     """Plan safe event-weight reweighting between two pinned `NormLedger` snapshots."""
     old_led = old if isinstance(old, NormLedger) else NormLedger.from_file(Path(old))
     new_led = new if isinstance(new, NormLedger) else NormLedger.from_file(Path(new))
-    anchor_list = (
-        list(allow_anchor_change) if allow_anchor_change is not None else None
-    )
     return _plan_reweight_ledgers(
         old_led,
         new_led,
-        allow_anchor_change=anchor_list,
+        allow_anchor_change=_as_list(allow_anchor_change),
         trust_sample_names=trust_sample_names,
         allow_sumw_change=allow_sumw_change,
         match_by=match_by,
@@ -501,21 +426,20 @@ def export_correctionlib(
 ) -> str:
     """Export a `Catalog`, `NormLedger`, `ReweightPlan`, or JSON file path to `correctionlib` v2 JSON."""
     registry = _resolve_registry(packs)
+    if isinstance(target, (str, os.PathLike)):
+        schema, text = _peek_json_file(target)
+        if schema == "xsec-ledger/0":
+            target = NormLedger.from_json(text)
+        elif schema == "xsec-reweight/0":
+            target = ReweightPlan.from_json(text)
+        else:
+            target = Catalog.from_lock_json(text)
     if isinstance(target, Catalog):
         return target.export_correctionlib(registry=registry)
     if isinstance(target, NormLedger):
         return target.export_correctionlib()
     if isinstance(target, ReweightPlan):
         return target.export_correctionlib(allow_partial=allow_partial)
-    if isinstance(target, (str, os.PathLike)):
-        schema, text = _peek_json_file(Path(target))
-        if schema == "xsec-ledger/0":
-            return NormLedger.from_json(text).export_correctionlib()
-        if schema == "xsec-reweight/0":
-            return ReweightPlan.from_json(text).export_correctionlib(
-                allow_partial=allow_partial
-            )
-        return Catalog.from_lock_json(text).export_correctionlib(registry=registry)
     raise TypeError(
         f"target must be Catalog, NormLedger, ReweightPlan, or path, got {type(target).__name__}"
     )
@@ -536,56 +460,26 @@ def export_combine(
 ) -> str:
     """Export a `Catalog`, `NormLedger`, or JSON file path to Combine / `pyhf` JSON or datacard text."""
     registry = _resolve_registry(packs)
-    signals = list(signal_processes) if signal_processes is not None else None
-    proc_map = dict(process_map) if process_map is not None else None
-    renames = dict(nuisance_rename) if nuisance_rename is not None else None
-    if isinstance(target, Catalog):
-        return target.export_combine(
-            registry=registry,
-            datacard=datacard,
-            bin_name=bin_name,
-            signal_processes=signals,
-            process_map=proc_map,
-            era_bins=era_bins,
-            nuisance_only=nuisance_only,
-            nuisance_preset=nuisance_preset,
-            nuisance_rename=renames,
-        )
-    if isinstance(target, NormLedger):
-        return target.export_combine(
-            datacard=datacard,
-            bin_name=bin_name,
-            signal_processes=signals,
-            process_map=proc_map,
-            era_bins=era_bins,
-            nuisance_only=nuisance_only,
-            nuisance_preset=nuisance_preset,
-            nuisance_rename=renames,
-        )
+    options: Dict[str, Any] = {
+        "datacard": datacard,
+        "bin_name": bin_name,
+        "signal_processes": _as_list(signal_processes),
+        "process_map": None if process_map is None else dict(process_map),
+        "era_bins": era_bins,
+        "nuisance_only": nuisance_only,
+        "nuisance_preset": nuisance_preset,
+        "nuisance_rename": None if nuisance_rename is None else dict(nuisance_rename),
+    }
     if isinstance(target, (str, os.PathLike)):
-        schema, text = _peek_json_file(Path(target))
+        schema, text = _peek_json_file(target)
         if schema == "xsec-ledger/0":
-            return NormLedger.from_json(text).export_combine(
-                datacard=datacard,
-                bin_name=bin_name,
-                signal_processes=signals,
-                process_map=proc_map,
-                era_bins=era_bins,
-                nuisance_only=nuisance_only,
-                nuisance_preset=nuisance_preset,
-                nuisance_rename=renames,
-            )
-        return Catalog.from_lock_json(text).export_combine(
-            registry=registry,
-            datacard=datacard,
-            bin_name=bin_name,
-            signal_processes=signals,
-            process_map=proc_map,
-            era_bins=era_bins,
-            nuisance_only=nuisance_only,
-            nuisance_preset=nuisance_preset,
-            nuisance_rename=renames,
-        )
+            target = NormLedger.from_json(text)
+        else:
+            target = Catalog.from_lock_json(text)
+    if isinstance(target, Catalog):
+        return target.export_combine(registry=registry, **options)
+    if isinstance(target, NormLedger):
+        return target.export_combine(**options)
     raise TypeError(
         f"target must be Catalog, NormLedger, or path, got {type(target).__name__}"
     )
@@ -642,79 +536,82 @@ def export_fig(
     **params: float,
 ) -> str:
     """Export a `hep-fig` `curve1d` JSON spec from a `Catalog`, lockfile path, or parameterized process."""
-    registry = _resolve_registry(packs)
-    if isinstance(target_or_process, Catalog):
-        if sqrt_s is not None or params or scan_axis is not None:
-            raise InvalidValueError(
-                "sqrt_s, scan_axis, and fixed params are only valid when exporting a process curve"
-            )
-        return target_or_process.export_fig(
-            registry=registry,
-            unit=unit,
-            experiment=experiment,
-            status=status,
-            log_x=log_x,
-            log_y=log_y,
-            split_components=split_components,
-            title=title,
-            lumi_label=lumi_label,
-            x_range=x_range,
-            y_range=y_range,
-            ratio_pad=ratio_pad,
-        )
-    is_lock_path = isinstance(target_or_process, os.PathLike)
-    if not is_lock_path and isinstance(target_or_process, str):
-        try:
-            is_file = Path(target_or_process).is_file()
-        except (OSError, ValueError):
-            is_file = False
-        is_lock_path = is_file or _looks_like_file_path(target_or_process)
-    if is_lock_path:
-        if sqrt_s is not None or params or scan_axis is not None:
-            raise InvalidValueError(
-                "sqrt_s, scan_axis, and fixed params are only valid when exporting a process curve"
-            )
-        cat = Catalog.from_lock(Path(target_or_process))
-        return cat.export_fig(
-            registry=registry,
-            unit=unit,
-            experiment=experiment,
-            status=status,
-            log_x=log_x,
-            log_y=log_y,
-            split_components=split_components,
-            title=title,
-            lumi_label=lumi_label,
-            x_range=x_range,
-            y_range=y_range,
-            ratio_pad=ratio_pad,
-        )
+    options: Dict[str, Any] = {
+        "registry": _resolve_registry(packs),
+        "unit": unit,
+        "experiment": experiment,
+        "status": status,
+        "log_x": log_x,
+        "log_y": log_y,
+        "split_components": split_components,
+        "title": title,
+        "lumi_label": lumi_label,
+        "x_range": x_range,
+        "y_range": y_range,
+        "ratio_pad": ratio_pad,
+    }
+    is_lock = isinstance(target_or_process, (Catalog, os.PathLike))
     if isinstance(target_or_process, str):
-        if sqrt_s is None:
+        try:
+            is_lock = Path(target_or_process).is_file()
+        except (OSError, ValueError):
+            pass
+        is_lock = is_lock or _looks_like_file_path(target_or_process)
+    if is_lock:
+        if sqrt_s is not None or params or scan_axis is not None:
             raise InvalidValueError(
-                "missing required sqrt_s=<TeV> when exporting a process curve via export_fig()"
+                "sqrt_s, scan_axis, and fixed params are only valid when exporting a process curve"
             )
-        return _export_fig_process(
-            target_or_process,
-            sqrt_s=sqrt_s,
-            registry=registry,
-            unit=unit,
-            experiment=experiment,
-            status=status,
-            log_x=log_x,
-            log_y=log_y,
-            split_components=split_components,
-            scan_axis=scan_axis,
-            title=title,
-            lumi_label=lumi_label,
-            x_range=x_range,
-            y_range=y_range,
-            ratio_pad=ratio_pad,
-            **params,
+        return _catalog(target_or_process).export_fig(**options)
+    if not isinstance(target_or_process, str):
+        raise TypeError(
+            f"target_or_process must be Catalog, process str, or path, got {type(target_or_process).__name__}"
         )
-    raise TypeError(
-        f"target_or_process must be Catalog, process str, or path, got {type(target_or_process).__name__}"
+    if sqrt_s is None:
+        raise InvalidValueError(
+            "missing required sqrt_s=<TeV> when exporting a process curve via export_fig()"
+        )
+    fixed_params: Dict[str, Any] = params
+    return _export_fig_process(
+        target_or_process, sqrt_s=sqrt_s, scan_axis=scan_axis, **options, **fixed_params
     )
+
+
+def _sum_term(
+    term: Union[str, Tuple[Any, ...], Mapping[str, Any]], default_sqrt_s: Optional[float]
+) -> Tuple[str, Optional[float], Mapping[str, float]]:
+    """Read one term of :func:`sum_processes` as `(process, sqrt_s, params)`."""
+
+    def mapping_or_empty(params: Any, what: str) -> Mapping[str, float]:
+        if params is not None and not isinstance(params, Mapping):
+            raise TypeError(
+                f"{what} must be a mapping or None, got {type(params).__name__}"
+            )
+        return params or {}
+
+    if isinstance(term, str):
+        return term, default_sqrt_s, {}
+    if isinstance(term, tuple):
+        if len(term) not in (2, 3):
+            raise InvalidValueError(
+                "tuple terms in sum_processes() must be (process, sqrt_s) or (process, sqrt_s, params)"
+            )
+        params = mapping_or_empty(
+            term[2] if len(term) == 3 else None, "params in sum_processes() tuple term"
+        )
+        return term[0], float(term[1]), params
+    if isinstance(term, Mapping):
+        process = term.get("process")
+        if not isinstance(process, str):
+            raise InvalidValueError(
+                "mapping terms in sum_processes() must contain string key 'process'"
+            )
+        energy = term.get("sqrt_s", default_sqrt_s)
+        params = mapping_or_empty(
+            term.get("params"), "mapping term 'params' in sum_processes()"
+        )
+        return process, None if energy is None else float(energy), params
+    raise TypeError(f"unsupported term type in sum_processes(): {type(term).__name__}")
 
 
 def sum_processes(
@@ -736,73 +633,21 @@ def sum_processes(
         A ``(CrossSection, TheoryUnc, Provenance)`` tuple.
     """
     registry = _resolve_registry(packs)
+    look_up = lookup if registry is None else registry.lookup
     resolved: List[LookupResult] = []
-
-    def _do_lookup(proc: str, energy: Optional[float], extra: Mapping[str, float]) -> LookupResult:
+    for term in terms:
+        if isinstance(term, LookupResult):
+            resolved.append(term)
+            continue
+        process, energy, term_params = _sum_term(term, sqrt_s)
         if energy is None:
             raise InvalidValueError(
-                f"missing required sqrt_s=<TeV> to look up process '{proc}' in sum_processes()"
+                f"missing required sqrt_s=<TeV> to look up process '{process}' in sum_processes()"
             )
-        merged: Dict[str, float] = dict(params)
-        merged.update(extra)
-        if registry is not None:
-            return registry.lookup(proc, sqrt_s=energy, **merged)
-        return lookup(proc, sqrt_s=energy, **merged)
-
-    for item in terms:
-        if isinstance(item, LookupResult):
-            resolved.append(item)
-        elif isinstance(item, str):
-            resolved.append(_do_lookup(item, sqrt_s, {}))
-        elif isinstance(item, tuple):
-            if len(item) == 2:
-                proc, energy = item
-                resolved.append(_do_lookup(proc, float(energy), {}))
-            elif len(item) == 3:
-                proc, energy, p_map = item
-                if p_map is not None and not isinstance(p_map, Mapping):
-                    raise TypeError(
-                        f"params in sum_processes() tuple term must be a mapping or None, got {type(p_map).__name__}"
-                    )
-                resolved.append(
-                    _do_lookup(proc, float(energy), p_map if p_map is not None else {})
-                )
-            else:
-                raise InvalidValueError(
-                    "tuple terms in sum_processes() must be (process, sqrt_s) or (process, sqrt_s, params)"
-                )
-        elif isinstance(item, Mapping):
-            m_proc = item.get("process")
-            if not isinstance(m_proc, str):
-                raise InvalidValueError(
-                    "mapping terms in sum_processes() must contain string key 'process'"
-                )
-            m_energy = item.get("sqrt_s", sqrt_s)
-            m_params = item.get("params")
-            if m_params is not None and not isinstance(m_params, Mapping):
-                raise TypeError(
-                    f"mapping term 'params' in sum_processes() must be a mapping or None, got {type(m_params).__name__}"
-                )
-            resolved.append(
-                _do_lookup(
-                    m_proc,
-                    float(m_energy) if m_energy is not None else None,
-                    m_params if m_params is not None else {},
-                )
-            )
-        else:
-            raise TypeError(
-                f"unsupported term type in sum_processes(): {type(item).__name__}"
-            )
-
-    tags = (
-        list(declared_cross_pack_tags)
-        if declared_cross_pack_tags is not None
-        else None
-    )
+        resolved.append(look_up(process, sqrt_s=energy, **{**params, **term_params}))
     return _sum_lookup_results(
         resolved,
-        declared_cross_pack_tags=tags,
+        declared_cross_pack_tags=_as_list(declared_cross_pack_tags),
         title=title,
     )
 
@@ -821,13 +666,7 @@ def table(
     packs: PacksArg = None,
 ) -> str:
     """Render an Analysis Note LaTeX or Markdown table from a `Catalog` or lockfile path."""
-    cat = (
-        lock_or_path
-        if isinstance(lock_or_path, Catalog)
-        else Catalog.from_lock(Path(lock_or_path))
-    )
-    registry = _resolve_registry(packs)
-    return cat.table(
+    return _catalog(lock_or_path).table(
         format=format,
         group_by=group_by,
         units=units,
@@ -836,7 +675,7 @@ def table(
         caption=caption,
         provenance_appendix=provenance_appendix,
         rounding=rounding,
-        registry=registry,
+        registry=_resolve_registry(packs),
     )
 
 
@@ -922,60 +761,20 @@ def diff(
         raise InvalidValueError("cannot specify both 'old_packs' and 'old_registry' in diff()")
     if new_packs is not None and new_registry is not None:
         raise InvalidValueError("cannot specify both 'new_packs' and 'new_registry' in diff()")
-    eff_old_reg = old_registry if old_registry is not None else _resolve_registry(old_packs)
-    eff_new_reg = new_registry if new_registry is not None else _resolve_registry(new_packs)
-    old_cat = old if isinstance(old, Catalog) else Catalog.from_lock(Path(old))
-    new_cat = new if isinstance(new, Catalog) else Catalog.from_lock(Path(new))
-    if return_changed:
-        return _rust_diff(
-            old_cat,
-            new_cat,
-            format=format,
-            return_changed=True,
-            match_by=match_by,
-            old_registry=eff_old_reg,
-            new_registry=eff_new_reg,
-        )
-    return _rust_diff(
-        old_cat,
-        new_cat,
+    if old_registry is None:
+        old_registry = _resolve_registry(old_packs)
+    if new_registry is None:
+        new_registry = _resolve_registry(new_packs)
+    rendered, changed = _rust_diff(
+        _catalog(old),
+        _catalog(new),
         format=format,
-        return_changed=False,
+        return_changed=True,
         match_by=match_by,
-        old_registry=eff_old_reg,
-        new_registry=eff_new_reg,
+        old_registry=old_registry,
+        new_registry=new_registry,
     )
-
-
-def _check_table_with_status(
-    table_path_or_str: PathOrStr,
-    *,
-    format: str = "auto",
-    against: Optional[Union[Catalog, PathOrStr]] = None,
-    rel_tol: float = 1e-4,
-    unc_rel_tol: float = 0.01,
-    as_json: bool = False,
-    packs: PacksArg = None,
-) -> Tuple[str, bool]:
-    """Validate or audit a CSV/JSON cross-section table and return `(rendered_output, has_failure)`."""
-    table_text = _read_path_or_text(table_path_or_str, param_name="table_path_or_str")
-    against_cat: Optional[Catalog]
-    if against is None:
-        against_cat = None
-    elif isinstance(against, Catalog):
-        against_cat = against
-    else:
-        against_cat = Catalog.from_lock(Path(against))
-    registry = _resolve_registry(packs)
-    return _rust_check_table_with_status(
-        table_text,
-        format=format,
-        against=against_cat,
-        rel_tol=rel_tol,
-        unc_rel_tol=unc_rel_tol,
-        as_json=as_json,
-        registry=registry,
-    )
+    return (rendered, changed) if return_changed else rendered
 
 
 def check_table(
@@ -995,14 +794,15 @@ def check_table(
     rendered report on ``err.report``) if error-level findings or audit mismatches are found.
     Pass ``raise_on_failure=False`` to return the rendered report string unconditionally.
     """
+    table_text, _ = _read_path_or_text(table_path_or_str, param_name="table_path_or_str")
     rendered, failed = _check_table_with_status(
-        table_path_or_str,
+        table_text,
         format=format,
-        against=against,
+        against=None if against is None else _catalog(against),
         rel_tol=rel_tol,
         unc_rel_tol=unc_rel_tol,
         as_json=as_json,
-        packs=packs,
+        registry=_resolve_registry(packs),
     )
     if raise_on_failure and failed:
         raise TableAuditError(rendered, report=rendered)

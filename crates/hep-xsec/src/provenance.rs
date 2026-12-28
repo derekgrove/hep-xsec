@@ -1,6 +1,8 @@
 mod expr;
 mod report;
 
+#[doc(hidden)]
+pub use report::Variable;
 pub use report::{ExplainReport, UncDerivation};
 
 use serde::{Deserialize, Serialize};
