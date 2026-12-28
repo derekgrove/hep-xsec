@@ -185,11 +185,11 @@ pub(crate) fn resolve_off_node_sample(
                     }
                     BrTerm::Literal(lit) => {
                         if !lit.value.is_finite() || lit.value <= 0.0 || lit.value > 1.0 {
-                            return Err(XsecError::InvalidValue {
-                                field: "br",
-                                value: lit.value,
-                                reason: "branching ratio must be in (0, 1]",
-                            });
+                            return Err(XsecError::value(
+                                "br",
+                                lit.value,
+                                "branching ratio must be in (0, 1]",
+                            ));
                         }
                         br_product *= lit.value;
                     }
@@ -197,32 +197,32 @@ pub(crate) fn resolve_off_node_sample(
             }
             if !recipe.filter_eff.is_finite() || recipe.filter_eff <= 0.0 || recipe.filter_eff > 1.0
             {
-                return Err(XsecError::InvalidValue {
-                    field: "filter_eff",
-                    value: recipe.filter_eff,
-                    reason: "must be finite and in (0, 1]",
-                });
+                return Err(XsecError::value(
+                    "filter_eff",
+                    recipe.filter_eff,
+                    "must be finite and in (0, 1]",
+                ));
             }
             if !recipe.multiplicity.is_finite() || recipe.multiplicity <= 0.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "multiplicity",
-                    value: recipe.multiplicity,
-                    reason: "must be finite and > 0",
-                });
+                return Err(XsecError::value(
+                    "multiplicity",
+                    recipe.multiplicity,
+                    "must be finite and > 0",
+                ));
             }
             if !recipe.k_factor.is_finite() || recipe.k_factor <= 0.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "k_factor",
-                    value: recipe.k_factor,
-                    reason: "must be finite and > 0",
-                });
+                return Err(XsecError::value(
+                    "k_factor",
+                    recipe.k_factor,
+                    "must be finite and > 0",
+                ));
             }
             if !recipe.k_ew.is_finite() || recipe.k_ew <= 0.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "k_ew",
-                    value: recipe.k_ew,
-                    reason: "must be finite and > 0",
-                });
+                return Err(XsecError::value(
+                    "k_ew",
+                    recipe.k_ew,
+                    "must be finite and > 0",
+                ));
             }
             (
                 recipe.filter_eff,
@@ -247,11 +247,11 @@ pub(crate) fn resolve_off_node_sample(
 
     let xsec_pb = anchor_pb * br_product * filter_eff * multiplicity * k_factor * k_ew;
     if !xsec_pb.is_finite() {
-        return Err(XsecError::InvalidValue {
-            field: "xsec_pb",
-            value: xsec_pb,
-            reason: "resolved effective cross section must be finite",
-        });
+        return Err(XsecError::value(
+            "xsec_pb",
+            xsec_pb,
+            "resolved effective cross section must be finite",
+        ));
     }
     let unc = crate::unc::combine_labelled_sample_uncs(
         sample.process.as_deref(),

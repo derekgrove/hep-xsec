@@ -144,11 +144,7 @@ impl CrossSection {
     /// Construct a strictly positive cross section from a value and unit.
     pub fn from_unit(value: f64, unit: XsecUnit) -> Result<Self> {
         if !value.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "cross_section",
-                value,
-                reason: "must be finite",
-            });
+            return Err(XsecError::value("cross_section", value, "must be finite"));
         }
         if value <= 0.0 {
             return Err(XsecError::NonPositiveCrossSection {
@@ -158,18 +154,18 @@ impl CrossSection {
         }
         let pb = value * unit.to_pb_factor();
         if !pb.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "cross_section",
+            return Err(XsecError::value(
+                "cross_section",
                 value,
-                reason: "overflows finite pb range after unit conversion",
-            });
+                "overflows finite pb range after unit conversion",
+            ));
         }
         if pb <= 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "cross_section",
+            return Err(XsecError::value(
+                "cross_section",
                 value,
-                reason: "underflows strictly positive pb range after unit conversion",
-            });
+                "underflows strictly positive pb range after unit conversion",
+            ));
         }
         Ok(Self {
             pb,
@@ -180,19 +176,15 @@ impl CrossSection {
     /// Construct an explicitly signed interference cross section (allows negative or zero finite values).
     pub fn from_unit_signed(value: f64, unit: XsecUnit) -> Result<Self> {
         if !value.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "cross_section",
-                value,
-                reason: "must be finite",
-            });
+            return Err(XsecError::value("cross_section", value, "must be finite"));
         }
         let pb = value * unit.to_pb_factor();
         if !pb.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "cross_section",
+            return Err(XsecError::value(
+                "cross_section",
                 value,
-                reason: "overflows finite pb range after unit conversion",
-            });
+                "overflows finite pb range after unit conversion",
+            ));
         }
         Ok(Self {
             pb,
@@ -247,28 +239,24 @@ impl CrossSection {
     /// Multiply by a dimensionless scale factor (e.g. BR, filter efficiency, k-factor, multiplicity).
     pub fn checked_scale(self, factor: f64) -> Result<Self> {
         if !factor.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "scale_factor",
-                value: factor,
-                reason: "must be finite",
-            });
+            return Err(XsecError::value("scale_factor", factor, "must be finite"));
         }
         let pb = self.pb * factor;
         if !pb.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "cross_section",
-                value: pb,
-                reason: "scaled cross section overflows finite pb range",
-            });
+            return Err(XsecError::value(
+                "cross_section",
+                pb,
+                "scaled cross section overflows finite pb range",
+            ));
         }
         match self.sign_policy {
             SignPolicy::StrictlyPositive => {
                 if factor <= 0.0 {
-                    return Err(XsecError::InvalidValue {
-                        field: "scale_factor",
-                        value: factor,
-                        reason: "must be strictly positive for non-signed cross section",
-                    });
+                    return Err(XsecError::value(
+                        "scale_factor",
+                        factor,
+                        "must be strictly positive for non-signed cross section",
+                    ));
                 }
                 Self::from_pb(pb)
             }
@@ -280,11 +268,11 @@ impl CrossSection {
     pub fn checked_add(self, other: Self) -> Result<Self> {
         let sum = self.pb + other.pb;
         if !sum.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "cross_section",
-                value: sum,
-                reason: "summed cross section overflows finite pb range",
-            });
+            return Err(XsecError::value(
+                "cross_section",
+                sum,
+                "summed cross section overflows finite pb range",
+            ));
         }
         if self.is_signed() || other.is_signed() {
             Self::from_unit_signed(sum, XsecUnit::Pb)
@@ -318,26 +306,26 @@ pub struct Luminosity {
 impl Luminosity {
     pub fn from_unit(value: f64, unit: LumiUnit) -> Result<Self> {
         if !value.is_finite() || value <= 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "luminosity",
+            return Err(XsecError::value(
+                "luminosity",
                 value,
-                reason: "must be finite and strictly positive",
-            });
+                "must be finite and strictly positive",
+            ));
         }
         let inv_pb = value * unit.to_inv_pb_factor();
         if !inv_pb.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "luminosity",
+            return Err(XsecError::value(
+                "luminosity",
                 value,
-                reason: "overflows finite pb^-1 range after unit conversion",
-            });
+                "overflows finite pb^-1 range after unit conversion",
+            ));
         }
         if inv_pb <= 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "luminosity",
+            return Err(XsecError::value(
+                "luminosity",
                 value,
-                reason: "underflows strictly positive pb^-1 range after unit conversion",
-            });
+                "underflows strictly positive pb^-1 range after unit conversion",
+            ));
         }
         Ok(Self { inv_pb })
     }

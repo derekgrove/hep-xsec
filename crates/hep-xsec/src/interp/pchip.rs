@@ -2,11 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
 use crate::interp::{
-    build_grid_knot_derivation_native, build_leaf_derivation_native, find_exact_axis_node,
-    lerp_unc, wrap_native_to_pb, AxisKey, GridEvalContext,
+    check_query, find_exact_axis_node, hermite, lerp_unc, AxisKey, GridEvalContext, Interpolation,
 };
 use crate::process::{AxisScale, AxisSpec, EvalResult, GridDatum, InterpMethod};
-use crate::provenance::{Derivation, ValueSpace};
+use crate::provenance::ValueSpace;
 use crate::units::{CrossSection, XsecUnit};
 
 /// 1D cross-section grid supporting Fritsch–Carlson monotone PCHIP and linear interpolation in `ln(sigma)`.
@@ -45,11 +44,10 @@ impl Grid1D {
         let signed = data.iter().any(|d| d.xsec.is_signed());
         if signed && interp == InterpMethod::Pchip {
             // Signed records only allow linear-in-sigma or exact-node lookup.
-            return Err(XsecError::InvalidPack {
-                pack: axis.name.clone(),
-                reason: "signed cross-section tables only support interp = 'linear' or 'none'"
-                    .to_string(),
-            });
+            return Err(XsecError::pack(
+                &axis.name,
+                "signed cross-section tables only support interp = 'linear' or 'none'",
+            ));
         }
 
         let mut xs_keys = Vec::with_capacity(xs.len());
@@ -73,35 +71,24 @@ impl Grid1D {
                     ),
                 });
             }
-            let u = match axis.scale {
-                AxisScale::Log => {
-                    if x <= 0.0 {
-                        return Err(XsecError::NonMonotonicAxis {
-                            axis: axis.name.clone(),
-                            reason: format!(
-                                "log-scaled axis cannot contain non-positive coordinate {x}"
-                            ),
-                        });
-                    }
-                    libm::log(x)
-                }
-                AxisScale::Linear => x,
-            };
+            if axis.scale == AxisScale::Log && x <= 0.0 {
+                return Err(XsecError::NonMonotonicAxis {
+                    axis: axis.name.clone(),
+                    reason: format!("log-scaled axis cannot contain non-positive coordinate {x}"),
+                });
+            }
             let y = if signed {
                 d.xsec.pb()
             } else {
                 libm::log(d.xsec.pb())
             };
             xs_keys.push(AxisKey::try_from_f64(x)?);
-            us.push(u);
+            us.push(axis.scale.transform(x));
             ys.push(y);
         }
 
-        let pchip_slopes = if !signed && interp == InterpMethod::Pchip && xs.len() >= 3 {
-            Some(compute_pchip_slopes(&us, &ys))
-        } else {
-            None
-        };
+        let pchip_slopes = (interp == InterpMethod::Pchip && xs.len() >= 3)
+            .then(|| compute_pchip_slopes(&us, &ys));
 
         Ok(Self {
             axis,
@@ -140,39 +127,12 @@ impl Grid1D {
         ctx: &GridEvalContext<'_>,
         x: f64,
     ) -> Result<EvalResult> {
-        if !x.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "axis_query",
-                value: x,
-                reason: "must be finite",
-            });
-        }
-        let min = self.xs[0];
-        let max = *self.xs.last().unwrap();
-        if x < min || x > max {
-            return Err(XsecError::OutOfBounds {
-                axis: self.axis.name.clone(),
-                query: x,
-                min,
-                max,
-            });
-        }
+        check_query(&self.axis, &self.xs, x)?;
 
         // Exact node hit returns tabulated bits identically under EVERY interpolation mode.
-        if let Some(exact_idx) = find_exact_axis_node(&self.xs, &self.xs_keys, x) {
-            let d = &self.data[exact_idx];
-            let coords = BTreeMap::from([(self.axis.name.clone(), self.xs[exact_idx])]);
-            let leaf = build_leaf_derivation_native(ctx, coords, d.xsec.pb());
-            let provenance = wrap_native_to_pb(leaf, ctx.native_unit, d.xsec.pb());
-            return Ok(EvalResult {
-                xsec: d.xsec,
-                unc: d.unc.clone(),
-                interp_err_pb: Some(0.0),
-                exact_node: true,
-                provenance,
-            });
+        if let Some(idx) = find_exact_axis_node(&self.xs, &self.xs_keys, x) {
+            return Ok(ctx.tabulated(self.coords(idx), &self.data[idx], Some(0.0)));
         }
-
         if self.interp == InterpMethod::None {
             return Err(XsecError::OutOfSupport {
                 process: ctx.entry_id.to_string(),
@@ -184,124 +144,48 @@ impl Grid1D {
         }
 
         let hi = self.xs.partition_point(|&node| node < x);
-        let lo = hi.saturating_sub(1);
-
-        let u = match self.axis.scale {
-            AxisScale::Log => libm::log(x),
-            AxisScale::Linear => x,
-        };
+        let lo = hi - 1;
         let h = self.us[hi] - self.us[lo];
-        let t = (u - self.us[lo]) / h;
-
+        let t = (self.axis.scale.transform(x) - self.us[lo]) / h;
         let y_linear = self.ys[lo] + t * (self.ys[hi] - self.ys[lo]);
         let unc = lerp_unc(&self.data[lo].unc, &self.data[hi].unc, t)?;
 
-        let lower_coords = BTreeMap::from([(self.axis.name.clone(), self.xs[lo])]);
-        let upper_coords = BTreeMap::from([(self.axis.name.clone(), self.xs[hi])]);
-        let lower_leaf =
-            build_grid_knot_derivation_native(ctx, lower_coords, self.data[lo].xsec.pb());
-        let upper_leaf =
-            build_grid_knot_derivation_native(ctx, upper_coords, self.data[hi].xsec.pb());
-
-        let to_native = |pb: f64| match ctx.native_unit {
-            Some(u) if u != XsecUnit::Pb => pb / u.to_pb_factor(),
-            _ => pb,
+        let pchip_slopes = self.pchip_slopes.as_ref().map(|d| (d[lo], d[hi]));
+        let mut interp_err_pb = None;
+        let xsec = if self.signed {
+            CrossSection::from_unit_signed(y_linear, XsecUnit::Pb)?
+        } else if let Some(slopes) = pchip_slopes {
+            let sigma = libm::exp(hermite(t, h, (self.ys[lo], self.ys[hi]), slopes));
+            interp_err_pb = Some((sigma - libm::exp(y_linear)).abs());
+            CrossSection::from_pb(sigma)?
+        } else {
+            CrossSection::from_pb(libm::exp(y_linear))?
         };
 
-        if self.signed {
-            let xsec = CrossSection::from_unit_signed(y_linear, XsecUnit::Pb)?;
-            let interp_node = Derivation::Interpolated {
-                pack_id: ctx.pack_id.to_string(),
-                edition: ctx.edition.to_string(),
-                entry_id: ctx.entry_id.to_string(),
-                method: InterpMethod::Linear,
-                axis: self.axis.name.clone(),
-                query: x,
-                scale: self.axis.scale,
-                t,
-                lower: Box::new(lower_leaf),
-                upper: Box::new(upper_leaf),
-                pchip_slopes: None,
-                value_space: Some(ValueSpace::Linear),
-                unit: ctx.native_unit,
-                value: to_native(xsec.pb()),
-                symbol: ctx.symbol.map(str::to_string),
-            };
-            let provenance = wrap_native_to_pb(interp_node, ctx.native_unit, xsec.pb());
-            return Ok(EvalResult {
-                xsec,
-                unc,
-                interp_err_pb: None,
-                exact_node: false,
-                provenance,
-            });
-        }
+        let step = Interpolation {
+            method: self.interp,
+            query: x,
+            t,
+            pchip_slopes,
+            value_space: if self.signed {
+                ValueSpace::Linear
+            } else {
+                ValueSpace::Log
+            },
+        };
+        let knot = |idx: usize| ctx.knot(self.coords(idx), self.data[idx].xsec.pb());
+        let interpolated = ctx.interpolated(&self.axis, step, knot(lo), knot(hi), xsec.pb());
+        Ok(EvalResult {
+            xsec,
+            unc,
+            interp_err_pb,
+            exact_node: false,
+            provenance: ctx.in_pb(interpolated, xsec.pb()),
+        })
+    }
 
-        let sigma_linear = libm::exp(y_linear);
-        if let Some(slopes) = &self.pchip_slopes {
-            let t2 = t * t;
-            let t3 = t2 * t;
-            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-            let h10 = t3 - 2.0 * t2 + t;
-            let h01 = -2.0 * t3 + 3.0 * t2;
-            let h11 = t3 - t2;
-            let y_pchip =
-                h00 * self.ys[lo] + h10 * h * slopes[lo] + h01 * self.ys[hi] + h11 * h * slopes[hi];
-            let sigma_pchip = libm::exp(y_pchip);
-            let xsec = CrossSection::from_pb(sigma_pchip)?;
-            let interp_node = Derivation::Interpolated {
-                pack_id: ctx.pack_id.to_string(),
-                edition: ctx.edition.to_string(),
-                entry_id: ctx.entry_id.to_string(),
-                method: InterpMethod::Pchip,
-                axis: self.axis.name.clone(),
-                query: x,
-                scale: self.axis.scale,
-                t,
-                lower: Box::new(lower_leaf),
-                upper: Box::new(upper_leaf),
-                pchip_slopes: Some((slopes[lo], slopes[hi])),
-                value_space: Some(ValueSpace::Log),
-                unit: ctx.native_unit,
-                value: to_native(xsec.pb()),
-                symbol: ctx.symbol.map(str::to_string),
-            };
-            let provenance = wrap_native_to_pb(interp_node, ctx.native_unit, xsec.pb());
-            Ok(EvalResult {
-                xsec,
-                unc,
-                interp_err_pb: Some((sigma_pchip - sigma_linear).abs()),
-                exact_node: false,
-                provenance,
-            })
-        } else {
-            let xsec = CrossSection::from_pb(sigma_linear)?;
-            let interp_node = Derivation::Interpolated {
-                pack_id: ctx.pack_id.to_string(),
-                edition: ctx.edition.to_string(),
-                entry_id: ctx.entry_id.to_string(),
-                method: self.interp,
-                axis: self.axis.name.clone(),
-                query: x,
-                scale: self.axis.scale,
-                t,
-                lower: Box::new(lower_leaf),
-                upper: Box::new(upper_leaf),
-                pchip_slopes: None,
-                value_space: Some(ValueSpace::Log),
-                unit: ctx.native_unit,
-                value: to_native(xsec.pb()),
-                symbol: ctx.symbol.map(str::to_string),
-            };
-            let provenance = wrap_native_to_pb(interp_node, ctx.native_unit, xsec.pb());
-            Ok(EvalResult {
-                xsec,
-                unc,
-                interp_err_pb: None,
-                exact_node: false,
-                provenance,
-            })
-        }
+    fn coords(&self, idx: usize) -> BTreeMap<String, f64> {
+        BTreeMap::from([(self.axis.name.clone(), self.xs[idx])])
     }
 }
 
@@ -309,23 +193,19 @@ impl Grid1D {
 fn compute_pchip_slopes(u: &[f64], y: &[f64]) -> Vec<f64> {
     let n = u.len();
     debug_assert!(n >= 3);
-    let mut h = Vec::with_capacity(n - 1);
-    let mut delta = Vec::with_capacity(n - 1);
-    for k in 0..(n - 1) {
-        let hk = u[k + 1] - u[k];
-        h.push(hk);
-        delta.push((y[k + 1] - y[k]) / hk);
-    }
-
-    let mut d = vec![0.0; n];
+    let h: Vec<f64> = u.windows(2).map(|w| w[1] - w[0]).collect();
+    let delta: Vec<f64> = y
+        .windows(2)
+        .zip(&h)
+        .map(|(w, hk)| (w[1] - w[0]) / hk)
+        .collect();
 
     // Interior knots: weighted harmonic mean when adjacent secants share sign; 0 at extrema.
+    let mut d = vec![0.0; n];
     for k in 1..(n - 1) {
-        let d_prev = delta[k - 1];
-        let d_next = delta[k];
-        if d_prev == 0.0 || d_next == 0.0 || (d_prev > 0.0) != (d_next > 0.0) {
-            d[k] = 0.0;
-        } else {
+        let (d_prev, d_next) = (delta[k - 1], delta[k]);
+        let flat = d_prev == 0.0 || d_next == 0.0;
+        if !flat && (d_prev > 0.0) == (d_next > 0.0) {
             let w1 = 2.0 * h[k] + h[k - 1];
             let w2 = h[k] + 2.0 * h[k - 1];
             d[k] = (w1 + w2) / (w1 / d_prev + w2 / d_next);
@@ -339,22 +219,19 @@ fn compute_pchip_slopes(u: &[f64], y: &[f64]) -> Vec<f64> {
 }
 
 fn endpoint_slope(h0: f64, h1: f64, del0: f64, del1: f64) -> f64 {
-    let mut d = ((2.0 * h0 + h1) * del0 - h0 * del1) / (h0 + h1);
-    if same_sign_zero(d, del0) == 0 {
-        d = 0.0;
-    } else if (same_sign_zero(del0, del1) == 0) && (d.abs() > 3.0 * del0.abs()) {
-        d = 3.0 * del0;
+    let d = ((2.0 * h0 + h1) * del0 - h0 * del1) / (h0 + h1);
+    if !same_sign(d, del0) {
+        0.0
+    } else if !same_sign(del0, del1) && d.abs() > 3.0 * del0.abs() {
+        3.0 * del0
+    } else {
+        d
     }
-    d
 }
 
-/// Returns 1 if `a` and `b` have strictly the same non-zero sign, 0 otherwise.
-fn same_sign_zero(a: f64, b: f64) -> i32 {
-    if (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0) {
-        1
-    } else {
-        0
-    }
+/// True if `a` and `b` are both strictly positive or both strictly negative.
+fn same_sign(a: f64, b: f64) -> bool {
+    (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0)
 }
 
 #[cfg(test)]

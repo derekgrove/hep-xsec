@@ -60,12 +60,9 @@ impl GenXSecReport {
         let mut block_closed_by_banner = false;
 
         let reject_multi = |line_no: usize, detail: &str| {
-            XsecError::InvalidImport {
-                format: "genxsec",
-                reason: format!(
+            XsecError::import("genxsec", format!(
                     "line {line_no}: multiple GenXSecAnalyzer summary blocks detected ({detail}); split the log so each summary block is imported independently"
-                ),
-            }
+                ))
         };
 
         for (zero_idx, raw_line) in input.lines().enumerate() {
@@ -189,10 +186,10 @@ impl GenXSecReport {
         }
 
         if !matched_any {
-            return Err(XsecError::InvalidImport {
-                format: "genxsec",
-                reason: "no GenXSecAnalyzer cross-section summary lines found".to_string(),
-            });
+            return Err(XsecError::import(
+                "genxsec",
+                "no GenXSecAnalyzer cross-section summary lines found",
+            ));
         }
 
         Ok(report)
@@ -224,12 +221,12 @@ impl GenXSecReport {
         let mut includes = BTreeSet::new();
 
         if use_before_matching {
-            let bm = self
-                .before_matching_pb
-                .ok_or_else(|| XsecError::InvalidImport {
-                    format: "genxsec",
-                    reason: "requested before_matching cross section, but log has none".to_string(),
-                })?;
+            let bm = self.before_matching_pb.ok_or_else(|| {
+                XsecError::import(
+                    "genxsec",
+                    "requested before_matching cross section, but log has none",
+                )
+            })?;
             return Ok(GeneratorWitness {
                 xsec_pb: Some(bm),
                 xsec_fb: None,
@@ -301,10 +298,10 @@ impl GenXSecReport {
             });
         }
 
-        Err(XsecError::InvalidImport {
-            format: "genxsec",
-            reason: "GenXSecAnalyzer report contains no cross-section value".to_string(),
-        })
+        Err(XsecError::import(
+            "genxsec",
+            "GenXSecAnalyzer report contains no cross-section value",
+        ))
     }
 
     /// Emit a strictly valid `xsec-pack/0` TOML pack using default in-memory provenance and
@@ -336,10 +333,7 @@ impl GenXSecReport {
         SqrtSGeV::from_tev(sqrt_s_tev)?;
         validate_import_meta(meta, "genxsec")?;
         if edition.trim().is_empty() {
-            return Err(XsecError::InvalidImport {
-                format: "genxsec",
-                reason: "edition cannot be empty".to_string(),
-            });
+            return Err(XsecError::import("genxsec", "edition cannot be empty"));
         }
 
         let needs_matching = matches!(
@@ -373,18 +367,14 @@ impl GenXSecReport {
                 self.before_matching_line,
             )
         } else {
-            return Err(XsecError::InvalidImport {
-                format: "genxsec",
-                reason: "GenXSecAnalyzer report contains no cross-section value".to_string(),
-            });
+            return Err(XsecError::import(
+                "genxsec",
+                "GenXSecAnalyzer report contains no cross-section value",
+            ));
         };
 
         if val_pb == 0.0 {
-            return Err(XsecError::InvalidImport {
-                format: "genxsec",
-                reason: "cannot emit xsec-pack/0 for zero cross section (0.0 pb); check generator or filter log"
-                    .to_string(),
-            });
+            return Err(XsecError::import("genxsec", "cannot emit xsec-pack/0 for zero cross section (0.0 pb); check generator or filter log"));
         }
 
         let mut includes: Vec<&str> = Vec::new();
@@ -493,24 +483,24 @@ fn is_block_banner(trimmed: &str, lower: &str) -> bool {
 }
 
 fn parse_xsec_pm_line(line: &str, line_no: usize, label: &str) -> Result<(f64, f64)> {
-    let (_, rhs) = line
-        .rsplit_once('=')
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: missing '=' in {label} line"),
-        })?;
+    let (_, rhs) = line.rsplit_once('=').ok_or_else(|| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing '=' in {label} line"),
+        )
+    })?;
     let (val, unc, unit) = parse_pm_tokens(rhs, line_no, label)?;
     let factor = unit.unwrap_or(XsecUnit::Pb).to_pb_factor();
     Ok((val * factor, unc * factor))
 }
 
 fn parse_scalar_pm_line(line: &str, line_no: usize, label: &str) -> Result<(f64, f64)> {
-    let (_, rhs) = line
-        .rsplit_once('=')
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: missing '=' in {label} line"),
-        })?;
+    let (_, rhs) = line.rsplit_once('=').ok_or_else(|| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing '=' in {label} line"),
+        )
+    })?;
     let (val, unc, _unit) = parse_pm_tokens(rhs, line_no, label)?;
     Ok((val, unc))
 }
@@ -520,23 +510,22 @@ fn parse_optional_pm_scalar_line(
     line_no: usize,
     label: &str,
 ) -> Result<(f64, Option<f64>)> {
-    let (_, rhs) = line
-        .rsplit_once('=')
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: missing '=' in {label} line"),
-        })?;
+    let (_, rhs) = line.rsplit_once('=').ok_or_else(|| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing '=' in {label} line"),
+        )
+    })?;
     if rhs.contains("+-") || rhs.contains("+/-") || rhs.contains('±') {
         let (val, unc, _unit) = parse_pm_tokens(rhs, line_no, label)?;
         Ok((val, Some(unc)))
     } else {
-        let tok = rhs
-            .split_whitespace()
-            .next()
-            .ok_or_else(|| XsecError::InvalidImport {
-                format: "genxsec",
-                reason: format!("line {line_no}: missing value in {label}"),
-            })?;
+        let tok = rhs.split_whitespace().next().ok_or_else(|| {
+            XsecError::import(
+                "genxsec",
+                format!("line {line_no}: missing value in {label}"),
+            )
+        })?;
         Ok((parse_finite_f64(tok, line_no, label)?, None))
     }
 }
@@ -549,32 +538,33 @@ fn parse_pm_tokens(rhs: &str, line_no: usize, label: &str) -> Result<(f64, f64, 
     } else if let Some(pair) = rhs.split_once('±') {
         pair
     } else {
-        return Err(XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: missing '+-' in {label} value '{rhs}'"),
-        });
+        return Err(XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing '+-' in {label} value '{rhs}'"),
+        ));
     };
 
-    let val_tok = left
-        .split_whitespace()
-        .last()
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: missing numeric value in {label}"),
-        })?;
+    let val_tok = left.split_whitespace().last().ok_or_else(|| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing numeric value in {label}"),
+        )
+    })?;
     let val = parse_finite_f64(val_tok, line_no, label)?;
 
     let mut right_iter = right.split_whitespace();
-    let unc_tok = right_iter.next().ok_or_else(|| XsecError::InvalidImport {
-        format: "genxsec",
-        reason: format!("line {line_no}: missing uncertainty in {label}"),
+    let unc_tok = right_iter.next().ok_or_else(|| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing uncertainty in {label}"),
+        )
     })?;
     let unc = parse_finite_f64(unc_tok, line_no, label)?;
     if unc < 0.0 {
-        return Err(XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: negative uncertainty {unc} in {label}"),
-        });
+        return Err(XsecError::import(
+            "genxsec",
+            format!("line {line_no}: negative uncertainty {unc} in {label}"),
+        ));
     }
 
     let unit = right_iter.next().and_then(parse_unit_token);
@@ -582,32 +572,33 @@ fn parse_pm_tokens(rhs: &str, line_no: usize, label: &str) -> Result<(f64, f64, 
 }
 
 fn parse_single_float_after_eq(line: &str, line_no: usize, label: &str) -> Result<f64> {
-    let (_, rhs) = line
-        .rsplit_once('=')
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: missing '=' in {label} line"),
-        })?;
-    let tok = rhs
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: missing value in {label}"),
-        })?;
+    let (_, rhs) = line.rsplit_once('=').ok_or_else(|| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing '=' in {label} line"),
+        )
+    })?;
+    let tok = rhs.split_whitespace().next().ok_or_else(|| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: missing value in {label}"),
+        )
+    })?;
     parse_finite_f64(tok, line_no, label)
 }
 
 fn parse_finite_f64(tok: &str, line_no: usize, label: &str) -> Result<f64> {
-    let v = tok.parse::<f64>().map_err(|_| XsecError::InvalidImport {
-        format: "genxsec",
-        reason: format!("line {line_no}: invalid float '{tok}' in {label}"),
+    let v = tok.parse::<f64>().map_err(|_| {
+        XsecError::import(
+            "genxsec",
+            format!("line {line_no}: invalid float '{tok}' in {label}"),
+        )
     })?;
     if !v.is_finite() {
-        return Err(XsecError::InvalidImport {
-            format: "genxsec",
-            reason: format!("line {line_no}: non-finite float '{tok}' in {label}"),
-        });
+        return Err(XsecError::import(
+            "genxsec",
+            format!("line {line_no}: non-finite float '{tok}' in {label}"),
+        ));
     }
     Ok(v)
 }

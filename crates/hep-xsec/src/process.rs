@@ -3,10 +3,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::error::{Result, XsecError};
-use crate::interp::{
-    build_leaf_derivation_native, wrap_native_to_pb, DiscreteGrid, Grid1D, GridEvalContext,
-    RectilinearGrid,
-};
+use crate::interp::{DiscreteGrid, Grid1D, GridEvalContext, RectilinearGrid};
 use crate::provenance::{Derivation, EntryOrigin, SourceKind};
 use crate::unc::TheoryUnc;
 use crate::units::{CrossSection, XsecUnit};
@@ -54,11 +51,7 @@ pub struct MassMeV(i64);
 impl MassMeV {
     pub fn from_gev(gev: f64) -> Result<Self> {
         if !gev.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "mass_gev",
-                value: gev,
-                reason: "must be finite",
-            });
+            return Err(XsecError::value("mass_gev", gev, "must be finite"));
         }
         Ok(Self(libm::round(gev * 1000.0) as i64))
     }
@@ -66,9 +59,11 @@ impl MassMeV {
     /// Parse strings including decimal forms (`"500"`, `"80.0"`, `"125.09"`) and SUSY-WG `'110p0'`.
     pub fn parse_gev_str(raw: &str) -> Result<Self> {
         let normalized = raw.trim().replace('p', ".");
-        let val: f64 = normalized.parse().map_err(|_| XsecError::InvalidPack {
-            pack: "<mass>".into(),
-            reason: format!("cannot parse mass coordinate '{raw}' as GeV float"),
+        let val: f64 = normalized.parse().map_err(|_| {
+            XsecError::pack(
+                "<mass>",
+                format!("cannot parse mass coordinate '{raw}' as GeV float"),
+            )
         })?;
         Self::from_gev(val)
     }
@@ -100,10 +95,10 @@ impl ProcessId {
 
     pub fn parse(raw: &str) -> Result<Self> {
         let Some((pack, slug)) = raw.split_once(':') else {
-            return Err(XsecError::InvalidIdentifier {
-                id: raw.to_string(),
-                reason: "process id must be formatted as '<pack>:<slug>'",
-            });
+            return Err(XsecError::identifier(
+                raw,
+                "process id must be formatted as '<pack>:<slug>'",
+            ));
         };
         Self::new(pack, slug)
     }
@@ -117,20 +112,16 @@ impl fmt::Display for ProcessId {
 
 pub fn validate_slug(s: &str) -> Result<()> {
     if s.is_empty() {
-        return Err(XsecError::InvalidIdentifier {
-            id: s.to_string(),
-            reason: "identifier cannot be empty",
-        });
+        return Err(XsecError::identifier(s, "identifier cannot be empty"));
     }
     let valid = s
         .bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.'));
     if !valid || !s.as_bytes()[0].is_ascii_alphanumeric() {
-        return Err(XsecError::InvalidIdentifier {
-            id: s.to_string(),
-            reason:
-                "must be lowercase ASCII alphanumeric with '_', '-', '.' and start with [a-z0-9]",
-        });
+        return Err(XsecError::identifier(
+            s,
+            "must be lowercase ASCII alphanumeric with '_', '-', '.' and start with [a-z0-9]",
+        ));
     }
     Ok(())
 }
@@ -269,10 +260,10 @@ impl IncludeTag {
         let (head, detail) = match raw.split_once(':') {
             Some((h, d)) if !d.is_empty() => (h, Some(d.to_string())),
             Some(_) => {
-                return Err(XsecError::InvalidIdentifier {
-                    id: raw.to_string(),
-                    reason: "empty detail after ':' in includes tag",
-                })
+                return Err(XsecError::identifier(
+                    raw,
+                    "empty detail after ':' in includes tag",
+                ))
             }
             None => (raw, None),
         };
@@ -285,18 +276,12 @@ impl IncludeTag {
             "multiplicity" => IncludeKind::Multiplicity,
             "subprocess" => {
                 if detail.is_none() {
-                    return Err(XsecError::InvalidIdentifier {
-                        id: raw.to_string(),
-                        reason: "subprocess include tag must specify target process as 'subprocess:<pack:slug>'",
-                    });
+                    return Err(XsecError::identifier(raw, "subprocess include tag must specify target process as 'subprocess:<pack:slug>'"));
                 }
                 IncludeKind::Subprocess
             }
             _ => {
-                return Err(XsecError::InvalidIdentifier {
-                    id: raw.to_string(),
-                    reason: "unknown includes tag (expected br, filter_eff, matching, k_factor, ew, multiplicity, or subprocess)",
-                })
+                return Err(XsecError::identifier(raw, "unknown includes tag (expected br, filter_eff, matching, k_factor, ew, multiplicity, or subprocess)"))
             }
         };
         Ok(Self { kind, detail })
@@ -408,6 +393,16 @@ pub enum AxisScale {
     Linear,
 }
 
+impl AxisScale {
+    /// Map a coordinate to the space interpolation is linear in; log axes need `x > 0`.
+    pub(crate) fn transform(self, x: f64) -> f64 {
+        match self {
+            Self::Log => libm::log(x),
+            Self::Linear => x,
+        }
+    }
+}
+
 /// Interpolation mode declared on a process grid.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -437,6 +432,36 @@ pub struct AxisSpec {
 pub struct GridDatum {
     pub xsec: CrossSection,
     pub unc: TheoryUnc,
+}
+
+/// Read the coordinate `axis` that evaluating `process` requires.
+pub(crate) fn required_param(
+    params: &BTreeMap<String, f64>,
+    axis: &str,
+    process: &str,
+) -> Result<f64> {
+    params
+        .get(axis)
+        .copied()
+        .ok_or_else(|| XsecError::MissingParameter {
+            process: process.to_string(),
+            param: axis.to_string(),
+        })
+}
+
+/// Reject any parameter that names none of the grid's `axes`.
+pub(crate) fn reject_extra_params(
+    params: &BTreeMap<String, f64>,
+    axes: &[AxisSpec],
+    process: &str,
+) -> Result<()> {
+    match params.keys().find(|k| axes.iter().all(|a| a.name != **k)) {
+        Some(extra) => Err(XsecError::UnexpectedParameter {
+            process: process.to_string(),
+            param: extra.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Result of evaluating a `Process` at a parameter point.
@@ -500,38 +525,12 @@ impl Process {
 
         match &self.grid {
             ProcessGrid::Scalar(datum) => {
-                if let Some((unexpected, _)) = params.iter().next() {
-                    return Err(XsecError::UnexpectedParameter {
-                        process: entry_id,
-                        param: unexpected.clone(),
-                    });
-                }
-                let leaf = build_leaf_derivation_native(&ctx, BTreeMap::new(), datum.xsec.pb());
-                let provenance = wrap_native_to_pb(leaf, Some(self.native_unit), datum.xsec.pb());
-                Ok(EvalResult {
-                    xsec: datum.xsec,
-                    unc: datum.unc.clone(),
-                    interp_err_pb: None,
-                    exact_node: true,
-                    provenance,
-                })
+                reject_extra_params(params, &[], &entry_id)?;
+                Ok(ctx.tabulated(BTreeMap::new(), datum, None))
             }
             ProcessGrid::Grid1D(grid) => {
-                let axis_name = &grid.axis.name;
-                let Some(&x) = params.get(axis_name) else {
-                    return Err(XsecError::MissingParameter {
-                        process: entry_id,
-                        param: axis_name.clone(),
-                    });
-                };
-                for k in params.keys() {
-                    if k != axis_name {
-                        return Err(XsecError::UnexpectedParameter {
-                            process: entry_id,
-                            param: k.clone(),
-                        });
-                    }
-                }
+                let x = required_param(params, &grid.axis.name, &entry_id)?;
+                reject_extra_params(params, std::slice::from_ref(&grid.axis), &entry_id)?;
                 grid.eval_with_context(&ctx, x)
             }
             ProcessGrid::RectilinearND(grid) => grid.eval_with_context(&ctx, params),
@@ -543,8 +542,10 @@ impl Process {
         match &self.grid {
             ProcessGrid::Scalar(_) => Vec::new(),
             ProcessGrid::Grid1D(g) => vec![g.axis.name.as_str()],
-            ProcessGrid::RectilinearND(g) => g.axes.iter().map(|a| a.name.as_str()).collect(),
-            ProcessGrid::DiscreteND(g) => g.axes.iter().map(|a| a.name.as_str()).collect(),
+            ProcessGrid::RectilinearND(RectilinearGrid { axes, .. })
+            | ProcessGrid::DiscreteND(DiscreteGrid { axes, .. }) => {
+                axes.iter().map(|a| a.name.as_str()).collect()
+            }
         }
     }
 }
@@ -605,7 +606,7 @@ impl BranchingRatio {
 
         match &self.value {
             BranchingRatioGrid::Scalar { value, unc } => {
-                let provenance = build_leaf_derivation_native(&ctx, BTreeMap::new(), *value);
+                let provenance = ctx.leaf(BTreeMap::new(), *value);
                 Ok((*value, unc.clone(), true, provenance))
             }
             BranchingRatioGrid::Grid1D {
@@ -615,12 +616,7 @@ impl BranchingRatio {
                 nodes_val,
                 nodes_unc,
             } => {
-                let Some(&x) = params.get(&axis.name) else {
-                    return Err(XsecError::MissingParameter {
-                        process: entry_id,
-                        param: axis.name.clone(),
-                    });
-                };
+                let x = required_param(params, &axis.name, &entry_id)?;
                 // Reuse Grid1D interpolation over positive BRs stored as temporary CrossSection(pb).
                 let data: Vec<GridDatum> = nodes_val
                     .iter()

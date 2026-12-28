@@ -54,11 +54,11 @@ pub struct LumiWeight {
 impl LumiWeight {
     pub fn new(value: f64) -> Result<Self> {
         if !value.is_finite() || value <= 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "lumi_weight",
+            return Err(XsecError::value(
+                "lumi_weight",
                 value,
-                reason: "must be finite and strictly positive",
-            });
+                "must be finite and strictly positive",
+            ));
         }
         Ok(Self {
             value,
@@ -68,11 +68,7 @@ impl LumiWeight {
 
     pub fn from_signed(value: f64) -> Result<Self> {
         if !value.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "lumi_weight",
-                value,
-                reason: "must be finite",
-            });
+            return Err(XsecError::value("lumi_weight", value, "must be finite"));
         }
         Ok(Self {
             value,
@@ -91,19 +87,19 @@ impl LumiWeight {
     /// Reconstruct expected yield `w_lumi * sum_gen_weights`.
     pub fn expected_yield(self, sum_gen_weights: f64) -> Result<f64> {
         if !sum_gen_weights.is_finite() || sum_gen_weights == 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "sum_gen_weights",
-                value: sum_gen_weights,
-                reason: "must be finite and non-zero",
-            });
+            return Err(XsecError::value(
+                "sum_gen_weights",
+                sum_gen_weights,
+                "must be finite and non-zero",
+            ));
         }
         let y = self.value * sum_gen_weights;
         if !y.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "expected_yield",
-                value: y,
-                reason: "expected yield overflowed finite range",
-            });
+            return Err(XsecError::value(
+                "expected_yield",
+                y,
+                "expected yield overflowed finite range",
+            ));
         }
         Ok(y)
     }
@@ -1094,11 +1090,11 @@ pub fn build_ledger(
             };
             let y = norm_zero(lumi.expected_yield_signed(xsec, policy));
             if !y.is_finite() {
-                return Err(XsecError::InvalidValue {
-                    field: "expected_yield",
-                    value: y,
-                    reason: "expected yield overflowed finite range",
-                });
+                return Err(XsecError::value(
+                    "expected_yield",
+                    y,
+                    "expected yield overflowed finite range",
+                ));
             }
             if !input.sum_gen_weights.is_finite() || input.sum_gen_weights == 0.0 {
                 return Err(XsecError::InvalidLedger(format!(
@@ -1117,11 +1113,11 @@ pub fn build_ledger(
             }
             let y = norm_zero(lumi.expected_yield(xsec)?);
             if !y.is_finite() {
-                return Err(XsecError::InvalidValue {
-                    field: "expected_yield",
-                    value: y,
-                    reason: "expected yield overflowed finite range",
-                });
+                return Err(XsecError::value(
+                    "expected_yield",
+                    y,
+                    "expected yield overflowed finite range",
+                ));
             }
             let w = LumiWeight::new(norm_zero(y / input.sum_gen_weights))?;
             (y, w, None)
@@ -1313,11 +1309,11 @@ pub fn build_ledger(
     // is bit-identical regardless of `[[sample]]` declaration order in the manifest.
     let total_expected_yield = norm_zero(samples.values().map(|s| s.expected_yield).sum::<f64>());
     if !total_expected_yield.is_finite() {
-        return Err(XsecError::InvalidValue {
-            field: "total_expected_yield",
-            value: total_expected_yield,
-            reason: "summed expected yield overflowed finite range",
-        });
+        return Err(XsecError::value(
+            "total_expected_yield",
+            total_expected_yield,
+            "summed expected yield overflowed finite range",
+        ));
     }
 
     // Total MC statistical uncertainty in quadrature iff ALL samples provide `mc_stat_yield`.
@@ -1332,11 +1328,11 @@ pub fn build_ledger(
                 .sum();
             let tot = norm_zero(libm::sqrt(sum_sq));
             if !tot.is_finite() || tot <= 0.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "total_mc_stat_yield",
-                    value: tot,
-                    reason: "total MC statistical uncertainty must be finite and strictly positive",
-                });
+                return Err(XsecError::value(
+                    "total_mc_stat_yield",
+                    tot,
+                    "total MC statistical uncertainty must be finite and strictly positive",
+                ));
             }
             Some(tot)
         } else {

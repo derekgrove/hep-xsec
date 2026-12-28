@@ -86,22 +86,22 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 /// Validate `ImportMeta` fields before emitting an `xsec-pack/0` document.
 pub(crate) fn validate_import_meta(meta: &ImportMeta, format: &'static str) -> Result<()> {
     if meta.license.trim().is_empty() {
-        return Err(XsecError::InvalidImport {
+        return Err(XsecError::import(
             format,
-            reason: "import metadata license cannot be empty".to_string(),
-        });
+            "import metadata license cannot be empty",
+        ));
     }
     if meta.input_file.trim().is_empty() {
-        return Err(XsecError::InvalidImport {
+        return Err(XsecError::import(
             format,
-            reason: "import metadata input_file cannot be empty".to_string(),
-        });
+            "import metadata input_file cannot be empty",
+        ));
     }
     if meta.input_sha256.trim().is_empty() {
-        return Err(XsecError::InvalidImport {
+        return Err(XsecError::import(
             format,
-            reason: "import metadata input_sha256 cannot be empty".to_string(),
-        });
+            "import metadata input_sha256 cannot be empty",
+        ));
     }
     Ok(())
 }

@@ -451,20 +451,20 @@ pub fn audit_table_against_lock_full(
     crate::ledger::verify_lock_hash(lock)?;
 
     if !rel_tol.is_finite() || !(0.0..1.0).contains(&rel_tol) {
-        return Err(XsecError::InvalidValue {
-            field: "rel_tol",
-            value: rel_tol,
-            reason: "must be finite and in [0, 1)",
-        });
+        return Err(XsecError::value(
+            "rel_tol",
+            rel_tol,
+            "must be finite and in [0, 1)",
+        ));
     }
 
     let eff_unc_tol = unc_rel_tol.unwrap_or(1.0e-2);
     if !eff_unc_tol.is_finite() || !(0.0..1.0).contains(&eff_unc_tol) {
-        return Err(XsecError::InvalidValue {
-            field: "unc_rel_tol",
-            value: eff_unc_tol,
-            reason: "must be finite and in [0, 1)",
-        });
+        return Err(XsecError::value(
+            "unc_rel_tol",
+            eff_unc_tol,
+            "must be finite and in [0, 1)",
+        ));
     }
 
     if let Some(reg) = registry {
@@ -746,20 +746,19 @@ fn parse_csv_table(input: &str) -> Result<Vec<ParsedTableRow>> {
         !t.is_empty() && !t.starts_with('#')
     });
 
-    let (_, header_raw) = lines_iter.next().ok_or_else(|| XsecError::InvalidCsv {
-        table: "<table>".to_string(),
-        reason: "CSV table is empty".to_string(),
-    })?;
+    let (_, header_raw) = lines_iter
+        .next()
+        .ok_or_else(|| XsecError::csv("<table>", "CSV table is empty"))?;
 
     let delim = if header_raw.contains(',') {
         ','
     } else if header_raw.contains('\t') {
         '\t'
     } else {
-        return Err(XsecError::InvalidCsv {
-            table: "<table>".to_string(),
-            reason: "could not detect comma or tab delimiter in header".to_string(),
-        });
+        return Err(XsecError::csv(
+            "<table>",
+            "could not detect comma or tab delimiter in header",
+        ));
     };
 
     let headers: Vec<String> = split_delimited_line(header_raw, delim)
@@ -783,23 +782,17 @@ fn parse_csv_table(input: &str) -> Result<Vec<ParsedTableRow>> {
                     | "id"
             )
         })
-        .ok_or_else(|| XsecError::InvalidCsv {
-            table: "<table>".to_string(),
-            reason: format!(
+        .ok_or_else(|| XsecError::csv("<table>", format!(
                 "missing sample name column (expected name/sample/dataset/process; found {headers:?})"
-            ),
-        })?;
+            )))?;
 
     let (xsec_col, default_unit) = headers
         .iter()
         .enumerate()
         .find_map(|(i, h)| classify_xsec_col(h).map(|u| (i, u)))
-        .ok_or_else(|| XsecError::InvalidCsv {
-            table: "<table>".to_string(),
-            reason: format!(
+        .ok_or_else(|| XsecError::csv("<table>", format!(
                 "missing cross-section column (expected xsec/xsec_pb/cross_section/xs/sigma; found {headers:?})"
-            ),
-        })?;
+            )))?;
 
     let unit_col = headers
         .iter()
@@ -837,10 +830,10 @@ fn parse_csv_table(input: &str) -> Result<Vec<ParsedTableRow>> {
             if column_count_mismatch.is_some() {
                 name = format!("<line:{line_no}>");
             } else {
-                return Err(XsecError::InvalidCsv {
-                    table: "<table>".to_string(),
-                    reason: format!("blank sample name at line {line_no}"),
-                });
+                return Err(XsecError::csv(
+                    "<table>",
+                    format!("blank sample name at line {line_no}"),
+                ));
             }
         }
 
@@ -981,10 +974,10 @@ fn parse_json_table(input: &str) -> Result<Vec<ParsedTableRow>> {
             for (idx, (name, val)) in entries.into_iter().enumerate() {
                 let entry_no = idx + 1;
                 if name.trim().is_empty() {
-                    return Err(XsecError::InvalidImport {
-                        format: "table",
-                        reason: format!("JSON entry {entry_no} has a blank sample name"),
-                    });
+                    return Err(XsecError::import(
+                        "table",
+                        format!("JSON entry {entry_no} has a blank sample name"),
+                    ));
                 }
                 match val {
                     serde_json::Value::Object(obj) => {
@@ -1018,9 +1011,11 @@ fn parse_json_table(input: &str) -> Result<Vec<ParsedTableRow>> {
 fn parse_json_array_rows(arr: &[serde_json::Value]) -> Result<Vec<ParsedTableRow>> {
     let mut rows = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
-        let obj = item.as_object().ok_or_else(|| XsecError::InvalidImport {
-            format: "table",
-            reason: format!("JSON array item {} is not an object", idx + 1),
+        let obj = item.as_object().ok_or_else(|| {
+            XsecError::import(
+                "table",
+                format!("JSON array item {} is not an object", idx + 1),
+            )
         })?;
         rows.push(parse_json_object_row(None, obj, idx + 1)?);
     }
@@ -1056,11 +1051,11 @@ fn parse_json_object_row(
                 }
             })
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| XsecError::InvalidImport {
-                format: "table",
-                reason: format!(
-                    "JSON row {entry_no} missing name/sample/dataset/process string field"
-                ),
+            .ok_or_else(|| {
+                XsecError::import(
+                    "table",
+                    format!("JSON row {entry_no} missing name/sample/dataset/process string field"),
+                )
             })?,
     };
 

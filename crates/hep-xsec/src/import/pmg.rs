@@ -73,10 +73,10 @@ impl PmgRow {
     /// status (`lhe_level = false`) so `XS003` prevents accidental double-counting.
     pub fn to_generator_witness(&self, source: &str) -> Result<GeneratorWitness> {
         if source.trim().is_empty() {
-            return Err(XsecError::InvalidImport {
-                format: "pmg",
-                reason: "generator witness source cannot be empty".to_string(),
-            });
+            return Err(XsecError::import(
+                "pmg",
+                "generator witness source cannot be empty",
+            ));
         }
         let eff = self.sample_xsec()?;
         let matching = infer_pmg_matching(&self.generator_name, &self.physics_short);
@@ -283,16 +283,10 @@ impl PmgDatabase {
         SqrtSGeV::from_tev(sqrt_s_tev)?;
         validate_import_meta(meta, "pmg")?;
         if edition.trim().is_empty() {
-            return Err(XsecError::InvalidImport {
-                format: "pmg",
-                reason: "edition cannot be empty".to_string(),
-            });
+            return Err(XsecError::import("pmg", "edition cannot be empty"));
         }
         if source_key.trim().is_empty() {
-            return Err(XsecError::InvalidImport {
-                format: "pmg",
-                reason: "source_key cannot be empty".to_string(),
-            });
+            return Err(XsecError::import("pmg", "source_key cannot be empty"));
         }
 
         let mut out = String::new();

@@ -163,11 +163,11 @@ fn compute_shifted_pair(
     let up_val = normalize_zero(nominal * (1.0 + up_rel));
     let dn_val = normalize_zero(nominal * (1.0 - dn_rel));
     if !up_val.is_finite() || !dn_val.is_finite() {
-        return Err(XsecError::InvalidValue {
-            field: "correctionlib_variation",
-            value: if !up_val.is_finite() { up_val } else { dn_val },
-            reason: "variation value must be finite",
-        });
+        return Err(XsecError::value(
+            "correctionlib_variation",
+            if !up_val.is_finite() { up_val } else { dn_val },
+            "variation value must be finite",
+        ));
     }
     if !signed && (up_val <= 0.0 || dn_val <= 0.0) {
         return Err(XsecError::InvalidUncertainty(format!(
@@ -201,11 +201,11 @@ fn build_uniform_variation_maps(
 
     for s in samples {
         if !s.nominal.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "correctionlib_value",
-                value: s.nominal,
-                reason: "must be finite",
-            });
+            return Err(XsecError::value(
+                "correctionlib_value",
+                s.nominal,
+                "must be finite",
+            ));
         }
         if !s.signed && s.nominal <= 0.0 {
             return Err(XsecError::ExportError(format!(
@@ -551,11 +551,11 @@ pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
         .iter()
         .map(|(name, sample)| {
             if !sample.sum_gen_weights.is_finite() {
-                return Err(XsecError::InvalidValue {
-                    field: "sum_gen_weights",
-                    value: sample.sum_gen_weights,
-                    reason: "must be finite",
-                });
+                return Err(XsecError::value(
+                    "sum_gen_weights",
+                    sample.sum_gen_weights,
+                    "must be finite",
+                ));
             }
             Ok(CategoryItem {
                 key: name.clone(),
@@ -588,11 +588,11 @@ pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
                 .map(|(name, sample)| {
                     let v = sample.mc_stat_rel.expect("checked all_have_mc_stat_rel");
                     if !v.is_finite() || v < 0.0 {
-                        return Err(XsecError::InvalidValue {
-                            field: "mc_stat_rel",
-                            value: v,
-                            reason: "must be finite and >= 0",
-                        });
+                        return Err(XsecError::value(
+                            "mc_stat_rel",
+                            v,
+                            "must be finite and >= 0",
+                        ));
                     }
                     Ok(CategoryItem {
                         key: name.clone(),
@@ -799,11 +799,7 @@ pub fn export_correctionlib_reweight(plan: &ReweightPlan, allow_partial: bool) -
             ))
         })?;
         if !sf.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "scale_factor",
-                value: sf,
-                reason: "must be finite",
-            });
+            return Err(XsecError::value("scale_factor", sf, "must be finite"));
         }
         exportable.insert(name.clone(), normalize_zero(sf));
     }

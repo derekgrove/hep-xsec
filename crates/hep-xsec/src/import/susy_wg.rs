@@ -65,10 +65,7 @@ pub fn import_susy_wg_json_with_meta(
     SqrtSGeV::from_tev(sqrt_s_tev)?;
     validate_import_meta(meta, "susy-wg")?;
     if edition.trim().is_empty() {
-        return Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: "edition cannot be empty".to_string(),
-        });
+        return Err(XsecError::import("susy-wg", "edition cannot be empty"));
     }
 
     let sanitized = sanitize_bare_nonfinite_json(input);
@@ -77,26 +74,22 @@ pub fn import_susy_wg_json_with_meta(
         serde_json::Value::Object(map) => vec![map],
         serde_json::Value::Array(arr) => {
             if arr.is_empty() {
-                return Err(XsecError::InvalidImport {
-                    format: "susy-wg",
-                    reason: "input JSON array is empty".to_string(),
-                });
+                return Err(XsecError::import("susy-wg", "input JSON array is empty"));
             }
             let mut out = Vec::with_capacity(arr.len());
             for item in arr {
-                let obj = item.as_object().ok_or_else(|| XsecError::InvalidImport {
-                    format: "susy-wg",
-                    reason: "expected JSON objects in top-level array".to_string(),
+                let obj = item.as_object().ok_or_else(|| {
+                    XsecError::import("susy-wg", "expected JSON objects in top-level array")
                 })?;
                 out.push(obj);
             }
             out
         }
         _ => {
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: "expected top-level JSON object or array of objects".to_string(),
-            });
+            return Err(XsecError::import(
+                "susy-wg",
+                "expected top-level JSON object or array of objects",
+            ));
         }
     };
 
@@ -126,10 +119,10 @@ pub fn import_susy_wg_json_with_meta(
     }
 
     if processes.is_empty() {
-        return Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: "no SUSY cross-section processes extracted from JSON".to_string(),
-        });
+        return Err(XsecError::import(
+            "susy-wg",
+            "no SUSY cross-section processes extracted from JSON",
+        ));
     }
 
     emit_susy_pack(
@@ -252,15 +245,9 @@ fn detect_format(obj: &serde_json::Map<String, serde_json::Value>) -> Result<Sus
     let data = obj
         .get("data")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: "missing 'data' object in SUSY-WG JSON".to_string(),
-        })?;
+        .ok_or_else(|| XsecError::import("susy-wg", "missing 'data' object in SUSY-WG JSON"))?;
     if data.is_empty() {
-        return Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: "'data' object is empty".to_string(),
-        });
+        return Err(XsecError::import("susy-wg", "'data' object is empty"));
     }
 
     if has_order_keyed_leaves(data) {
@@ -619,22 +606,22 @@ fn parse_point_f64(val: &serde_json::Value, field: &str) -> Result<ParsedFloat> 
             ) {
                 return Ok(ParsedFloat::InvalidPoint(format!("{field}='{trimmed}'")));
             }
-            let v = trimmed
-                .parse::<f64>()
-                .map_err(|_| XsecError::InvalidImport {
-                    format: "susy-wg",
-                    reason: format!("cannot parse '{s}' as float in '{field}'"),
-                })?;
+            let v = trimmed.parse::<f64>().map_err(|_| {
+                XsecError::import(
+                    "susy-wg",
+                    format!("cannot parse '{s}' as float in '{field}'"),
+                )
+            })?;
             if !v.is_finite() {
                 Ok(ParsedFloat::InvalidPoint(format!("{field}='{trimmed}'")))
             } else {
                 Ok(ParsedFloat::Finite(v))
             }
         }
-        other => Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: format!("expected numeric value for '{field}', got {other}"),
-        }),
+        other => Err(XsecError::import(
+            "susy-wg",
+            format!("expected numeric value for '{field}', got {other}"),
+        )),
     }
 }
 
@@ -649,17 +636,15 @@ fn parse_top_level_unit(obj: &serde_json::Map<String, serde_json::Value>) -> Res
             "fb" => Ok(XsecUnit::Fb),
             "nb" => Ok(XsecUnit::Nb),
             "mb" => Ok(XsecUnit::Mb),
-            other => Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!(
-                    "unrecognized cross-section unit '{other}' (expected pb, fb, nb, or mb)"
-                ),
-            }),
+            other => Err(XsecError::import(
+                "susy-wg",
+                format!("unrecognized cross-section unit '{other}' (expected pb, fb, nb, or mb)"),
+            )),
         },
-        other => Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: format!("expected cross-section unit string (pb, fb, nb, or mb), got {other}"),
-        }),
+        other => Err(XsecError::import(
+            "susy-wg",
+            format!("expected cross-section unit string (pb, fb, nb, or mb), got {other}"),
+        )),
     }
 }
 
@@ -753,13 +738,13 @@ fn extract_datum_from_value(
         }
         serde_json::Value::Array(arr) => {
             if arr.is_empty() || arr.len() > 3 {
-                return Err(XsecError::InvalidImport {
-                    format: "susy-wg",
-                    reason: format!(
+                return Err(XsecError::import(
+                    "susy-wg",
+                    format!(
                         "expected [xsec], [xsec, unc], or [xsec, down, up], got len {}",
                         arr.len()
                     ),
-                });
+                ));
             }
             let xsec = match parse_point_f64(&arr[0], "xsec")? {
                 ParsedFloat::Finite(v) => v,
@@ -823,10 +808,10 @@ fn extract_datum_from_value(
         serde_json::Value::Object(map) => {
             extract_datum_from_object(map, default_unit, default_unc_kind)
         }
-        other => Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: format!("unexpected datum JSON type: {other}"),
-        }),
+        other => Err(XsecError::import(
+            "susy-wg",
+            format!("unexpected datum JSON type: {other}"),
+        )),
     }
 }
 
@@ -847,10 +832,10 @@ fn extract_datum_from_object(
     {
         (v, "xsec", default_unit)
     } else {
-        return Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: "datum object missing xsec_pb / xsec_fb / xsec / value".to_string(),
-        });
+        return Err(XsecError::import(
+            "susy-wg",
+            "datum object missing xsec_pb / xsec_fb / xsec / value",
+        ));
     };
 
     let xsec = match parse_point_f64(xsec_val, xsec_field)? {
@@ -1221,9 +1206,11 @@ fn parse_fuenfundachtzig(
     let data = obj
         .get("data")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: "missing 'data' object in fuenfundachtzig/xsec JSON".to_string(),
+        .ok_or_else(|| {
+            XsecError::import(
+                "susy-wg",
+                "missing 'data' object in fuenfundachtzig/xsec JSON",
+            )
         })?;
 
     let mut raw_points: Vec<(Vec<MassMeV>, ExtractedDatum)> = Vec::new();
@@ -1241,12 +1228,9 @@ fn parse_fuenfundachtzig(
 
     if raw_points.is_empty() {
         let skipped_here = *skipped_points - before_skipped;
-        return Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: format!(
+        return Err(XsecError::import("susy-wg", format!(
                 "no valid positive grid points remained in 'data' for '{slug}' (skipped {skipped_here} invalid point(s))"
-            ),
-        });
+            )));
     }
 
     let ndim = raw_points[0].0.len();
@@ -1315,10 +1299,7 @@ fn parse_hepi(
     let data = obj
         .get("data")
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: "missing 'data' object in HEPi JSON".to_string(),
-        })?;
+        .ok_or_else(|| XsecError::import("susy-wg", "missing 'data' object in HEPi JSON"))?;
 
     if has_order_keyed_leaves(data) {
         let mut by_order: BTreeMap<String, Vec<(Vec<MassMeV>, ExtractedDatum)>> = BTreeMap::new();
@@ -1335,12 +1316,9 @@ fn parse_hepi(
         )?;
         if by_order.is_empty() {
             let skipped_here = *skipped_points - before_skipped;
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!(
+            return Err(XsecError::import("susy-wg", format!(
                     "no valid positive order-keyed cross-section points found in HEPi JSON for '{base_slug}' (skipped {skipped_here} invalid point(s))"
-                ),
-            });
+                )));
         }
         let multi = by_order.len() > 1;
         let mut out = Vec::with_capacity(by_order.len());
@@ -1382,12 +1360,9 @@ fn parse_hepi(
         )?;
         if raw_points.is_empty() {
             let skipped_here = *skipped_points - before_skipped;
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!(
+            return Err(XsecError::import("susy-wg", format!(
                     "no valid positive grid points remained in HEPi 'data' for '{base_slug}' (skipped {skipped_here} invalid point(s))"
-                ),
-            });
+                )));
         }
         let ndim = raw_points[0].0.len();
         Ok(vec![build_parsed_process(
@@ -1415,10 +1390,10 @@ fn collect_hepi_order_points(
     // Check if THIS object's keys are perturbative order labels (e.g. "LO", "NLO+NLL").
     if !map.is_empty() && map.keys().all(|k| is_order_key(k)) {
         if prefix.is_empty() {
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: "found order-keyed entry without enclosing mass coordinate".to_string(),
-            });
+            return Err(XsecError::import(
+                "susy-wg",
+                "found order-keyed entry without enclosing mass coordinate",
+            ));
         }
         for (ord_key, leaf) in map {
             match extract_datum_from_value(leaf, default_unit, default_unc_kind)? {
@@ -1451,9 +1426,11 @@ fn collect_hepi_order_points(
             ));
             continue;
         }
-        let sub = v.as_object().ok_or_else(|| XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: format!("expected nested object under mass key '{k}' in HEPi JSON"),
+        let sub = v.as_object().ok_or_else(|| {
+            XsecError::import(
+                "susy-wg",
+                format!("expected nested object under mass key '{k}' in HEPi JSON"),
+            )
         })?;
         collect_hepi_order_points(
             sub,
@@ -1479,20 +1456,20 @@ fn build_parsed_process(
 ) -> Result<ParsedSusyProcess> {
     let ndim = raw_points[0].0.len();
     if ndim == 0 || ndim > 6 {
-        return Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: format!("unsupported grid dimensionality {ndim} (expected 1..=6)"),
-        });
+        return Err(XsecError::import(
+            "susy-wg",
+            format!("unsupported grid dimensionality {ndim} (expected 1..=6)"),
+        ));
     }
     for (coords, _) in &raw_points {
         if coords.len() != ndim {
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!(
+            return Err(XsecError::import(
+                "susy-wg",
+                format!(
                     "inconsistent coordinate dimensionality in grid: expected {ndim}, got {}",
                     coords.len()
                 ),
-            });
+            ));
         }
     }
 
@@ -1512,10 +1489,10 @@ fn build_parsed_process(
     raw_points.sort_by(|a, b| a.0.cmp(&b.0));
     for pair in raw_points.windows(2) {
         if pair[0].0 == pair[1].0 {
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!("duplicate grid coordinate {:?}", pair[0].0),
-            });
+            return Err(XsecError::import(
+                "susy-wg",
+                format!("duplicate grid coordinate {:?}", pair[0].0),
+            ));
         }
     }
 
@@ -1526,19 +1503,19 @@ fn build_parsed_process(
     let mut points = Vec::with_capacity(raw_points.len());
     for (coords_mev, d) in raw_points {
         if d.unit != unit {
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!(
+            return Err(XsecError::import(
+                "susy-wg",
+                format!(
                     "mixed cross-section units within one grid ({} vs {})",
                     unit, d.unit
                 ),
-            });
+            ));
         }
         if d.schema != unc_schema || d.kind != unc_kind {
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: "inconsistent uncertainty schema across points in one grid".to_string(),
-            });
+            return Err(XsecError::import(
+                "susy-wg",
+                "inconsistent uncertainty schema across points in one grid",
+            ));
         }
         points.push(ParsedPoint {
             coords_mev,

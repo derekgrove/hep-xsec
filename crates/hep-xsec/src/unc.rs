@@ -1355,11 +1355,11 @@ impl TheoryUnc {
             let factor = u.to_pb_factor();
             let d_val_pb = d_val * factor;
             if !d_val_pb.is_finite() {
-                return Err(XsecError::InvalidValue {
-                    field: "sum_term_derivation",
-                    value: d_val_pb,
-                    reason: "converted derivation value in pb is not finite",
-                });
+                return Err(XsecError::value(
+                    "sum_term_derivation",
+                    d_val_pb,
+                    "converted derivation value in pb is not finite",
+                ));
             }
             let denom = t.xsec.pb().abs().max(d_val_pb.abs()).max(1e-30);
             if (d_val_pb - t.xsec.pb()).abs() / denom > tol {

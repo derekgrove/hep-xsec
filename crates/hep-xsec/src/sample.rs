@@ -428,11 +428,11 @@ impl AnalysisManifest {
                 )));
             }
             if !ov.expect_rel_tol.is_finite() || ov.expect_rel_tol < 0.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "expect_rel_tol",
-                    value: ov.expect_rel_tol,
-                    reason: "must be finite and >= 0",
-                });
+                return Err(XsecError::value(
+                    "expect_rel_tol",
+                    ov.expect_rel_tol,
+                    "must be finite and >= 0",
+                ));
             }
         }
         Ok(m)

@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use crate::error::{Result, XsecError};
 use crate::export::bib::bibtex_cite_key;
 use crate::export::latex::escape_latex;
+use crate::interp::{hermite, hermite_basis};
 use crate::lock::LockedPackRef;
 use crate::process::{AxisScale, IncludeTag, InterpMethod, SourceEntry};
 use crate::sample::MatchingScheme;
@@ -319,11 +320,11 @@ impl Derivation {
     pub fn recompute_value(&self) -> Result<f64> {
         let expected = self.value();
         if !expected.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "derivation",
-                value: expected,
-                reason: "recorded derivation value must be finite",
-            });
+            return Err(XsecError::value(
+                "derivation",
+                expected,
+                "recorded derivation value must be finite",
+            ));
         }
 
         let (recomputed, tol) = match self {
@@ -347,11 +348,11 @@ impl Derivation {
                 let expected_factor = from.to_pb_factor() / to.to_pb_factor();
                 let f_rel = (factor - expected_factor).abs() / expected_factor.abs().max(1e-30);
                 if !factor.is_finite() || f_rel > 1e-12 {
-                    return Err(XsecError::InvalidValue {
-                        field: "unit_conversion_factor",
-                        value: *factor,
-                        reason: "unit conversion factor does not match declared units",
-                    });
+                    return Err(XsecError::value(
+                        "unit_conversion_factor",
+                        *factor,
+                        "unit conversion factor does not match declared units",
+                    ));
                 }
                 let inner_val = inner.recompute_value()?;
                 let tol = if inner.contains_interpolation() {
@@ -363,11 +364,11 @@ impl Derivation {
             }
             Self::Product { factors, .. } => {
                 if factors.is_empty() {
-                    return Err(XsecError::InvalidValue {
-                        field: "derivation_product",
-                        value: expected,
-                        reason: "product derivation must contain at least one factor",
-                    });
+                    return Err(XsecError::value(
+                        "derivation_product",
+                        expected,
+                        "product derivation must contain at least one factor",
+                    ));
                 }
                 let mut prod = 1.0_f64;
                 for f in factors {
@@ -383,11 +384,11 @@ impl Derivation {
             }
             Self::Sum { terms, .. } => {
                 if terms.is_empty() {
-                    return Err(XsecError::InvalidValue {
-                        field: "derivation_sum",
-                        value: expected,
-                        reason: "sum derivation must contain at least one term",
-                    });
+                    return Err(XsecError::value(
+                        "derivation_sum",
+                        expected,
+                        "sum derivation must contain at least one term",
+                    ));
                 }
                 let mut sum = 0.0_f64;
                 for term in terms {
@@ -421,22 +422,18 @@ impl Derivation {
                         DerivedOp::Scale => {
                             let fac = factor.unwrap_or(1.0);
                             if !fac.is_finite() {
-                                return Err(XsecError::InvalidValue {
-                                    field: "derived_factor",
-                                    value: fac,
-                                    reason: "derived scale factor must be finite",
-                                });
+                                return Err(XsecError::value(
+                                    "derived_factor",
+                                    fac,
+                                    "derived scale factor must be finite",
+                                ));
                             }
                             vals.iter().copied().product::<f64>() * fac
                         }
                         DerivedOp::OneMinus => 1.0 - vals.iter().copied().sum::<f64>(),
                         DerivedOp::Ratio => {
                             if vals.len() != 2 || vals[1] == 0.0 {
-                                return Err(XsecError::InvalidValue {
-                                    field: "derivation_ratio",
-                                    value: expected,
-                                    reason: "ratio derivation requires two inputs with non-zero denominator",
-                                });
+                                return Err(XsecError::value("derivation_ratio", expected, "ratio derivation requires two inputs with non-zero denominator"));
                             }
                             vals[0] / vals[1]
                         }
@@ -446,12 +443,11 @@ impl Derivation {
                         }
                         DerivedOp::Sqrt => {
                             if vals.len() != 1 || !vals[0].is_finite() || vals[0] < 0.0 {
-                                return Err(XsecError::InvalidValue {
-                                    field: "derivation_sqrt",
-                                    value: expected,
-                                    reason:
-                                        "sqrt derivation requires one finite non-negative input",
-                                });
+                                return Err(XsecError::value(
+                                    "derivation_sqrt",
+                                    expected,
+                                    "sqrt derivation requires one finite non-negative input",
+                                ));
                             }
                             libm::sqrt(vals[0])
                         }
@@ -477,18 +473,18 @@ impl Derivation {
                 ..
             } => {
                 if !t.is_finite() || *t < -1e-12 || *t > 1.0 + 1e-12 {
-                    return Err(XsecError::InvalidValue {
-                        field: "interpolation_t",
-                        value: *t,
-                        reason: "interpolation parameter t must be finite and within [0, 1]",
-                    });
+                    return Err(XsecError::value(
+                        "interpolation_t",
+                        *t,
+                        "interpolation parameter t must be finite and within [0, 1]",
+                    ));
                 }
                 if !query.is_finite() {
-                    return Err(XsecError::InvalidValue {
-                        field: "interpolation_query",
-                        value: *query,
-                        reason: "interpolation query must be finite",
-                    });
+                    return Err(XsecError::value(
+                        "interpolation_query",
+                        *query,
+                        "interpolation query must be finite",
+                    ));
                 }
                 if let (Some(x0), Some(x1)) = (lower.coord(axis), upper.coord(axis)) {
                     let u0 = axis_transform(*scale, x0)?;
@@ -496,20 +492,19 @@ impl Derivation {
                     let u_q = axis_transform(*scale, *query)?;
                     let h = u1 - u0;
                     if !h.is_finite() || h <= 0.0 {
-                        return Err(XsecError::InvalidValue {
-                            field: "interpolation_h",
-                            value: h,
-                            reason: "bracketing interval width must be strictly positive",
-                        });
+                        return Err(XsecError::value(
+                            "interpolation_h",
+                            h,
+                            "bracketing interval width must be strictly positive",
+                        ));
                     }
                     let expected_t = (u_q - u0) / h;
                     if (*t - expected_t).abs() > 1e-9 {
-                        return Err(XsecError::InvalidValue {
-                            field: "interpolation_t",
-                            value: *t,
-                            reason:
-                                "interpolation parameter t disagrees with bracketing coordinates",
-                        });
+                        return Err(XsecError::value(
+                            "interpolation_t",
+                            *t,
+                            "interpolation parameter t disagrees with bracketing coordinates",
+                        ));
                     }
                 }
                 let v0 = lower.recompute_value()?;
@@ -538,20 +533,13 @@ impl Derivation {
                             let u1 = axis_transform(*scale, x1)?;
                             let h = u1 - u0;
                             if !h.is_finite() || h <= 0.0 {
-                                return Err(XsecError::InvalidValue {
-                                    field: "interpolation_h",
-                                    value: h,
-                                    reason: "bracketing interval width must be strictly positive",
-                                });
+                                return Err(XsecError::value(
+                                    "interpolation_h",
+                                    h,
+                                    "bracketing interval width must be strictly positive",
+                                ));
                             }
-                            let t2 = t * t;
-                            let t3 = t2 * t;
-                            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-                            let h10 = t3 - 2.0 * t2 + t;
-                            let h01 = -2.0 * t3 + 3.0 * t2;
-                            let h11 = t3 - t2;
-                            let y_pchip = h00 * y0 + h10 * h * d0 + h01 * y1 + h11 * h * d1;
-                            libm::exp(y_pchip)
+                            libm::exp(hermite(*t, h, (y0, y1), (d0, d1)))
                         } else {
                             libm::exp(y0 + t * (y1 - y0))
                         }
@@ -564,20 +552,20 @@ impl Derivation {
         };
 
         if !recomputed.is_finite() {
-            return Err(XsecError::InvalidValue {
-                field: "derivation",
-                value: recomputed,
-                reason: "recomputed derivation value is not finite",
-            });
+            return Err(XsecError::value(
+                "derivation",
+                recomputed,
+                "recomputed derivation value is not finite",
+            ));
         }
         let denom = expected.abs().max(recomputed.abs()).max(1e-30);
         let rel_diff = (recomputed - expected).abs() / denom;
         if rel_diff > tol {
-            return Err(XsecError::InvalidValue {
-                field: "derivation",
-                value: recomputed,
-                reason: "recomputed derivation disagrees with recorded value",
-            });
+            return Err(XsecError::value(
+                "derivation",
+                recomputed,
+                "recomputed derivation disagrees with recorded value",
+            ));
         }
         Ok(recomputed)
     }
@@ -2107,28 +2095,13 @@ fn format_val_latex(val: f64, unit: Option<XsecUnit>) -> String {
 }
 
 fn axis_transform(scale: AxisScale, x: f64) -> Result<f64> {
-    match scale {
-        AxisScale::Log => {
-            if !x.is_finite() || x <= 0.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "axis_coordinate",
-                    value: x,
-                    reason: "log-scaled axis requires strictly positive coordinate",
-                });
-            }
-            Ok(libm::log(x))
-        }
-        AxisScale::Linear => {
-            if !x.is_finite() {
-                return Err(XsecError::InvalidValue {
-                    field: "axis_coordinate",
-                    value: x,
-                    reason: "axis coordinate must be finite",
-                });
-            }
-            Ok(x)
-        }
-    }
+    let reason = match scale {
+        AxisScale::Log if x.is_finite() && x > 0.0 => return Ok(scale.transform(x)),
+        AxisScale::Linear if x.is_finite() => return Ok(scale.transform(x)),
+        AxisScale::Log => "log-scaled axis requires strictly positive coordinate",
+        AxisScale::Linear => "axis coordinate must be finite",
+    };
+    Err(XsecError::value("axis_coordinate", x, reason))
 }
 
 fn pow_i32(base: f64, exp: i32) -> Result<f64> {
@@ -2139,11 +2112,11 @@ fn pow_i32(base: f64, exp: i32) -> Result<f64> {
         return Ok(base);
     }
     if exp < 0 && base == 0.0 {
-        return Err(XsecError::InvalidValue {
-            field: "factor_power",
-            value: base,
-            reason: "cannot raise zero to a negative power",
-        });
+        return Err(XsecError::value(
+            "factor_power",
+            base,
+            "cannot raise zero to a negative power",
+        ));
     }
     let abs_exp = exp.unsigned_abs();
     let mut acc = 1.0_f64;
@@ -2160,24 +2133,13 @@ fn pow_i32(base: f64, exp: i32) -> Result<f64> {
     }
     let out = if exp < 0 { 1.0 / acc } else { acc };
     if !out.is_finite() {
-        return Err(XsecError::InvalidValue {
-            field: "factor_power",
-            value: out,
-            reason: "factor power overflowed finite f64 range",
-        });
+        return Err(XsecError::value(
+            "factor_power",
+            out,
+            "factor power overflowed finite f64 range",
+        ));
     }
     Ok(out)
-}
-
-#[inline]
-fn hermite_basis(t: f64) -> (f64, f64, f64, f64) {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-    let h10 = t3 - 2.0 * t2 + t;
-    let h01 = -2.0 * t3 + 3.0 * t2;
-    let h11 = t3 - t2;
-    (h00, h10, h01, h11)
 }
 
 fn collect_non_pack_source_keys(deriv: &Derivation, out: &mut BTreeSet<String>) {

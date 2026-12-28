@@ -117,18 +117,17 @@ pub fn parse_xsdb_json(input: &str) -> Result<XsdbSanitizeReport> {
             } else if let Some(serde_json::Value::Array(arr)) = map.get("data") {
                 arr.as_slice()
             } else {
-                return Err(XsecError::InvalidImport {
-                    format: "xsdb",
-                    reason: "expected JSON array or object containing a 'records' or 'data' array"
-                        .to_string(),
-                });
+                return Err(XsecError::import(
+                    "xsdb",
+                    "expected JSON array or object containing a 'records' or 'data' array",
+                ));
             }
         }
         _ => {
-            return Err(XsecError::InvalidImport {
-                format: "xsdb",
-                reason: "expected top-level JSON array or object".to_string(),
-            });
+            return Err(XsecError::import(
+                "xsdb",
+                "expected top-level JSON array or object",
+            ));
         }
     };
 
@@ -378,10 +377,7 @@ impl XsdbSanitizeReport {
         SqrtSGeV::from_tev(sqrt_s_tev)?;
         validate_import_meta(meta, "xsdb")?;
         if edition.trim().is_empty() {
-            return Err(XsecError::InvalidImport {
-                format: "xsdb",
-                reason: "edition cannot be empty".to_string(),
-            });
+            return Err(XsecError::import("xsdb", "edition cannot be empty"));
         }
 
         // Group records by process_name to verify uniqueness or strict campaign disambiguation.

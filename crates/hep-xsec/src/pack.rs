@@ -125,10 +125,10 @@ impl Pack {
                 .and_then(toml::Value::as_str)
                 .unwrap_or("<unknown>")
                 .to_string();
-            return Err(XsecError::InvalidPack {
-                pack: pack_label,
-                reason: format!("non-finite float ({bad}) at TOML key '{path}' is not allowed"),
-            });
+            return Err(XsecError::pack(
+                &pack_label,
+                format!("non-finite float ({bad}) at TOML key '{path}' is not allowed"),
+            ));
         }
         let json_val = serde_json::to_value(raw_val)?;
         Self::from_json_value(toml_str, json_val, table_resolver)
@@ -160,49 +160,42 @@ impl Pack {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("<pack>")
                     .to_string();
-                return Err(XsecError::InvalidPack {
-                    pack: pack_label,
-                    reason: format!("unsupported schema '{schema_str}', expected 'xsec-pack/0'"),
-                });
+                return Err(XsecError::pack(
+                    &pack_label,
+                    format!("unsupported schema '{schema_str}', expected 'xsec-pack/0'"),
+                ));
             }
         }
 
         let extensions = strip_x_extensions(&mut value)?;
-        let raw: RawPack = serde_json::from_value(value).map_err(|e| XsecError::InvalidPack {
-            pack: "<pack>".to_string(),
-            reason: format!("strict schema validation failed: {e}"),
+        let raw: RawPack = serde_json::from_value(value).map_err(|e| {
+            XsecError::pack("<pack>", format!("strict schema validation failed: {e}"))
         })?;
 
         if raw.schema != "xsec-pack/0" {
-            return Err(XsecError::InvalidPack {
-                pack: raw.id,
-                reason: format!(
+            return Err(XsecError::pack(
+                &raw.id,
+                format!(
                     "unsupported schema '{}', expected 'xsec-pack/0'",
                     raw.schema
                 ),
-            });
+            ));
         }
         validate_slug(&raw.id)?;
         if raw.edition.trim().is_empty() {
-            return Err(XsecError::InvalidPack {
-                pack: raw.id,
-                reason: "edition must be non-empty".to_string(),
-            });
+            return Err(XsecError::pack(&raw.id, "edition must be non-empty"));
         }
         if raw.license.trim().is_empty() {
-            return Err(XsecError::InvalidPack {
-                pack: raw.id,
-                reason: "license must be non-empty".to_string(),
-            });
+            return Err(XsecError::pack(&raw.id, "license must be non-empty"));
         }
 
         let mut sources = BTreeMap::new();
         for src in raw.sources {
             if sources.insert(src.key.clone(), src.clone()).is_some() {
-                return Err(XsecError::InvalidPack {
-                    pack: raw.id,
-                    reason: format!("duplicate [[source]] key '{}'", src.key),
-                });
+                return Err(XsecError::pack(
+                    &raw.id,
+                    format!("duplicate [[source]] key '{}'", src.key),
+                ));
             }
         }
 
@@ -211,23 +204,23 @@ impl Pack {
         let mut processes = Vec::with_capacity(raw.processes.len());
         for rp in raw.processes {
             if !sources.contains_key(&rp.source) {
-                return Err(XsecError::InvalidPack {
-                    pack: raw.id.clone(),
-                    reason: format!(
+                return Err(XsecError::pack(
+                    &raw.id,
+                    format!(
                         "process '{}' references unknown source '{}'",
                         rp.id, rp.source
                     ),
-                });
+                ));
             }
             for mr in &rp.method_refs {
                 if !sources.contains_key(mr) {
-                    return Err(XsecError::InvalidPack {
-                        pack: raw.id.clone(),
-                        reason: format!(
+                    return Err(XsecError::pack(
+                        &raw.id,
+                        format!(
                             "process '{}' method_refs references unknown source '{mr}'",
                             rp.id
                         ),
-                    });
+                    ));
                 }
             }
             processes.push(build_process(
@@ -242,20 +235,20 @@ impl Pack {
         let mut branching_ratios = Vec::with_capacity(raw.branching_ratios.len());
         for rb in raw.branching_ratios {
             if !sources.contains_key(&rb.source) {
-                return Err(XsecError::InvalidPack {
-                    pack: raw.id.clone(),
-                    reason: format!("br '{}' references unknown source '{}'", rb.id, rb.source),
-                });
+                return Err(XsecError::pack(
+                    &raw.id,
+                    format!("br '{}' references unknown source '{}'", rb.id, rb.source),
+                ));
             }
             for mr in &rb.method_refs {
                 if !sources.contains_key(mr) {
-                    return Err(XsecError::InvalidPack {
-                        pack: raw.id.clone(),
-                        reason: format!(
+                    return Err(XsecError::pack(
+                        &raw.id,
+                        format!(
                             "br '{}' method_refs references unknown source '{mr}'",
                             rb.id
                         ),
-                    });
+                    ));
                 }
             }
             branching_ratios.push(build_br(
@@ -560,9 +553,8 @@ where
     let sqrt_s = SqrtSGeV::from_tev(rp.sqrt_s_tev)?;
 
     let grid = if rp.axes.is_empty() {
-        let val = rp.value.ok_or_else(|| XsecError::InvalidPack {
-            pack: pack_id.to_string(),
-            reason: format!("scalar process '{id}' requires 'value'"),
+        let val = rp.value.ok_or_else(|| {
+            XsecError::pack(pack_id, format!("scalar process '{id}' requires 'value'"))
         })?;
         let xsec = if rp.signed {
             CrossSection::from_unit_signed(val, rp.unit)?
@@ -571,11 +563,9 @@ where
         };
         let unc = match rp.unc {
             Some(v) => {
-                let raw_unc: RawScalarUnc =
-                    serde_json::from_value(v).map_err(|e| XsecError::InvalidPack {
-                        pack: pack_id.to_string(),
-                        reason: format!("invalid scalar unc on '{id}': {e}"),
-                    })?;
+                let raw_unc: RawScalarUnc = serde_json::from_value(v).map_err(|e| {
+                    XsecError::pack(pack_id, format!("invalid scalar unc on '{id}': {e}"))
+                })?;
                 build_scalar_unc(raw_unc, val)?
             }
             None => TheoryUnc::zero(),
@@ -583,12 +573,9 @@ where
         ProcessGrid::Scalar(GridDatum { xsec, unc })
     } else {
         let unc_spec: Option<RawGridUncSpec> = match rp.unc {
-            Some(v) => Some(
-                serde_json::from_value(v).map_err(|e| XsecError::InvalidPack {
-                    pack: pack_id.to_string(),
-                    reason: format!("invalid grid unc spec on '{id}': {e}"),
-                })?,
-            ),
+            Some(v) => Some(serde_json::from_value(v).map_err(|e| {
+                XsecError::pack(pack_id, format!("invalid grid unc spec on '{id}': {e}"))
+            })?),
             None => None,
         };
         let (cols, rows) = load_table_rows(
@@ -630,12 +617,9 @@ where
             )?;
             if !rect.is_complete_tensor() {
                 // Sparse/triangular N-D grid: in v0.1 only exact node lookup (`interp = "none"`) is supported.
-                return Err(XsecError::InvalidPack {
-                    pack: pack_id.to_string(),
-                    reason: format!(
+                return Err(XsecError::pack(pack_id, format!(
                         "process '{id}' is not a full tensor grid; set interp = 'none' for exact node lookup (scattered 2D interpolation is scheduled for v0.3)"
-                    ),
-                });
+                    )));
             }
             ProcessGrid::RectilinearND(rect)
         }
@@ -673,24 +657,17 @@ where
 {
     let id = ProcessId::new(pack_id, rb.id)?;
     let value = if rb.axes.is_empty() {
-        let v = rb.value.ok_or_else(|| XsecError::InvalidPack {
-            pack: pack_id.to_string(),
-            reason: format!("scalar br '{id}' requires 'value'"),
+        let v = rb.value.ok_or_else(|| {
+            XsecError::pack(pack_id, format!("scalar br '{id}' requires 'value'"))
         })?;
         if !v.is_finite() || v <= 0.0 || v > 1.0 {
-            return Err(XsecError::InvalidValue {
-                field: "branching_ratio",
-                value: v,
-                reason: "must be in (0, 1]",
-            });
+            return Err(XsecError::value("branching_ratio", v, "must be in (0, 1]"));
         }
         let unc = match rb.unc {
             Some(uv) => {
-                let raw_unc: RawScalarUnc =
-                    serde_json::from_value(uv).map_err(|e| XsecError::InvalidPack {
-                        pack: pack_id.to_string(),
-                        reason: format!("invalid br unc on '{id}': {e}"),
-                    })?;
+                let raw_unc: RawScalarUnc = serde_json::from_value(uv).map_err(|e| {
+                    XsecError::pack(pack_id, format!("invalid br unc on '{id}': {e}"))
+                })?;
                 build_scalar_unc(raw_unc, v)?
             }
             None => TheoryUnc::zero(),
@@ -698,18 +675,15 @@ where
         BranchingRatioGrid::Scalar { value: v, unc }
     } else {
         if rb.axes.len() != 1 {
-            return Err(XsecError::InvalidPack {
-                pack: pack_id.to_string(),
-                reason: format!("br '{id}' supports 0D or 1D grids only"),
-            });
+            return Err(XsecError::pack(
+                pack_id,
+                format!("br '{id}' supports 0D or 1D grids only"),
+            ));
         }
         let unc_spec: Option<RawGridUncSpec> = match rb.unc {
-            Some(v) => Some(
-                serde_json::from_value(v).map_err(|e| XsecError::InvalidPack {
-                    pack: pack_id.to_string(),
-                    reason: format!("invalid br grid unc on '{id}': {e}"),
-                })?,
-            ),
+            Some(v) => Some(serde_json::from_value(v).map_err(|e| {
+                XsecError::pack(pack_id, format!("invalid br grid unc on '{id}': {e}"))
+            })?),
             None => None,
         };
         let (cols, rows) = load_table_rows(
@@ -737,11 +711,7 @@ where
         for (coords, datum) in parsed {
             let v = datum.xsec.pb();
             if v > 1.0 {
-                return Err(XsecError::InvalidValue {
-                    field: "branching_ratio",
-                    value: v,
-                    reason: "must be <= 1.0",
-                });
+                return Err(XsecError::value("branching_ratio", v, "must be <= 1.0"));
             }
             nodes_x.push(coords[0]);
             nodes_val.push(v);
@@ -783,35 +753,36 @@ where
     match (inline_points, table_path) {
         (Some(pts), None) => Ok((inline_columns.to_vec(), pts)),
         (None, Some(rel_path)) => {
-            let csv_text = table_resolver(rel_path).ok_or_else(|| XsecError::InvalidCsv {
-                table: rel_path.to_string(),
-                reason: format!("referenced CSV table not found for '{proc_id}'"),
+            let csv_text = table_resolver(rel_path).ok_or_else(|| {
+                XsecError::csv(
+                    rel_path,
+                    format!("referenced CSV table not found for '{proc_id}'"),
+                )
             })?;
             loaded_tables.insert(rel_path.to_string(), csv_text);
             parse_numeric_csv(rel_path, csv_text)
         }
-        (Some(_), Some(_)) => Err(XsecError::InvalidPack {
-            pack: pack_id.to_string(),
-            reason: format!("'{proc_id}' cannot specify both inline 'points' and external 'table'"),
-        }),
-        (None, None) => Err(XsecError::InvalidPack {
-            pack: pack_id.to_string(),
-            reason: format!("grid '{proc_id}' requires either 'points' or 'table'"),
-        }),
+        (Some(_), Some(_)) => Err(XsecError::pack(
+            pack_id,
+            format!("'{proc_id}' cannot specify both inline 'points' and external 'table'"),
+        )),
+        (None, None) => Err(XsecError::pack(
+            pack_id,
+            format!("grid '{proc_id}' requires either 'points' or 'table'"),
+        )),
     }
 }
 
 fn parse_numeric_csv(table_name: &str, text: &str) -> Result<(Vec<String>, Vec<Vec<f64>>)> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let header_line = lines.next().ok_or_else(|| XsecError::InvalidCsv {
-        table: table_name.to_string(),
-        reason: "empty CSV file".to_string(),
-    })?;
+    let header_line = lines
+        .next()
+        .ok_or_else(|| XsecError::csv(table_name, "empty CSV file"))?;
     if header_line.trim_start().starts_with('#') {
-        return Err(XsecError::InvalidCsv {
-            table: table_name.to_string(),
-            reason: "CSV tables must not contain '#' comment lines".to_string(),
-        });
+        return Err(XsecError::csv(
+            table_name,
+            "CSV tables must not contain '#' comment lines",
+        ));
     }
     let columns: Vec<String> = header_line
         .split(',')
@@ -820,32 +791,32 @@ fn parse_numeric_csv(table_name: &str, text: &str) -> Result<(Vec<String>, Vec<V
     let mut rows = Vec::new();
     for (idx, line) in lines.enumerate() {
         if line.trim_start().starts_with('#') {
-            return Err(XsecError::InvalidCsv {
-                table: table_name.to_string(),
-                reason: format!("comment line '#' forbidden at data row {}", idx + 1),
-            });
+            return Err(XsecError::csv(
+                table_name,
+                format!("comment line '#' forbidden at data row {}", idx + 1),
+            ));
         }
         let vals: Vec<f64> = line
             .split(',')
             .map(|tok| {
-                tok.trim()
-                    .parse::<f64>()
-                    .map_err(|_| XsecError::InvalidCsv {
-                        table: table_name.to_string(),
-                        reason: format!("non-numeric cell '{tok}' at row {}", idx + 1),
-                    })
+                tok.trim().parse::<f64>().map_err(|_| {
+                    XsecError::csv(
+                        table_name,
+                        format!("non-numeric cell '{tok}' at row {}", idx + 1),
+                    )
+                })
             })
             .collect::<Result<_>>()?;
         if vals.len() != columns.len() {
-            return Err(XsecError::InvalidCsv {
-                table: table_name.to_string(),
-                reason: format!(
+            return Err(XsecError::csv(
+                table_name,
+                format!(
                     "row {} has {} columns, header has {}",
                     idx + 1,
                     vals.len(),
                     columns.len()
                 ),
-            });
+            ));
         }
         rows.push(vals);
     }
@@ -877,10 +848,10 @@ fn parse_grid_rows(
     let mut axis_col_idxs = Vec::with_capacity(axes.len());
     for ax in axes {
         let Some(&i) = col_index.get(ax.name.as_str()) else {
-            return Err(XsecError::InvalidPack {
-                pack: pack_id.to_string(),
-                reason: format!("grid '{proc_id}' missing column for axis '{}'", ax.name),
-            });
+            return Err(XsecError::pack(
+                pack_id,
+                format!("grid '{proc_id}' missing column for axis '{}'", ax.name),
+            ));
         };
         axis_col_idxs.push(i);
     }
@@ -890,9 +861,11 @@ fn parse_grid_rows(
         .or_else(|| col_index.get("br"))
         .or_else(|| col_index.get("value"))
         .copied()
-        .ok_or_else(|| XsecError::InvalidPack {
-            pack: pack_id.to_string(),
-            reason: format!("grid '{proc_id}' missing 'xsec' / 'br' / 'value' column"),
+        .ok_or_else(|| {
+            XsecError::pack(
+                pack_id,
+                format!("grid '{proc_id}' missing 'xsec' / 'br' / 'value' column"),
+            )
         })?;
 
     // Discover and validate uncertainty columns (`total_down`/`total_up`, `<comp>_down`/`<comp>_up`,
@@ -908,21 +881,17 @@ fn parse_grid_rows(
         }
         if let Some(stem) = name.strip_suffix("_down") {
             if !is_known_grid_unc_stem(stem, unc_spec) {
-                return Err(XsecError::InvalidPack {
-                    pack: pack_id.to_string(),
-                    reason: format!(
+                return Err(XsecError::pack(pack_id, format!(
                         "grid '{proc_id}' has unrecognized uncertainty column '{name}' (unknown component '{stem}')"
-                    ),
-                });
+                    )));
             }
             let up_name = format!("{stem}_up");
-            let up_idx =
-                *col_index
-                    .get(up_name.as_str())
-                    .ok_or_else(|| XsecError::InvalidPack {
-                        pack: pack_id.to_string(),
-                        reason: format!("column '{name}' requires matching '{up_name}'"),
-                    })?;
+            let up_idx = *col_index.get(up_name.as_str()).ok_or_else(|| {
+                XsecError::pack(
+                    pack_id,
+                    format!("column '{name}' requires matching '{up_name}'"),
+                )
+            })?;
             if stem == "total" {
                 total_pair = Some((idx, up_idx));
             } else {
@@ -930,45 +899,39 @@ fn parse_grid_rows(
             }
         } else if let Some(stem) = name.strip_suffix("_up") {
             if !is_known_grid_unc_stem(stem, unc_spec) {
-                return Err(XsecError::InvalidPack {
-                    pack: pack_id.to_string(),
-                    reason: format!(
+                return Err(XsecError::pack(pack_id, format!(
                         "grid '{proc_id}' has unrecognized uncertainty column '{name}' (unknown component '{stem}')"
-                    ),
-                });
+                    )));
             }
             let dn_name = format!("{stem}_down");
             if !col_index.contains_key(dn_name.as_str()) {
-                return Err(XsecError::InvalidPack {
-                    pack: pack_id.to_string(),
-                    reason: format!("column '{name}' requires matching '{dn_name}'"),
-                });
+                return Err(XsecError::pack(
+                    pack_id,
+                    format!("column '{name}' requires matching '{dn_name}'"),
+                ));
             }
         } else if *name == "total" {
             total_pair = Some((idx, idx));
         } else if is_known_grid_unc_stem(name, unc_spec) {
             comp_pairs.insert((*name).to_string(), (idx, idx));
         } else {
-            return Err(XsecError::InvalidPack {
-                pack: pack_id.to_string(),
-                reason: format!(
+            return Err(XsecError::pack(pack_id, format!(
                     "grid '{proc_id}' has unrecognized column '{name}' (not an axis, value, or recognized uncertainty component)"
-                ),
-            });
+                )));
         }
     }
 
     let mut out = Vec::with_capacity(rows.len());
     for (r_idx, row) in rows.iter().enumerate() {
         if row.len() != columns.len() {
-            return Err(XsecError::InvalidPack {
-                pack: pack_id.to_string(),
-                reason: format!(
+            return Err(XsecError::pack(
+                pack_id,
+                format!(
                     "grid '{proc_id}' row {r_idx} has {} values, expected {}",
                     row.len(),
                     columns.len()
                 ),
-            });
+            ));
         }
         let coords: Vec<f64> = axis_col_idxs.iter().map(|&i| row[i]).collect();
         let val = row[val_idx];
@@ -996,12 +959,12 @@ fn parse_grid_rows(
             }
             None => {
                 if total_pair.is_some() || !comp_pairs.is_empty() {
-                    return Err(XsecError::InvalidPack {
-                        pack: pack_id.to_string(),
-                        reason: format!(
+                    return Err(XsecError::pack(
+                        pack_id,
+                        format!(
                             "grid '{proc_id}' has uncertainty columns but no 'unc' specification"
                         ),
-                    });
+                    ));
                 }
                 TheoryUnc::zero()
             }

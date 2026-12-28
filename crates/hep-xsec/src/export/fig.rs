@@ -220,25 +220,25 @@ fn validate_axis_range(field: &'static str, range: Option<(f64, f64)>) -> Result
         return Ok(None);
     };
     if !lo.is_finite() {
-        return Err(XsecError::InvalidValue {
+        return Err(XsecError::value(
             field,
-            value: lo,
-            reason: "range lower bound must be finite",
-        });
+            lo,
+            "range lower bound must be finite",
+        ));
     }
     if !hi.is_finite() {
-        return Err(XsecError::InvalidValue {
+        return Err(XsecError::value(
             field,
-            value: hi,
-            reason: "range upper bound must be finite",
-        });
+            hi,
+            "range upper bound must be finite",
+        ));
     }
     if lo >= hi {
-        return Err(XsecError::InvalidValue {
+        return Err(XsecError::value(
             field,
-            value: lo,
-            reason: "range lower bound must be strictly less than upper bound",
-        });
+            lo,
+            "range lower bound must be strictly less than upper bound",
+        ));
     }
     Ok(Some([lo, hi]))
 }

@@ -71,10 +71,10 @@ impl PackRegistry {
     pub fn mount(&mut self, pack: Pack) -> Result<()> {
         let pack_key = (pack.id.clone(), pack.edition.clone());
         if self.packs.contains_key(&pack_key) {
-            return Err(XsecError::InvalidPack {
-                pack: format!("{}@{}", pack.id, pack.edition),
-                reason: "pack edition already mounted".to_string(),
-            });
+            return Err(XsecError::pack(
+                &format!("{}@{}", pack.id, pack.edition),
+                "pack edition already mounted",
+            ));
         }
 
         for (idx, proc) in pack.processes.iter().enumerate() {
@@ -140,13 +140,12 @@ impl PackRegistry {
         scope: SupersessionScope,
     ) -> Result<()> {
         let key = (pack_id.to_string(), edition.to_string());
-        let pack = self
-            .packs
-            .get_mut(&key)
-            .ok_or_else(|| XsecError::InvalidPack {
-                pack: format!("{pack_id}@{edition}"),
-                reason: "cannot set supersession on unmounted pack edition".to_string(),
-            })?;
+        let pack = self.packs.get_mut(&key).ok_or_else(|| {
+            XsecError::pack(
+                &format!("{pack_id}@{edition}"),
+                "cannot set supersession on unmounted pack edition",
+            )
+        })?;
         pack.superseded_by = Some(superseded_by.into());
         pack.supersession_scope = scope;
         Ok(())
@@ -1580,11 +1579,11 @@ fn pow_factor(base: f64, exp: i32) -> Result<f64> {
         return Ok(1.0);
     }
     if exp < 0 && base == 0.0 {
-        return Err(XsecError::InvalidValue {
-            field: "factor_power",
-            value: base,
-            reason: "cannot raise zero to a negative power",
-        });
+        return Err(XsecError::value(
+            "factor_power",
+            base,
+            "cannot raise zero to a negative power",
+        ));
     }
     let mut acc = 1.0_f64;
     let mut b = base;
@@ -1600,11 +1599,11 @@ fn pow_factor(base: f64, exp: i32) -> Result<f64> {
     }
     let out = if exp < 0 { 1.0 / acc } else { acc };
     if !out.is_finite() {
-        return Err(XsecError::InvalidValue {
-            field: "factor_power",
-            value: out,
-            reason: "factor power overflowed finite f64 range",
-        });
+        return Err(XsecError::value(
+            "factor_power",
+            out,
+            "factor power overflowed finite f64 range",
+        ));
     }
     Ok(out)
 }
@@ -2531,11 +2530,11 @@ pub fn build_lock(
                 }
                 (BrTerm::Literal(lit), _) => {
                     if !lit.value.is_finite() || lit.value <= 0.0 || lit.value > 1.0 {
-                        return Err(XsecError::InvalidValue {
-                            field: "br",
-                            value: lit.value,
-                            reason: "branching ratio must be in (0, 1]",
-                        });
+                        return Err(XsecError::value(
+                            "br",
+                            lit.value,
+                            "branching ratio must be in (0, 1]",
+                        ));
                     }
                     br_product *= lit.value;
                     refs.insert(lit.source.clone());
@@ -2567,38 +2566,34 @@ pub fn build_lock(
         let has_applied_br = !sample.br.is_empty();
         let filter_eff = sample.filter_eff.unwrap_or(1.0);
         if !filter_eff.is_finite() || filter_eff <= 0.0 || filter_eff > 1.0 {
-            return Err(XsecError::InvalidValue {
-                field: "filter_eff",
-                value: filter_eff,
-                reason: "must be finite and in (0, 1]",
-            });
+            return Err(XsecError::value(
+                "filter_eff",
+                filter_eff,
+                "must be finite and in (0, 1]",
+            ));
         }
         let has_applied_filter = sample.filter_eff.is_some();
         let multiplicity = sample.multiplicity.unwrap_or(1.0);
         if !multiplicity.is_finite() || multiplicity <= 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "multiplicity",
-                value: multiplicity,
-                reason: "must be finite and > 0",
-            });
+            return Err(XsecError::value(
+                "multiplicity",
+                multiplicity,
+                "must be finite and > 0",
+            ));
         }
         let has_applied_mult = sample.multiplicity.is_some();
         let k_factor = sample.k_factor.unwrap_or(1.0);
         if !k_factor.is_finite() || k_factor <= 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "k_factor",
-                value: k_factor,
-                reason: "must be finite and > 0",
-            });
+            return Err(XsecError::value(
+                "k_factor",
+                k_factor,
+                "must be finite and > 0",
+            ));
         }
         let has_applied_k = sample.k_factor.is_some();
         let k_ew = sample.k_ew.unwrap_or(1.0);
         if !k_ew.is_finite() || k_ew <= 0.0 {
-            return Err(XsecError::InvalidValue {
-                field: "k_ew",
-                value: k_ew,
-                reason: "must be finite and > 0",
-            });
+            return Err(XsecError::value("k_ew", k_ew, "must be finite and > 0"));
         }
         let has_applied_k_ew = sample.k_ew.is_some();
 
