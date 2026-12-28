@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::parse_pinned_ref;
 use crate::error::{Result, XsecError};
 use crate::pack::{Pack, SupersessionScope};
-use crate::process::{BranchingRatio, EvalResult, Process, SourceEntry, SqrtSGeV};
+use crate::process::{BranchingRatio, EvalResult, Process, SqrtSGeV};
 use crate::provenance::{Derivation, EntryOrigin, ExplainReport, UncDerivation};
 
 /// `(pack id, edition)`.
@@ -189,7 +189,11 @@ impl PackRegistry {
         sqrt_s: SqrtSGeV,
         params: &BTreeMap<String, f64>,
     ) -> Result<ExplainReport> {
-        self.lookup(query, sqrt_s, params)?.into_report()
+        let found = self.lookup(query, sqrt_s, params)?;
+        let EvalResult {
+            provenance, unc, ..
+        } = found.eval;
+        ExplainReport::for_process(found.pack, found.process, provenance, &unc)
     }
 
     /// Build a complete, self-verifying [`ExplainReport`] for a branching-ratio lookup.
@@ -202,7 +206,7 @@ impl PackRegistry {
             None,
             provenance,
             Some(UncDerivation::from_theory_unc(&unc, Vec::new())?),
-            keyed(pack.cited_sources(&br.source, &br.method_refs)),
+            pack.cited_source_map(&br.source, &br.method_refs),
             None,
             BTreeMap::new(),
         )
@@ -399,10 +403,6 @@ struct ExpansionScope<'a> {
     depth: usize,
 }
 
-fn keyed<'a>(sources: impl Iterator<Item = &'a SourceEntry>) -> BTreeMap<String, SourceEntry> {
-    sources.map(|s| (s.key.clone(), s.clone())).collect()
-}
-
 fn unique_alias<'a>(alias: &str, ids: &'a [String]) -> Result<&'a str> {
     match ids {
         [id] => Ok(id),
@@ -465,28 +465,4 @@ pub struct LookupOutcome<'a> {
     /// Non-empty sorted list of superseded `"pack@edition:slug"` candidates filtered out
     /// when an unpinned lookup auto-resolved across multiple mounted editions.
     pub auto_resolved_from: Vec<String>,
-}
-
-impl LookupOutcome<'_> {
-    /// The self-verifying report behind [`PackRegistry::explain_process`].
-    ///
-    /// Shared with the Python bindings; not part of the stable API.
-    #[doc(hidden)]
-    pub fn into_report(self) -> Result<ExplainReport> {
-        let Self {
-            pack,
-            process,
-            eval,
-            ..
-        } = self;
-        ExplainReport::from_derivation(
-            pack.pinned_ref(&process.id.slug),
-            Some(process.sqrt_s.tev()),
-            eval.provenance,
-            Some(UncDerivation::from_theory_unc(&eval.unc, Vec::new())?),
-            keyed(pack.cited_sources(&process.source, &process.method_refs)),
-            None,
-            BTreeMap::new(),
-        )
-    }
 }

@@ -52,8 +52,14 @@ pub struct PyLookupResult {
 
 impl PyLookupResult {
     fn new(outcome: LookupOutcome<'_>) -> Result<Self> {
-        let LookupOutcome { process, eval, .. } = &outcome;
+        let LookupOutcome {
+            pack,
+            process,
+            eval,
+            auto_resolved_from,
+        } = outcome;
         let AsymRel { down, up } = eval.unc.total()?;
+        let report = ExplainReport::for_process(pack, process, eval.provenance, &eval.unc)?;
         Ok(Self {
             process: process.id.to_string(),
             edition: process.edition.clone(),
@@ -63,9 +69,7 @@ impl PyLookupResult {
             nb: eval.xsec.nb(),
             mb: eval.xsec.mb(),
             is_signed: eval.xsec.is_signed(),
-            unc: PyTheoryUnc {
-                inner: eval.unc.clone(),
-            },
+            unc: PyTheoryUnc { inner: eval.unc },
             unc_down_rel: down,
             unc_up_rel: up,
             order_label: process.order.label.clone(),
@@ -73,8 +77,8 @@ impl PyLookupResult {
             interp_err_pb: eval.interp_err_pb,
             source: process.source.clone(),
             refs: vec![process.source.clone()],
-            auto_resolved_from: outcome.auto_resolved_from.clone(),
-            provenance: outcome.into_report()?.into(),
+            provenance: report.into(),
+            auto_resolved_from,
         })
     }
 
@@ -236,31 +240,31 @@ impl PyLookupResult {
     }
 }
 
-pub fn lookup_in(
-    py: Python<'_>,
+pub fn lookup_in<'py>(
+    py: Python<'py>,
     registry: Option<&PyPackRegistry>,
     process: &str,
     sqrt_s: f64,
     params: Option<&Bound<'_, PyDict>>,
-) -> Result<PyLookupResult> {
+) -> Result<Bound<'py, PyLookupResult>> {
     let energy = SqrtSGeV::from_tev(sqrt_s)?;
     let params = lookup_params(params)?;
     let registry = registry_or_bundled(registry)?;
     let outcome = registry.lookup(process, energy, &params)?;
     let (pack, slug) = (outcome.pack, &outcome.process.id.slug);
-    let result = PyLookupResult::new(outcome)?;
-    warn_auto_resolved(py, process, pack, slug, &result.auto_resolved_from)?;
+    let result = Bound::new(py, PyLookupResult::new(outcome)?)?;
+    warn_auto_resolved(py, process, pack, slug, &result.get().auto_resolved_from)?;
     Ok(result)
 }
 
 #[pyfunction]
 #[pyo3(signature = (process, *, sqrt_s, **params))]
-pub fn lookup(
-    py: Python<'_>,
+pub fn lookup<'py>(
+    py: Python<'py>,
     process: &str,
     sqrt_s: f64,
     params: Option<&Bound<'_, PyDict>>,
-) -> Result<PyLookupResult> {
+) -> Result<Bound<'py, PyLookupResult>> {
     lookup_in(py, None, process, sqrt_s, params)
 }
 

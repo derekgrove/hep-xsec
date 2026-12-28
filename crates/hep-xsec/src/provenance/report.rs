@@ -11,7 +11,8 @@ use crate::error::Result;
 use crate::export::bib::bibtex_cite_key;
 use crate::export::latex::escape_latex;
 use crate::lock::LockedPackRef;
-use crate::process::SourceEntry;
+use crate::pack::Pack;
+use crate::process::{Process, SourceEntry};
 use crate::unc::{ProcessSumResult, TheoryUnc, TotalRule};
 use crate::units::XsecUnit;
 use crate::util::{agrees_within, digest_prefix};
@@ -32,11 +33,11 @@ pub struct UncDerivation {
 impl UncDerivation {
     pub fn from_theory_unc(unc: &TheoryUnc, notes: Vec<String>) -> Result<Self> {
         let total = unc.total()?;
-        let components = unc
-            .components
-            .iter()
-            .map(|(name, c)| (name.clone(), (c.down, c.up, c.correlation.clone())))
-            .collect();
+        // Inserting a few entries directly is faster than `collect`, which sorts them in a `Vec` first.
+        let mut components = BTreeMap::new();
+        for (name, c) in &unc.components {
+            components.insert(name.clone(), (c.down, c.up, c.correlation.clone()));
+        }
         Ok(Self {
             total_rule: unc.total_rule,
             total_down_rel: total.down,
@@ -105,6 +106,27 @@ impl ExplainReport {
             check_recomputed,
             check_exact: agrees_within(check_recomputed, value, ALGEBRAIC_REL_TOL),
         })
+    }
+
+    /// The report behind [`crate::PackRegistry::explain_process`].
+    ///
+    /// Shared with the Python bindings; not part of the stable API.
+    #[doc(hidden)]
+    pub fn for_process(
+        pack: &Pack,
+        process: &Process,
+        derivation: Derivation,
+        unc: &TheoryUnc,
+    ) -> Result<Self> {
+        Self::from_derivation(
+            pack.pinned_ref(&process.id.slug),
+            Some(process.sqrt_s.tev()),
+            derivation,
+            Some(UncDerivation::from_theory_unc(unc, Vec::new())?),
+            pack.cited_source_map(&process.source, &process.method_refs),
+            None,
+            BTreeMap::new(),
+        )
     }
 
     /// Build a verified [`ExplainReport`] directly from a [`crate::unc::ProcessSumResult`].

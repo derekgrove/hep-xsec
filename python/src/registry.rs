@@ -335,13 +335,13 @@ impl PyPackRegistry {
     }
 
     #[pyo3(signature = (process, *, sqrt_s, **params))]
-    fn lookup(
+    fn lookup<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         process: &str,
         sqrt_s: f64,
         params: Option<&Bound<'_, PyDict>>,
-    ) -> Result<PyLookupResult> {
+    ) -> Result<Bound<'py, PyLookupResult>> {
         lookup_in(py, Some(self), process, sqrt_s, params)
     }
 

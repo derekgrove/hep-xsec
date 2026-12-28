@@ -246,6 +246,20 @@ impl Pack {
             .filter_map(|key| self.sources.get(key))
     }
 
+    /// The same sources by key, as a report records them.
+    pub(crate) fn cited_source_map(
+        &self,
+        source: &String,
+        method_refs: &[String],
+    ) -> BTreeMap<String, SourceEntry> {
+        // Inserting a few entries directly is faster than `collect`, which sorts them in a `Vec` first.
+        let mut sources = BTreeMap::new();
+        for source in self.cited_sources(source, method_refs) {
+            sources.insert(source.key.clone(), source.clone());
+        }
+        sources
+    }
+
     /// Attach or update supersession metadata strictly outside `content_sha256`.
     pub fn with_supersession(
         mut self,
