@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
+use crate::error::{Result, XsecError};
+
 pub(crate) fn hex(digest: impl AsRef<[u8]>) -> String {
     let digest = digest.as_ref();
     let mut out = String::with_capacity(2 * digest.len());
@@ -17,10 +19,17 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(Sha256::digest(bytes))
 }
 
-/// First eight characters of a digest, for display.
-pub(crate) fn short_hash(sha: &str) -> &str {
-    let end = sha.char_indices().nth(8).map_or(sha.len(), |(idx, _)| idx);
+/// First `chars` characters of a digest, for display.
+pub(crate) fn digest_prefix(sha: &str, chars: usize) -> &str {
+    let end = sha
+        .char_indices()
+        .nth(chars)
+        .map_or(sha.len(), |(idx, _)| idx);
     &sha[..end]
+}
+
+pub(crate) fn short_hash(sha: &str) -> &str {
+    digest_prefix(sha, 8)
 }
 
 /// Map `-0.0` to `0.0` so no output ever prints a negative zero.
@@ -66,4 +75,43 @@ pub(crate) fn csv_field(field: &str) -> Cow<'_, str> {
 /// Whether two values agree to a relative tolerance; `false` when either is not finite.
 pub(crate) fn agrees_within(a: f64, b: f64, rel_tol: f64) -> bool {
     (a - b).abs() / a.abs().max(b.abs()).max(1e-30) <= rel_tol
+}
+
+/// `base` to an integer power by repeated squaring. Unlike `f64::powi`, whose precision is
+/// unspecified, this gives the same bits on every platform.
+pub(crate) fn powi(base: f64, exp: i32) -> Result<f64> {
+    if exp == 1 {
+        return Ok(base);
+    }
+    if exp == 0 {
+        return Ok(1.0);
+    }
+    if exp < 0 && base == 0.0 {
+        return Err(XsecError::value(
+            "factor_power",
+            base,
+            "cannot raise zero to a negative power",
+        ));
+    }
+    let mut acc = 1.0_f64;
+    let mut b = base;
+    let mut e = exp.unsigned_abs();
+    while e > 0 {
+        if (e & 1) != 0 {
+            acc *= b;
+        }
+        e >>= 1;
+        if e > 0 {
+            b *= b;
+        }
+    }
+    let out = if exp < 0 { 1.0 / acc } else { acc };
+    if !out.is_finite() {
+        return Err(XsecError::value(
+            "factor_power",
+            out,
+            "factor power overflowed finite f64 range",
+        ));
+    }
+    Ok(out)
 }

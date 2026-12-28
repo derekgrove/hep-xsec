@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    parse_pinned_ref, parse_process_edition_ref, pow_factor, resolve_pinned_process_strict,
-    DeferredBracket1D, DeferredRecipe, LockFile, LockedSample, LockedTerm, PackRegistry,
+    parse_pinned_ref, parse_process_edition_ref, resolve_pinned_process_strict, DeferredBracket1D,
+    DeferredRecipe, LockFile, LockedSample, LockedTerm, PackRegistry,
 };
 use crate::error::{Result, XsecError};
 use crate::pack::Pack;
@@ -13,7 +13,7 @@ use crate::provenance::{Derivation, ExplainReport, ProductFactor, UncDerivation,
 use crate::sample::{BrTerm, MatchingScheme};
 use crate::unc::{combine_repeated_brs, TheoryUnc};
 use crate::units::XsecUnit;
-use crate::util::agrees_within;
+use crate::util::{agrees_within, powi};
 
 impl LockedSample {
     /// Produce a self-verifying [`ExplainReport`] for this locked sample.
@@ -404,7 +404,7 @@ impl Default for FactorProduct {
 
 impl FactorProduct {
     fn push(&mut self, role: &str, label: &str, power: i32, node: Derivation) -> Result<()> {
-        let value = pow_factor(node.value(), power)?;
+        let value = powi(node.value(), power)?;
         self.value *= value;
         if role == "br" {
             self.br_value *= value;

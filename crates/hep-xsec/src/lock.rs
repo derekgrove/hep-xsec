@@ -18,7 +18,7 @@ use crate::sample::{BrTerm, MatchingScheme};
 use crate::sealed::{is_valid_sha256, payload_digest, SealedFormat};
 use crate::unc::TheoryUnc;
 use crate::units::XsecUnit;
-use crate::util::agrees_within;
+use crate::util::{agrees_within, powi};
 
 pub(crate) const LOCK_SCHEMA: &str = "xsec-lock/0";
 
@@ -262,43 +262,6 @@ pub struct LockedSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_reason: Option<String>,
     pub refs: Vec<String>,
-}
-
-fn pow_factor(base: f64, exp: i32) -> Result<f64> {
-    if exp == 1 {
-        return Ok(base);
-    }
-    if exp == 0 {
-        return Ok(1.0);
-    }
-    if exp < 0 && base == 0.0 {
-        return Err(XsecError::value(
-            "factor_power",
-            base,
-            "cannot raise zero to a negative power",
-        ));
-    }
-    let mut acc = 1.0_f64;
-    let mut b = base;
-    let mut e = exp.unsigned_abs();
-    while e > 0 {
-        if (e & 1) != 0 {
-            acc *= b;
-        }
-        e >>= 1;
-        if e > 0 {
-            b *= b;
-        }
-    }
-    let out = if exp < 0 { 1.0 / acc } else { acc };
-    if !out.is_finite() {
-        return Err(XsecError::value(
-            "factor_power",
-            out,
-            "factor power overflowed finite f64 range",
-        ));
-    }
-    Ok(out)
 }
 
 /// Strictly resolve a pinned process reference (`pack@edition:slug` or `pack:slug@edition`)
@@ -559,7 +522,7 @@ impl LockedSample {
         } else {
             let mut product = 1.0;
             for term in &self.terms {
-                product *= pow_factor(term.value, term.power)?;
+                product *= powi(term.value, term.power)?;
             }
             if !f64::is_finite(product) {
                 return self.invalid("term product overflowed finite range");
