@@ -16,330 +16,302 @@
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::samples::{ledger_samples, lock_samples, packs_provenance, ExportSample, NuisanceNames};
 use crate::error::{Result, XsecError};
-use crate::export::json::resolve_off_node_sample;
-use crate::ledger::NormLedger;
-use crate::lock::{LockFile, LockedPackRef, PackRegistry};
+use crate::ledger::{LedgerSample, NormLedger};
+use crate::lock::{LockFile, PackRegistry};
 use crate::reweight::{ReweightKind, ReweightPlan, ReweightStatus};
 use crate::unc::{
     effective_nuisance_components, nuisance_name_from_correlation_key, sample_nuisance_name,
-    TheoryUnc,
 };
 use crate::util::normalize_zero;
 
-#[derive(Debug, Serialize)]
-struct CorrectionSet {
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Serialize)]
+struct CorrectionSet<'a> {
     schema_version: u32,
     description: String,
-    corrections: Vec<Correction>,
+    corrections: Vec<Correction<'a>>,
 }
 
-#[derive(Debug, Serialize)]
-struct Correction {
-    name: String,
+#[derive(Serialize)]
+struct Correction<'a> {
+    name: &'a str,
     description: String,
     version: u32,
-    inputs: Vec<Variable>,
-    output: Variable,
-    data: CategoryNode,
+    inputs: Vec<Variable<'a>>,
+    output: Variable<'a>,
+    data: Category<'a>,
 }
 
-#[derive(Debug, Serialize)]
-struct Variable {
-    name: String,
+#[derive(Serialize)]
+struct Variable<'a> {
+    name: &'a str,
     #[serde(rename = "type")]
     var_type: &'static str,
-    description: String,
+    description: &'a str,
 }
 
-#[derive(Debug, Serialize)]
-struct CategoryNode {
+#[derive(Serialize)]
+struct Category<'a> {
     nodetype: &'static str,
-    input: String,
-    content: Vec<CategoryItem>,
+    input: &'static str,
+    content: Vec<CategoryItem<'a>>,
 }
 
-#[derive(Debug, Serialize)]
-struct CategoryItem {
-    key: String,
-    value: ContentNode,
+#[derive(Serialize)]
+struct CategoryItem<'a> {
+    key: &'a str,
+    value: Content<'a>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(untagged)]
-enum ContentNode {
-    Category(CategoryNode),
+enum Content<'a> {
+    Category(Category<'a>),
     Real(f64),
 }
 
-fn format_packs_provenance(packs: &BTreeMap<String, LockedPackRef>) -> String {
-    if packs.is_empty() {
-        return "none".to_string();
+impl<'a> CorrectionSet<'a> {
+    fn to_json(description: String, corrections: Vec<Correction<'a>>) -> Result<String> {
+        Ok(serde_json::to_string_pretty(&Self {
+            schema_version: 2,
+            description,
+            corrections,
+        })?)
     }
-    packs
-        .iter()
-        .map(|(pack_ed, pref)| format!("{pack_ed}={}", pref.sha256))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
-fn allocate_unique_name(base_name: String, used_names: &mut BTreeSet<String>) -> String {
-    if used_names.insert(base_name.clone()) {
-        return base_name;
-    }
-    let mut suffix = 2usize;
-    loop {
-        let cand = format!("{base_name}_{suffix}");
-        if used_names.insert(cand.clone()) {
-            return cand;
+impl<'a> Correction<'a> {
+    /// A correction looked up by sample name, whose output carries the correction's own name.
+    fn by_sample(
+        name: &'a str,
+        description: String,
+        sample_description: &'a str,
+        output_description: &'a str,
+        content: Vec<CategoryItem<'a>>,
+    ) -> Self {
+        Self {
+            name,
+            description,
+            version: 1,
+            inputs: vec![Variable::string("sample", sample_description)],
+            output: Variable {
+                name,
+                var_type: "real",
+                description: output_description,
+            },
+            data: Category::new("sample", content),
         }
-        suffix += 1;
+    }
+
+    /// Add the `variation` input that the nested categories are keyed by.
+    fn with_variations(mut self, variation_description: &'a str) -> Self {
+        let variation = Variable::string("variation", variation_description);
+        self.inputs.push(variation);
+        self
     }
 }
 
-fn allocate_nuisance_name(
-    base_name: String,
-    corr_key: Option<&str>,
-    tag_to_name: &mut BTreeMap<String, String>,
-    used_names: &mut BTreeSet<String>,
-) -> String {
-    if let Some(key) = corr_key {
-        if let Some(existing) = tag_to_name.get(key) {
-            return existing.clone();
+impl<'a> Variable<'a> {
+    fn string(name: &'a str, description: &'a str) -> Self {
+        Self {
+            name,
+            var_type: "string",
+            description,
         }
-        let assigned = allocate_unique_name(base_name, used_names);
-        tag_to_name.insert(key.to_string(), assigned.clone());
-        assigned
-    } else {
-        allocate_unique_name(base_name, used_names)
     }
 }
 
-struct SampleVariationInput<'a> {
-    name: &'a str,
-    process: Option<&'a str>,
-    nominal: f64,
-    signed: bool,
-    unc: Option<&'a TheoryUnc>,
+impl<'a> Category<'a> {
+    fn new(input: &'static str, content: Vec<CategoryItem<'a>>) -> Self {
+        Self {
+            nodetype: "category",
+            input,
+            content,
+        }
+    }
 }
 
-struct PreparedVariationMaps {
-    /// Absolute shifted values per sample (`nominal`, `<nuis>_up/down`, `total_up/down`).
-    abs_maps: BTreeMap<String, BTreeMap<String, f64>>,
-    /// Multiplicative ratio-to-nominal values per sample (`1.0` for nominal and non-applicable variations),
-    /// present when all samples have non-zero nominal values.
-    ratio_maps: Option<BTreeMap<String, BTreeMap<String, f64>>>,
+impl<'a> CategoryItem<'a> {
+    fn real(key: &'a str, value: f64) -> Self {
+        Self {
+            key,
+            value: Content::Real(value),
+        }
+    }
 }
 
-fn compute_shifted_pair(
-    sample_name: &str,
-    label: &str,
-    nominal: f64,
-    signed: bool,
-    dn_rel: f64,
-    up_rel: f64,
-) -> Result<(f64, f64)> {
-    if !signed && dn_rel >= 1.0 {
-        return Err(XsecError::InvalidUncertainty(format!(
-            "sample '{sample_name}' {label} has down uncertainty {dn_rel} (>= 1.0), which would emit a non-positive value"
+const ABSOLUTE_VARIATIONS: &str = "Uniform systematic variation ('nominal', '<nuis>_up/down', 'total_up/down'; non-applicable nuisances evaluate to nominal)";
+const RATIO_VARIATIONS: &str = "Uniform systematic variation ('nominal', '<nuis>_up/down', 'total_up/down'; non-applicable nuisances evaluate to 1.0)";
+
+/// A relative `(down, up)` shift.
+type RelShift = (f64, f64);
+
+/// Key of the total theory shift among a sample's nuisance shifts, which all start with `xsec_`.
+const TOTAL: &str = "total";
+
+/// Every sample's value under every variation, where all samples share the same variation keys.
+///
+/// The nuisance decomposition and naming are those of the Combine/`pyhf` export.
+struct VariationTable<'a> {
+    /// Each variation key in sorted order, with its position in a row.
+    keys: Vec<(String, usize)>,
+    /// Per sample: nominal, then the down and up value of each shift.
+    absolute: Vec<(&'a str, Vec<f64>)>,
+    /// The same relative to nominal; absent when any nominal value is zero.
+    ratio: Option<Vec<(&'a str, Vec<f64>)>>,
+}
+
+impl<'a> VariationTable<'a> {
+    fn new(samples: &[ExportSample<'a>]) -> Result<Self> {
+        let mut names = NuisanceNames::default();
+        let shifts: Vec<BTreeMap<String, RelShift>> = samples
+            .iter()
+            .map(|sample| relative_shifts(sample, &mut names))
+            .collect::<Result<_>>()?;
+        let shift_names: BTreeSet<&String> = shifts.iter().flat_map(BTreeMap::keys).collect();
+
+        let mut keys = vec![("nominal".to_string(), 0)];
+        for (idx, name) in shift_names.iter().enumerate() {
+            keys.push((format!("{name}_down"), 2 * idx + 1));
+            keys.push((format!("{name}_up"), 2 * idx + 2));
+        }
+        keys.sort_unstable();
+
+        let mut absolute = Vec::with_capacity(samples.len());
+        let mut ratio = Vec::with_capacity(samples.len());
+        for (sample, shifts) in samples.iter().zip(&shifts) {
+            let mut values = vec![normalize_zero(sample.value)];
+            let mut ratios = vec![1.0];
+            for name in &shift_names {
+                let (down, up) = shifts.get(*name).copied().unwrap_or((0.0, 0.0));
+                values.extend(shifted_values(sample, name, (down, up))?);
+                ratios.extend([1.0 - down, 1.0 + up].map(normalize_zero));
+            }
+            absolute.push((sample.name, values));
+            ratio.push((sample.name, ratios));
+        }
+        let has_ratio = samples.iter().all(|sample| sample.value != 0.0);
+        Ok(Self {
+            keys,
+            absolute,
+            ratio: has_ratio.then_some(ratio),
+        })
+    }
+
+    fn category_items<'t>(&'t self, rows: &'t [(&'a str, Vec<f64>)]) -> Vec<CategoryItem<'t>> {
+        let row_items = |values: &[f64]| {
+            let keys = self.keys.iter();
+            keys.map(|(key, idx)| CategoryItem::real(key, values[*idx]))
+                .collect()
+        };
+        rows.iter()
+            .map(|(name, values)| CategoryItem {
+                key: name,
+                value: Content::Category(Category::new("variation", row_items(values))),
+            })
+            .collect()
+    }
+}
+
+/// The sample's [`TOTAL`] shift and its shift under each named nuisance.
+fn relative_shifts(
+    sample: &ExportSample<'_>,
+    names: &mut NuisanceNames,
+) -> Result<BTreeMap<String, RelShift>> {
+    let &ExportSample {
+        name,
+        value,
+        signed,
+        ..
+    } = sample;
+    if !value.is_finite() {
+        return Err(XsecError::value(
+            "correctionlib_value",
+            value,
+            "must be finite",
+        ));
+    }
+    if !signed && value <= 0.0 {
+        return Err(XsecError::ExportError(format!(
+            "non-signed sample '{name}' has non-positive central value {value}"
         )));
     }
-    let up_val = normalize_zero(nominal * (1.0 + up_rel));
-    let dn_val = normalize_zero(nominal * (1.0 - dn_rel));
-    if !up_val.is_finite() || !dn_val.is_finite() {
+    let mut shifts = BTreeMap::from([(TOTAL.to_string(), (0.0, 0.0))]);
+    let Some(unc) = &sample.unc else {
+        return Ok(shifts);
+    };
+    unc.validate()?;
+    let total = unc.total()?;
+    if !signed && total.down >= 1.0 {
+        return Err(XsecError::InvalidUncertainty(format!(
+            "sample '{name}' total down uncertainty {} (>= 1.0) would emit a non-positive value",
+            total.down
+        )));
+    }
+    shifts.insert(TOTAL.to_string(), (total.down, total.up));
+
+    for eff in effective_nuisance_components(sample.process, unc)? {
+        if eff.down_rel == 0.0 && eff.up_rel == 0.0 {
+            continue;
+        }
+        if !signed && eff.down_rel >= 1.0 {
+            return Err(XsecError::InvalidUncertainty(format!(
+                "sample '{name}' component '{}' has down uncertainty {} (>= 1.0), which would emit a non-positive value",
+                eff.component_name, eff.down_rel
+            )));
+        }
+        let base = match &eff.correlation_key {
+            Some(key) => nuisance_name_from_correlation_key(key),
+            None => sample_nuisance_name(name, &eff.component_name),
+        };
+        let nuisance = names.assign(eff.correlation_key.as_deref(), &base);
+        let (down, up) = shifts.entry(nuisance).or_insert((0.0, 0.0));
+        *down += eff.down_rel;
+        *up += eff.up_rel;
+    }
+    Ok(shifts)
+}
+
+/// The sample's `[down, up]` values under the relative shift called `shift_name`.
+fn shifted_values(
+    sample: &ExportSample<'_>,
+    shift_name: &str,
+    (down_rel, up_rel): RelShift,
+) -> Result<[f64; 2]> {
+    let nominal = normalize_zero(sample.value);
+    let down = normalize_zero(nominal * (1.0 - down_rel));
+    let up = normalize_zero(nominal * (1.0 + up_rel));
+    let reject = |problem: String| {
+        let label = match shift_name {
+            TOTAL => "total uncertainty".to_string(),
+            nuisance => format!("nuisance '{nuisance}'"),
+        };
+        Err(XsecError::InvalidUncertainty(format!(
+            "sample '{}' {label} {problem}",
+            sample.name
+        )))
+    };
+    if !sample.signed && down_rel >= 1.0 {
+        return reject(format!(
+            "has down uncertainty {down_rel} (>= 1.0), which would emit a non-positive value"
+        ));
+    }
+    if let Some(value) = [up, down].into_iter().find(|value| !value.is_finite()) {
         return Err(XsecError::value(
             "correctionlib_variation",
-            if !up_val.is_finite() { up_val } else { dn_val },
+            value,
             "variation value must be finite",
         ));
     }
-    if !signed && (up_val <= 0.0 || dn_val <= 0.0) {
-        return Err(XsecError::InvalidUncertainty(format!(
-            "sample '{sample_name}' {label} produced non-positive variation (down={dn_val}, up={up_val})"
-        )));
+    if !sample.signed && (up <= 0.0 || down <= 0.0) {
+        return reject(format!(
+            "produced non-positive variation (down={down}, up={up})"
+        ));
     }
-    Ok((dn_val, up_val))
-}
-
-/// Build uniform, non-ragged variation maps across all samples using the exact same nuisance
-/// decomposition and naming model as Combine/`pyhf`.
-fn build_uniform_variation_maps(
-    samples: &[SampleVariationInput<'_>],
-) -> Result<PreparedVariationMaps> {
-    let mut tag_to_name: BTreeMap<String, String> = BTreeMap::new();
-    let mut used_names: BTreeSet<String> =
-        BTreeSet::from(["nominal".to_string(), "total".to_string()]);
-    let mut global_nuisances: BTreeSet<String> = BTreeSet::new();
-
-    struct SampleEffects {
-        name: String,
-        nominal: f64,
-        signed: bool,
-        tot_dn: f64,
-        tot_up: f64,
-        nuis_rels: BTreeMap<String, (f64, f64)>,
-    }
-
-    let mut per_sample: Vec<SampleEffects> = Vec::with_capacity(samples.len());
-    let mut all_nonzero_nominal = true;
-
-    for s in samples {
-        if !s.nominal.is_finite() {
-            return Err(XsecError::value(
-                "correctionlib_value",
-                s.nominal,
-                "must be finite",
-            ));
-        }
-        if !s.signed && s.nominal <= 0.0 {
-            return Err(XsecError::ExportError(format!(
-                "non-signed sample '{}' has non-positive central value {}",
-                s.name, s.nominal
-            )));
-        }
-        let nominal = normalize_zero(s.nominal);
-        if nominal == 0.0 {
-            all_nonzero_nominal = false;
-        }
-
-        let mut nuis_rels: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-        let (tot_dn, tot_up) = if let Some(u) = s.unc {
-            u.validate()?;
-            let tot = u.total()?;
-            if !s.signed && tot.down >= 1.0 {
-                return Err(XsecError::InvalidUncertainty(format!(
-                    "sample '{}' total down uncertainty {} (>= 1.0) would emit a non-positive value",
-                    s.name, tot.down
-                )));
-            }
-
-            let effs = effective_nuisance_components(s.process, u)?;
-            for eff in effs {
-                if eff.down_rel == 0.0 && eff.up_rel == 0.0 {
-                    continue;
-                }
-                if !s.signed && eff.down_rel >= 1.0 {
-                    return Err(XsecError::InvalidUncertainty(format!(
-                        "sample '{}' component '{}' has down uncertainty {} (>= 1.0), which would emit a non-positive value",
-                        s.name, eff.component_name, eff.down_rel
-                    )));
-                }
-                let (base_name, corr_key) = match eff.correlation_key {
-                    Some(key) => (nuisance_name_from_correlation_key(&key), Some(key)),
-                    None => (sample_nuisance_name(s.name, &eff.component_name), None),
-                };
-                let nuis_name = allocate_nuisance_name(
-                    base_name,
-                    corr_key.as_deref(),
-                    &mut tag_to_name,
-                    &mut used_names,
-                );
-                global_nuisances.insert(nuis_name.clone());
-                nuis_rels
-                    .entry(nuis_name)
-                    .and_modify(|(d, u)| {
-                        *d += eff.down_rel;
-                        *u += eff.up_rel;
-                    })
-                    .or_insert((eff.down_rel, eff.up_rel));
-            }
-            (tot.down, tot.up)
-        } else {
-            (0.0, 0.0)
-        };
-
-        per_sample.push(SampleEffects {
-            name: s.name.to_string(),
-            nominal,
-            signed: s.signed,
-            tot_dn,
-            tot_up,
-            nuis_rels,
-        });
-    }
-
-    let mut abs_maps = BTreeMap::new();
-    let mut ratio_maps = all_nonzero_nominal.then(BTreeMap::new);
-
-    for se in per_sample {
-        let mut abs_vars = BTreeMap::new();
-        let mut ratio_vars = BTreeMap::new();
-
-        abs_vars.insert("nominal".to_string(), se.nominal);
-        ratio_vars.insert("nominal".to_string(), 1.0);
-
-        let (tot_dn_val, tot_up_val) = compute_shifted_pair(
-            &se.name,
-            "total uncertainty",
-            se.nominal,
-            se.signed,
-            se.tot_dn,
-            se.tot_up,
-        )?;
-        abs_vars.insert("total_down".to_string(), tot_dn_val);
-        abs_vars.insert("total_up".to_string(), tot_up_val);
-        ratio_vars.insert("total_down".to_string(), normalize_zero(1.0 - se.tot_dn));
-        ratio_vars.insert("total_up".to_string(), normalize_zero(1.0 + se.tot_up));
-
-        for nuis in &global_nuisances {
-            let (dn_val, up_val, r_dn, r_up) =
-                if let Some(&(dn_rel, up_rel)) = se.nuis_rels.get(nuis) {
-                    let (dv, uv) = compute_shifted_pair(
-                        &se.name,
-                        &format!("nuisance '{nuis}'"),
-                        se.nominal,
-                        se.signed,
-                        dn_rel,
-                        up_rel,
-                    )?;
-                    (
-                        dv,
-                        uv,
-                        normalize_zero(1.0 - dn_rel),
-                        normalize_zero(1.0 + up_rel),
-                    )
-                } else {
-                    (se.nominal, se.nominal, 1.0, 1.0)
-                };
-            abs_vars.insert(format!("{nuis}_down"), dn_val);
-            abs_vars.insert(format!("{nuis}_up"), up_val);
-            ratio_vars.insert(format!("{nuis}_down"), r_dn);
-            ratio_vars.insert(format!("{nuis}_up"), r_up);
-        }
-
-        abs_maps.insert(se.name.clone(), abs_vars);
-        if let Some(rm) = &mut ratio_maps {
-            rm.insert(se.name, ratio_vars);
-        }
-    }
-
-    Ok(PreparedVariationMaps {
-        abs_maps,
-        ratio_maps,
-    })
-}
-
-fn variations_to_category(vars: BTreeMap<String, f64>) -> CategoryNode {
-    CategoryNode {
-        nodetype: "category",
-        input: "variation".to_string(),
-        content: vars
-            .into_iter()
-            .map(|(k, v)| CategoryItem {
-                key: k,
-                value: ContentNode::Real(v),
-            })
-            .collect(),
-    }
-}
-
-fn maps_to_sample_items(maps: BTreeMap<String, BTreeMap<String, f64>>) -> Vec<CategoryItem> {
-    maps.into_iter()
-        .map(|(name, vars)| CategoryItem {
-            key: name,
-            value: ContentNode::Category(variations_to_category(vars)),
-        })
-        .collect()
+    Ok([down, up])
 }
 
 /// Export a [`LockFile`] as a `correctionlib` `schema_version: 2` `CorrectionSet` JSON string
@@ -349,151 +321,41 @@ pub fn export_correctionlib_lock(
     lock: &LockFile,
     registry: Option<&PackRegistry>,
 ) -> Result<String> {
-    lock.verify_hash()?;
-    if let Some(reg) = registry {
-        lock.verify_lock_packs(reg)?;
-    }
+    const SAMPLE: &str = "Sample name from hep-xsec lockfile";
 
-    if lock.payload.samples.is_empty() {
+    let samples = lock_samples(lock, registry, "correctionlib")?;
+    if samples.is_empty() {
         return Err(XsecError::ExportError(
             "lockfile contains no samples to export to correctionlib".to_string(),
         ));
     }
+    let table = VariationTable::new(&samples)?;
+    let packs = packs_provenance(&lock.payload.packs);
+    let provenance = format!("lock_sha256={}, packs=({packs})", lock.lock_sha256);
 
-    struct OwnedVariationSample {
-        name: String,
-        process: Option<String>,
-        nominal: f64,
-        signed: bool,
-        unc: Option<TheoryUnc>,
-    }
-
-    let mut owned: Vec<OwnedVariationSample> = Vec::with_capacity(lock.payload.samples.len());
-    for (name, sample) in &lock.payload.samples {
-        let (xsec_pb, effective_unc) = if let Some(xs) = sample.xsec_pb {
-            (xs, sample.unc.clone())
-        } else if !sample.overridden {
-            let Some(reg) = registry else {
-                return Err(XsecError::ExportError(format!(
-                    "sample '{name}' is deferred off-node; a PackRegistry is required to evaluate deferred off-node samples for correctionlib export"
-                )));
-            };
-            let Some(resolved) = resolve_off_node_sample(sample, reg)? else {
-                return Err(XsecError::ExportError(format!(
-                    "deferred sample '{name}' could not be resolved against the provided PackRegistry"
-                )));
-            };
-            (resolved.xsec_pb, sample.unc.clone().or(resolved.unc))
-        } else {
-            return Err(XsecError::ExportError(format!(
-                "overridden sample '{name}' is missing xsec_pb"
-            )));
-        };
-
-        owned.push(OwnedVariationSample {
-            name: name.clone(),
-            process: sample.process.clone(),
-            nominal: xsec_pb,
-            signed: sample.signed,
-            unc: effective_unc,
-        });
-    }
-
-    let inputs: Vec<SampleVariationInput<'_>> = owned
-        .iter()
-        .map(|s| SampleVariationInput {
-            name: s.name.as_str(),
-            process: s.process.as_deref(),
-            nominal: s.nominal,
-            signed: s.signed,
-            unc: s.unc.as_ref(),
-        })
-        .collect();
-
-    let prepared = build_uniform_variation_maps(&inputs)?;
-    let packs_str = format_packs_provenance(&lock.payload.packs);
-    let ver = env!("CARGO_PKG_VERSION");
-
-    let set_desc = format!(
-        "hep-xsec v{ver} cross sections (lock_sha256={}, packs=({packs_str})). Values in xsec_pb are absolute shifted cross sections in pb (xsec_ratio gives multiplicative ratios to nominal). Do not stack total_up/total_down with individual nuisance components. Signed samples preserve sign via nominal * (1 + up) and nominal * (1 - down).",
-        lock.lock_sha256
-    );
-    let corr_desc = format!(
-        "Absolute shifted effective cross sections in pb keyed by (sample, variation); uniform non-ragged variation keys matching Combine nuisance names (do not stack total_up/total_down with individual nuisances; signed samples scale as nominal * (1 + up / 1 - down)); hep-xsec v{ver}, lock_sha256={}, packs=({packs_str})",
-        lock.lock_sha256
-    );
-
-    let variation_var_desc = "Uniform systematic variation ('nominal', '<nuis>_up/down', 'total_up/down'; non-applicable nuisances evaluate to nominal)";
-
-    let mut corrections = vec![Correction {
-        name: "xsec_pb".to_string(),
-        description: corr_desc,
-        version: 1,
-        inputs: vec![
-            Variable {
-                name: "sample".to_string(),
-                var_type: "string",
-                description: "Sample name from hep-xsec lockfile".to_string(),
-            },
-            Variable {
-                name: "variation".to_string(),
-                var_type: "string",
-                description: variation_var_desc.to_string(),
-            },
-        ],
-        output: Variable {
-            name: "xsec_pb".to_string(),
-            var_type: "real",
-            description: "Absolute shifted effective cross section in pb".to_string(),
-        },
-        data: CategoryNode {
-            nodetype: "category",
-            input: "sample".to_string(),
-            content: maps_to_sample_items(prepared.abs_maps),
-        },
-    }];
-
-    if let Some(ratio_maps) = prepared.ratio_maps {
-        let ratio_desc = format!(
-            "Multiplicative cross-section variation ratio (shifted_xsec / nominal_xsec) keyed by (sample, variation); evaluates to 1.0 for nominal and non-applicable nuisances (do not stack total_up/total_down with individual nuisances); hep-xsec v{ver}, lock_sha256={}, packs=({packs_str})",
-            lock.lock_sha256
+    let mut corrections = vec![Correction::by_sample(
+        "xsec_pb",
+        format!("Absolute shifted effective cross sections in pb keyed by (sample, variation); uniform non-ragged variation keys matching Combine nuisance names (do not stack total_up/total_down with individual nuisances; signed samples scale as nominal * (1 + up / 1 - down)); hep-xsec v{VERSION}, {provenance}"),
+        SAMPLE,
+        "Absolute shifted effective cross section in pb",
+        table.category_items(&table.absolute),
+    )
+    .with_variations(ABSOLUTE_VARIATIONS)];
+    if let Some(ratio) = &table.ratio {
+        let ratio = Correction::by_sample(
+            "xsec_ratio",
+            format!("Multiplicative cross-section variation ratio (shifted_xsec / nominal_xsec) keyed by (sample, variation); evaluates to 1.0 for nominal and non-applicable nuisances (do not stack total_up/total_down with individual nuisances); hep-xsec v{VERSION}, {provenance}"),
+            SAMPLE,
+            "Multiplicative ratio to nominal cross section",
+            table.category_items(ratio),
         );
-        corrections.push(Correction {
-            name: "xsec_ratio".to_string(),
-            description: ratio_desc,
-            version: 1,
-            inputs: vec![
-                Variable {
-                    name: "sample".to_string(),
-                    var_type: "string",
-                    description: "Sample name from hep-xsec lockfile".to_string(),
-                },
-                Variable {
-                    name: "variation".to_string(),
-                    var_type: "string",
-                    description: "Uniform systematic variation ('nominal', '<nuis>_up/down', 'total_up/down'; non-applicable nuisances evaluate to 1.0)".to_string(),
-                },
-            ],
-            output: Variable {
-                name: "xsec_ratio".to_string(),
-                var_type: "real",
-                description: "Multiplicative ratio to nominal cross section".to_string(),
-            },
-            data: CategoryNode {
-                nodetype: "category",
-                input: "sample".to_string(),
-                content: maps_to_sample_items(ratio_maps),
-            },
-        });
+        corrections.push(ratio.with_variations(RATIO_VARIATIONS));
     }
 
-    let set = CorrectionSet {
-        schema_version: 2,
-        description: set_desc,
-        corrections,
-    };
-
-    Ok(serde_json::to_string_pretty(&set)?)
+    let description = format!(
+        "hep-xsec v{VERSION} cross sections ({provenance}). Values in xsec_pb are absolute shifted cross sections in pb (xsec_ratio gives multiplicative ratios to nominal). Do not stack total_up/total_down with individual nuisance components. Signed samples preserve sign via nominal * (1 + up) and nominal * (1 - down)."
+    );
+    CorrectionSet::to_json(description, corrections)
 }
 
 /// Export a [`NormLedger`] as a `correctionlib` `schema_version: 2` `CorrectionSet` JSON string
@@ -505,249 +367,104 @@ pub fn export_correctionlib_lock(
 /// - `mc_stat_rel` (optional 5th correction): `(sample) -> mc_stat_rel`, emitted when every sample
 ///   in the ledger carries `mc_stat_rel` (derived from `sum_gen_weights_sq`)
 pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
-    ledger.verify_hash()?;
-    if ledger.payload.samples.is_empty() {
+    const SAMPLE: &str = "Sample name from hep-xsec normalization ledger";
+
+    let samples = ledger_samples(ledger, |sample| sample.lumi_weight.weight())?;
+    if samples.is_empty() {
         return Err(XsecError::ExportError(
             "normalization ledger contains no samples to export to correctionlib".to_string(),
         ));
     }
-
-    let inputs: Vec<SampleVariationInput<'_>> = ledger
-        .payload
-        .samples
-        .iter()
-        .map(|(name, sample)| SampleVariationInput {
-            name: name.as_str(),
-            process: sample.process.as_deref(),
-            nominal: sample.lumi_weight.weight(),
-            signed: sample.signed || sample.lumi_weight.is_signed(),
-            unc: sample.unc.as_ref(),
-        })
-        .collect();
-
-    let prepared = build_uniform_variation_maps(&inputs)?;
-    let packs_str = format_packs_provenance(&ledger.payload.packs);
-    let ver = env!("CARGO_PKG_VERSION");
-
-    let sumw_items: Vec<CategoryItem> = ledger
-        .payload
-        .samples
-        .iter()
-        .map(|(name, sample)| {
-            if !sample.sum_gen_weights.is_finite() {
-                return Err(XsecError::value(
-                    "sum_gen_weights",
-                    sample.sum_gen_weights,
-                    "must be finite",
-                ));
-            }
-            Ok(CategoryItem {
-                key: name.clone(),
-                value: ContentNode::Real(normalize_zero(sample.sum_gen_weights)),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let nraw_items: Vec<CategoryItem> = ledger
-        .payload
-        .samples
-        .iter()
-        .map(|(name, sample)| CategoryItem {
-            key: name.clone(),
-            value: ContentNode::Real(sample.n_events_raw as f64),
-        })
-        .collect();
-
-    let all_have_mc_stat_rel = ledger
+    let table = VariationTable::new(&samples)?;
+    let sum_gen_weights = ledger_items(ledger, |sample| {
+        let sum = sample.sum_gen_weights;
+        if !sum.is_finite() {
+            return Err(XsecError::value("sum_gen_weights", sum, "must be finite"));
+        }
+        Ok(sum)
+    })?;
+    let n_events_raw = ledger_items(ledger, |sample| Ok(sample.n_events_raw as f64))?;
+    let ledger_sha = format!("ledger_sha256={}", ledger.ledger_sha256);
+    let provenance = format!(
+        "{ledger_sha}, lock_sha256={}, packs=({})",
+        ledger.payload.lock_sha256,
+        packs_provenance(&ledger.payload.packs)
+    );
+    let mut corrections = vec![Correction::by_sample(
+        "lumi_weight",
+        format!("Absolute shifted per-event luminosity weights (sigma_eff * L / sum_gen_weights) keyed by (sample, variation); uniform non-ragged variation keys matching Combine nuisance names (do not stack total_up/total_down with individual nuisances; signed samples scale as nominal * (1 + up / 1 - down)); hep-xsec v{VERSION}, {provenance}"),
+        SAMPLE,
+        "Absolute shifted per-event luminosity weight (sigma_eff * L / sum_gen_weights)",
+        table.category_items(&table.absolute),
+    )
+    .with_variations(ABSOLUTE_VARIATIONS)];
+    if let Some(ratio) = &table.ratio {
+        let ratio = Correction::by_sample(
+            "lumi_weight_ratio",
+            format!("Multiplicative luminosity-weight variation ratio (shifted_weight / nominal_weight) keyed by (sample, variation); evaluates to 1.0 for nominal and non-applicable nuisances (do not stack total_up/total_down with individual nuisances); hep-xsec v{VERSION}, {provenance}"),
+            SAMPLE,
+            "Multiplicative ratio to nominal luminosity weight",
+            table.category_items(ratio),
+        );
+        corrections.push(ratio.with_variations(RATIO_VARIATIONS));
+    }
+    corrections.push(Correction::by_sample(
+        "sum_gen_weights",
+        format!("Pinned sum of generator event weights (sum w_i) keyed by sample so downstream processors can assert they ran over the exact pinned MC statistics; hep-xsec v{VERSION}, {ledger_sha}"),
+        SAMPLE,
+        "Pinned sum of generator weights (sum w_i)",
+        sum_gen_weights,
+    ));
+    corrections.push(Correction::by_sample(
+        "n_events_raw",
+        format!("Pinned raw unweighted MC event count (N_raw) keyed by sample so downstream processors can assert dataset completeness; hep-xsec v{VERSION}, {ledger_sha}"),
+        SAMPLE,
+        "Pinned raw MC event count (N_raw)",
+        n_events_raw,
+    ));
+    let mut mc_stat_note = "";
+    if ledger
         .payload
         .samples
         .values()
-        .all(|sample| sample.mc_stat_rel.is_some());
-    let mc_stat_rel_items: Option<Vec<CategoryItem>> = if all_have_mc_stat_rel {
-        Some(
-            ledger
-                .payload
-                .samples
-                .iter()
-                .map(|(name, sample)| {
-                    let v = sample.mc_stat_rel.expect("checked all_have_mc_stat_rel");
-                    if !v.is_finite() || v < 0.0 {
-                        return Err(XsecError::value(
-                            "mc_stat_rel",
-                            v,
-                            "must be finite and >= 0",
-                        ));
-                    }
-                    Ok(CategoryItem {
-                        key: name.clone(),
-                        value: ContentNode::Real(normalize_zero(v)),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?,
-        )
-    } else {
-        None
-    };
-
-    let mc_stat_note = if mc_stat_rel_items.is_some() {
-        ", and mc_stat_rel exposes pinned relative MC statistical uncertainties"
-    } else {
-        ""
-    };
-    let set_desc = format!(
-        "hep-xsec v{ver} normalization ledger weights (ledger_sha256={}, lock_sha256={}, packs=({packs_str})). Values in lumi_weight are absolute shifted per-event weights (lumi_weight_ratio gives multiplicative ratios to nominal); sum_gen_weights and n_events_raw expose pinned MC statistics for processor assertions{mc_stat_note}. Do not stack total_up/total_down with individual nuisance components. Signed samples preserve sign via nominal * (1 + up) and nominal * (1 - down).",
-        ledger.ledger_sha256, ledger.payload.lock_sha256
-    );
-    let corr_desc = format!(
-        "Absolute shifted per-event luminosity weights (sigma_eff * L / sum_gen_weights) keyed by (sample, variation); uniform non-ragged variation keys matching Combine nuisance names (do not stack total_up/total_down with individual nuisances; signed samples scale as nominal * (1 + up / 1 - down)); hep-xsec v{ver}, ledger_sha256={}, lock_sha256={}, packs=({packs_str})",
-        ledger.ledger_sha256, ledger.payload.lock_sha256
-    );
-
-    let mut corrections = vec![Correction {
-        name: "lumi_weight".to_string(),
-        description: corr_desc,
-        version: 1,
-        inputs: vec![
-            Variable {
-                name: "sample".to_string(),
-                var_type: "string",
-                description: "Sample name from hep-xsec normalization ledger".to_string(),
-            },
-            Variable {
-                name: "variation".to_string(),
-                var_type: "string",
-                description: "Uniform systematic variation ('nominal', '<nuis>_up/down', 'total_up/down'; non-applicable nuisances evaluate to nominal)".to_string(),
-            },
-        ],
-        output: Variable {
-            name: "lumi_weight".to_string(),
-            var_type: "real",
-            description: "Absolute shifted per-event luminosity weight (sigma_eff * L / sum_gen_weights)"
-                .to_string(),
-        },
-        data: CategoryNode {
-            nodetype: "category",
-            input: "sample".to_string(),
-            content: maps_to_sample_items(prepared.abs_maps),
-        },
-    }];
-
-    if let Some(ratio_maps) = prepared.ratio_maps {
-        let ratio_desc = format!(
-            "Multiplicative luminosity-weight variation ratio (shifted_weight / nominal_weight) keyed by (sample, variation); evaluates to 1.0 for nominal and non-applicable nuisances (do not stack total_up/total_down with individual nuisances); hep-xsec v{ver}, ledger_sha256={}, lock_sha256={}, packs=({packs_str})",
-            ledger.ledger_sha256, ledger.payload.lock_sha256
-        );
-        corrections.push(Correction {
-            name: "lumi_weight_ratio".to_string(),
-            description: ratio_desc,
-            version: 1,
-            inputs: vec![
-                Variable {
-                    name: "sample".to_string(),
-                    var_type: "string",
-                    description: "Sample name from hep-xsec normalization ledger".to_string(),
-                },
-                Variable {
-                    name: "variation".to_string(),
-                    var_type: "string",
-                    description: "Uniform systematic variation ('nominal', '<nuis>_up/down', 'total_up/down'; non-applicable nuisances evaluate to 1.0)".to_string(),
-                },
-            ],
-            output: Variable {
-                name: "lumi_weight_ratio".to_string(),
-                var_type: "real",
-                description: "Multiplicative ratio to nominal luminosity weight".to_string(),
-            },
-            data: CategoryNode {
-                nodetype: "category",
-                input: "sample".to_string(),
-                content: maps_to_sample_items(ratio_maps),
-            },
-        });
+        .all(|sample| sample.mc_stat_rel.is_some())
+    {
+        let mc_stat_rel = ledger_items(ledger, |sample| {
+            let rel = sample.mc_stat_rel.unwrap_or_default();
+            if !rel.is_finite() || rel < 0.0 {
+                return Err(XsecError::value(
+                    "mc_stat_rel",
+                    rel,
+                    "must be finite and >= 0",
+                ));
+            }
+            Ok(rel)
+        })?;
+        mc_stat_note = ", and mc_stat_rel exposes pinned relative MC statistical uncertainties";
+        corrections.push(Correction::by_sample(
+            "mc_stat_rel",
+            format!("Pinned relative MC statistical uncertainty (sqrt(sum w_i^2) / |sum w_i|) keyed by sample; hep-xsec v{VERSION}, {ledger_sha}"),
+            SAMPLE,
+            "Relative MC statistical uncertainty (sqrt(sum w_i^2) / |sum w_i|)",
+            mc_stat_rel,
+        ));
     }
 
-    corrections.push(Correction {
-        name: "sum_gen_weights".to_string(),
-        description: format!(
-            "Pinned sum of generator event weights (sum w_i) keyed by sample so downstream processors can assert they ran over the exact pinned MC statistics; hep-xsec v{ver}, ledger_sha256={}",
-            ledger.ledger_sha256
-        ),
-        version: 1,
-        inputs: vec![Variable {
-            name: "sample".to_string(),
-            var_type: "string",
-            description: "Sample name from hep-xsec normalization ledger".to_string(),
-        }],
-        output: Variable {
-            name: "sum_gen_weights".to_string(),
-            var_type: "real",
-            description: "Pinned sum of generator weights (sum w_i)".to_string(),
-        },
-        data: CategoryNode {
-            nodetype: "category",
-            input: "sample".to_string(),
-            content: sumw_items,
-        },
-    });
+    let description = format!(
+        "hep-xsec v{VERSION} normalization ledger weights ({provenance}). Values in lumi_weight are absolute shifted per-event weights (lumi_weight_ratio gives multiplicative ratios to nominal); sum_gen_weights and n_events_raw expose pinned MC statistics for processor assertions{mc_stat_note}. Do not stack total_up/total_down with individual nuisance components. Signed samples preserve sign via nominal * (1 + up) and nominal * (1 - down)."
+    );
+    CorrectionSet::to_json(description, corrections)
+}
 
-    corrections.push(Correction {
-        name: "n_events_raw".to_string(),
-        description: format!(
-            "Pinned raw unweighted MC event count (N_raw) keyed by sample so downstream processors can assert dataset completeness; hep-xsec v{ver}, ledger_sha256={}",
-            ledger.ledger_sha256
-        ),
-        version: 1,
-        inputs: vec![Variable {
-            name: "sample".to_string(),
-            var_type: "string",
-            description: "Sample name from hep-xsec normalization ledger".to_string(),
-        }],
-        output: Variable {
-            name: "n_events_raw".to_string(),
-            var_type: "real",
-            description: "Pinned raw MC event count (N_raw)".to_string(),
-        },
-        data: CategoryNode {
-            nodetype: "category",
-            input: "sample".to_string(),
-            content: nraw_items,
-        },
-    });
-
-    if let Some(items) = mc_stat_rel_items {
-        corrections.push(Correction {
-            name: "mc_stat_rel".to_string(),
-            description: format!(
-                "Pinned relative MC statistical uncertainty (sqrt(sum w_i^2) / |sum w_i|) keyed by sample; hep-xsec v{ver}, ledger_sha256={}",
-                ledger.ledger_sha256
-            ),
-            version: 1,
-            inputs: vec![Variable {
-                name: "sample".to_string(),
-                var_type: "string",
-                description: "Sample name from hep-xsec normalization ledger".to_string(),
-            }],
-            output: Variable {
-                name: "mc_stat_rel".to_string(),
-                var_type: "real",
-                description: "Relative MC statistical uncertainty (sqrt(sum w_i^2) / |sum w_i|)"
-                    .to_string(),
-            },
-            data: CategoryNode {
-                nodetype: "category",
-                input: "sample".to_string(),
-                content: items,
-            },
-        });
-    }
-
-    let set = CorrectionSet {
-        schema_version: 2,
-        description: set_desc,
-        corrections,
-    };
-
-    Ok(serde_json::to_string_pretty(&set)?)
+/// One checked number per ledger sample.
+fn ledger_items(
+    ledger: &NormLedger,
+    value: impl Fn(&LedgerSample) -> Result<f64>,
+) -> Result<Vec<CategoryItem<'_>>> {
+    let samples = ledger.payload.samples.iter();
+    samples
+        .map(|(name, sample)| Ok(CategoryItem::real(name, normalize_zero(value(sample)?))))
+        .collect()
 }
 
 /// Export a [`ReweightPlan`] as a `correctionlib` `schema_version: 2` `CorrectionSet` JSON string
@@ -756,65 +473,59 @@ pub fn export_correctionlib_ledger(ledger: &NormLedger) -> Result<String> {
 /// `plan.payload.any_must_reskim` is true unless `allow_partial` is set.
 pub fn export_correctionlib_reweight(plan: &ReweightPlan, allow_partial: bool) -> Result<String> {
     plan.verify_hash()?;
-    let mut blocked_set: BTreeSet<String> = plan.payload.blocked_samples.iter().cloned().collect();
-    for (name, entry) in &plan.payload.entries {
-        if entry.must_reskim || entry.status == ReweightStatus::MustReskim {
-            blocked_set.insert(name.clone());
-        }
-    }
-    let blocked: Vec<String> = blocked_set.into_iter().collect();
-    let has_blocked = plan.payload.any_must_reskim || !blocked.is_empty();
-
+    let payload = &plan.payload;
+    let (blocked_entries, usable_entries): (Vec<_>, Vec<_>) = payload
+        .entries
+        .iter()
+        .partition(|(_, entry)| entry.must_reskim || entry.status == ReweightStatus::MustReskim);
+    let mut blocked: BTreeSet<&String> = payload.blocked_samples.iter().collect();
+    blocked.extend(blocked_entries.iter().map(|(name, _)| *name));
+    let blocked: Vec<String> = blocked.into_iter().cloned().collect();
+    let has_blocked = payload.any_must_reskim || !blocked.is_empty();
     if has_blocked && !allow_partial {
         return Err(XsecError::ReweightBlocked {
-            count: blocked.len().max(usize::from(plan.payload.any_must_reskim)),
+            count: blocked.len().max(1),
             samples: blocked,
         });
     }
 
-    let mut exportable: BTreeMap<String, f64> = BTreeMap::new();
-    for (name, entry) in &plan.payload.entries {
-        if entry.must_reskim || entry.status == ReweightStatus::MustReskim {
-            continue;
-        }
-        let sf = entry.scale_factor.ok_or_else(|| {
+    let mut items = Vec::with_capacity(usable_entries.len());
+    for (name, entry) in usable_entries {
+        let scale_factor = entry.scale_factor.ok_or_else(|| {
             XsecError::ExportError(format!(
                 "non-blocked reweight entry '{name}' is missing scale_factor"
             ))
         })?;
-        if !sf.is_finite() {
-            return Err(XsecError::value("scale_factor", sf, "must be finite"));
+        if !scale_factor.is_finite() {
+            return Err(XsecError::value(
+                "scale_factor",
+                scale_factor,
+                "must be finite",
+            ));
         }
-        exportable.insert(name.clone(), normalize_zero(sf));
+        items.push(CategoryItem::real(name, normalize_zero(scale_factor)));
     }
-
-    if exportable.is_empty() {
+    if items.is_empty() {
         return Err(XsecError::ExportError(
             "reweight plan contains zero exportable non-blocked entries".to_string(),
         ));
     }
 
-    let items: Vec<CategoryItem> = exportable
-        .into_iter()
-        .map(|(k, sf)| CategoryItem {
-            key: k,
-            value: ContentNode::Real(sf),
-        })
-        .collect();
-
-    let (corr_name, kind_label, output_desc) = match plan.payload.kind {
+    let (name, output_description) = match payload.kind {
         ReweightKind::LockXsec => (
             "reweight_lock_xsec",
-            "lock_xsec",
             "Multiplicative cross-section reweight factor (sigma_new / sigma_old)",
         ),
         ReweightKind::LedgerWeight => (
             "reweight_ledger_weight",
-            "ledger_weight",
             "Multiplicative luminosity-weight reweight factor (w_new / w_old)",
         ),
     };
-
+    let kind = payload.kind.as_str();
+    let hashes = format!(
+        "plan_sha256={}, old_sha256={}, new_sha256={}",
+        plan.plan_sha256, payload.old_sha256, payload.new_sha256
+    );
     let partial_note = if has_blocked {
         format!(
             " (PARTIAL: {} blocked sample(s) omitted: {})",
@@ -824,51 +535,28 @@ pub fn export_correctionlib_reweight(plan: &ReweightPlan, allow_partial: bool) -
     } else {
         String::new()
     };
-
-    let ver = env!("CARGO_PKG_VERSION");
-    let set_desc = format!(
-        "hep-xsec v{ver} reweight scale factors (kind={kind_label}, plan_sha256={}, old_sha256={}, new_sha256={}){partial_note}",
-        plan.plan_sha256, plan.payload.old_sha256, plan.payload.new_sha256
+    let mut correction = Correction::by_sample(
+        name,
+        format!("Multiplicative reweighting scale factor (new / old) keyed by sample; hep-xsec v{VERSION}, kind={kind}, {hashes}{partial_note}"),
+        "Sample name from hep-xsec reweight plan",
+        output_description,
+        items,
     );
-    let corr_desc = format!(
-        "Multiplicative reweighting scale factor (new / old) keyed by sample; hep-xsec v{ver}, kind={kind_label}, plan_sha256={}, old_sha256={}, new_sha256={}{partial_note}",
-        plan.plan_sha256, plan.payload.old_sha256, plan.payload.new_sha256
-    );
-
-    let set = CorrectionSet {
-        schema_version: 2,
-        description: set_desc,
-        corrections: vec![Correction {
-            name: corr_name.to_string(),
-            description: corr_desc,
-            version: 1,
-            inputs: vec![Variable {
-                name: "sample".to_string(),
-                var_type: "string",
-                description: "Sample name from hep-xsec reweight plan".to_string(),
-            }],
-            output: Variable {
-                name: "scale_factor".to_string(),
-                var_type: "real",
-                description: output_desc.to_string(),
-            },
-            data: CategoryNode {
-                nodetype: "category",
-                input: "sample".to_string(),
-                content: items,
-            },
-        }],
-    };
-
-    Ok(serde_json::to_string_pretty(&set)?)
+    correction.output.name = "scale_factor";
+    CorrectionSet::to_json(
+        format!("hep-xsec v{VERSION} reweight scale factors (kind={kind}, {hashes}){partial_note}"),
+        vec![correction],
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ledger::{LedgerSample, LumiWeight, NormLedgerPayload};
+    use crate::lock::LockedPackRef;
     use crate::lock::{LockPayload, LockedSample};
     use crate::reweight::{ReskimReason, ReweightEntry, ReweightKind};
+    use crate::unc::TheoryUnc;
     use crate::unc::{TotalRule, UncComponent};
     use serde_json::Value;
 

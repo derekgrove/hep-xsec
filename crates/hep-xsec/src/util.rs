@@ -38,6 +38,26 @@ pub(crate) fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Optio
     head.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
+/// Join the runs of characters that `keep` accepts with single underscores. Empty if there are none.
+pub(crate) fn sanitize_token(raw: &str, keep: impl Fn(char) -> bool) -> String {
+    let words: Vec<&str> = raw
+        .split(|ch| !keep(ch))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join("_")
+}
+
+/// `base`, or the first free `base_2`, `base_3`, ... when `base` is taken.
+pub(crate) fn unused_name(base: &str, is_taken: impl Fn(&str) -> bool) -> String {
+    let mut name = base.to_string();
+    let mut suffix = 2usize;
+    while is_taken(&name) {
+        name = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    name
+}
+
 /// Map `-0.0` to `0.0` so no output ever prints a negative zero.
 pub(crate) fn normalize_zero(value: f64) -> f64 {
     if value == 0.0 {

@@ -5,6 +5,7 @@ pub mod csv;
 pub mod fig;
 pub mod json;
 pub mod latex;
+mod samples;
 
 pub use bib::{bibtex_cite_key, cited_keys, export_bibtex};
 pub use combine::{

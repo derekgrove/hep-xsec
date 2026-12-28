@@ -3,9 +3,11 @@
 mod build;
 mod explain;
 mod registry;
+mod resolve;
 
 pub use build::{build_lock, lock_strict_checked, LockBuildResult, LockOptions};
 pub use registry::{LookupOutcome, PackRegistry};
+pub(crate) use resolve::SampleNumbers;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -172,7 +174,7 @@ pub struct DeferredRecipe {
 }
 
 impl DeferredRecipe {
-    pub(crate) fn scalars(&self) -> [(&'static str, f64); 4] {
+    fn scalars(&self) -> [(&'static str, f64); 4] {
         [
             ("filter_eff", self.filter_eff),
             ("multiplicity", self.multiplicity),
@@ -183,7 +185,7 @@ impl DeferredRecipe {
 }
 
 /// Check a scalar sample factor: all are positive, and a filter efficiency is at most 1.
-pub(crate) fn check_scalar_factor(field: &'static str, value: f64) -> Result<f64> {
+fn check_scalar_factor(field: &'static str, value: f64) -> Result<f64> {
     let is_positive = value.is_finite() && value > 0.0;
     match field {
         "filter_eff" if !is_positive || value > 1.0 => Err(XsecError::value(
@@ -197,7 +199,7 @@ pub(crate) fn check_scalar_factor(field: &'static str, value: f64) -> Result<f64
 }
 
 /// Check a branching ratio given as a literal number.
-pub(crate) fn check_br_literal(value: f64) -> Result<f64> {
+fn check_br_literal(value: f64) -> Result<f64> {
     if !value.is_finite() || value <= 0.0 || value > 1.0 {
         return Err(XsecError::value(
             "br",

@@ -7,7 +7,6 @@ use std::fmt::Write as _;
 use super::parse::parse_table;
 use super::{TableFormat, TableRow};
 use crate::error::{Result, XsecError};
-use crate::export::json::resolve_off_node_sample;
 use crate::lock::{resolve_pinned_process_strict, LockFile, LockedSample, PackRegistry};
 use crate::sample::BrTerm;
 use crate::unc::{combine_repeated_brs, effective_correlation_key, AsymRel, TheoryUnc, TotalRule};
@@ -265,20 +264,11 @@ struct LockedValue {
 
 impl LockedValue {
     fn resolve(sample: &LockedSample, registry: Option<&PackRegistry>) -> Result<Self> {
-        let is_deferred = sample.xsec_pb.is_none() && !sample.overridden;
-        let resolved = match registry {
-            Some(registry) if is_deferred => resolve_off_node_sample(sample, registry)?,
-            _ => None,
-        };
-        let xsec_pb = sample.xsec_pb.or(resolved.as_ref().map(|r| r.xsec_pb));
-        let unc = sample
-            .unc
-            .as_ref()
-            .or(resolved.as_ref().and_then(|r| r.unc.as_ref()))
-            .filter(|_| xsec_pb.is_some());
+        let numbers = sample.numbers(registry)?;
+        let unc = numbers.as_ref().and_then(|numbers| numbers.unc.as_ref());
         Ok(Self {
-            xsec_pb,
-            unc: unc.map(TheoryUnc::total).transpose()?,
+            unc: unc.map(|unc| unc.total()).transpose()?,
+            xsec_pb: numbers.map(|numbers| numbers.xsec_pb),
             signed: sample.signed,
         })
     }

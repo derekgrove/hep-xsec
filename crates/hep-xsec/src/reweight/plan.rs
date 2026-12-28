@@ -487,8 +487,8 @@ impl SnapshotPair for LockSnapshots<'_> {
         review.check_params(&old.params, &new.params, gained_or_lost_process);
 
         let values = (
-            resolved_xsec_pb(old, self.old_registry)?,
-            resolved_xsec_pb(new, self.new_registry)?,
+            old.numbers(self.old_registry)?.map(|old| old.xsec_pb),
+            new.numbers(self.new_registry)?.map(|new| new.xsec_pb),
         );
         if let (Some(old_pb), Some(new_pb)) = values {
             let usable = review.check_signs(old_pb, new_pb, !old.signed && !new.signed);
@@ -525,17 +525,6 @@ impl SnapshotPair for LockSnapshots<'_> {
             derivation("old", old, old_pb, self.old_lock, self.old_registry),
             derivation("new", new, new_pb, self.new_lock, self.new_registry),
         )
-    }
-}
-
-/// The locked cross section, or the one an off-node sample interpolates to in `registry`.
-fn resolved_xsec_pb(sample: &LockedSample, registry: Option<&PackRegistry>) -> Result<Option<f64>> {
-    match (sample.xsec_pb, registry) {
-        (None, Some(registry)) if !sample.overridden => {
-            let resolved = crate::export::json::resolve_off_node_sample(sample, registry)?;
-            Ok(resolved.map(|resolved| resolved.xsec_pb))
-        }
-        (recorded, _) => Ok(recorded),
     }
 }
 

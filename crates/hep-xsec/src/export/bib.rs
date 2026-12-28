@@ -1,10 +1,13 @@
+//! BibTeX keys and records for the references of locked samples.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use super::latex::escape_bibtex_value;
 use crate::error::{Result, XsecError};
-use crate::export::latex::escape_latex;
 use crate::lock::LockFile;
 use crate::process::SourceEntry;
+use crate::util::{sanitize_token, short_hash, unused_name};
 
 /// Convert a raw reference string into a valid, deterministic BibTeX citation key.
 ///
@@ -13,54 +16,52 @@ use crate::process::SourceEntry;
 /// or punctuation are sanitized deterministically so every `\cite{...}` key in LaTeX
 /// matches its `@...{key, ...}` record 1-to-1.
 pub fn bibtex_cite_key(raw: &str) -> String {
+    let is_key_char =
+        |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, ':' | '-' | '.' | '+' | '/');
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "unknown_source".to_string();
-    }
-    let is_clean = trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.' | b'+' | b'/'));
-    if is_clean {
+    if !trimmed.is_empty() && trimmed.chars().all(|ch| ch == '_' || is_key_char(ch)) {
         return trimmed.to_string();
     }
-    let mut out = String::with_capacity(trimmed.len());
-    let mut prev_underscore = false;
-    for ch in trimmed.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, ':' | '-' | '.' | '+' | '/') {
-            out.push(ch);
-            prev_underscore = false;
-        } else if !prev_underscore && !out.is_empty() {
-            out.push('_');
-            prev_underscore = true;
-        }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    if out.is_empty() {
+    let key = sanitize_token(trimmed, is_key_char);
+    if key.is_empty() {
         "unknown_source".to_string()
     } else {
-        out
+        key
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ResolvedBibIdentity<'a> {
+/// What a raw reference stands for: a source of the lock, or only its own text.
+#[derive(PartialEq)]
+enum Cited<'a> {
     Source(&'a SourceEntry),
     Literal(&'a str),
 }
 
-fn bib_identity<'a>(lock: &'a LockFile, raw: &'a str, base_key: &str) -> ResolvedBibIdentity<'a> {
-    if let Some(src) = lock
-        .payload
-        .sources
-        .get(raw)
-        .or_else(|| lock.payload.sources.get(base_key))
-    {
-        ResolvedBibIdentity::Source(src)
-    } else {
-        ResolvedBibIdentity::Literal(raw)
+impl<'a> Cited<'a> {
+    fn new(lock: &'a LockFile, raw: &'a str, base_key: &str) -> Self {
+        let sources = &lock.payload.sources;
+        let source = sources.get(raw).or_else(|| sources.get(base_key));
+        source.map_or(Self::Literal(raw), Self::Source)
     }
+}
+
+/// The distinct trimmed references of all samples, in order of first use.
+fn distinct_refs(lock: &LockFile) -> Vec<&str> {
+    let mut seen = BTreeSet::new();
+    let samples = lock.payload.samples.values();
+    samples
+        .flat_map(|sample| &sample.refs)
+        .map(|raw| raw.trim())
+        .filter(|raw| !raw.is_empty() && seen.insert(*raw))
+        .collect()
+}
+
+fn group_by_base_key(refs: Vec<&str>) -> BTreeMap<String, Vec<&str>> {
+    let mut by_base: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for raw in refs {
+        by_base.entry(bibtex_cite_key(raw)).or_default().push(raw);
+    }
+    by_base
 }
 
 /// Deterministic mapping from every trimmed raw reference string in `lock` to its final unique
@@ -69,56 +70,29 @@ fn bib_identity<'a>(lock: &'a LockFile, raw: &'a str, base_key: &str) -> Resolve
 /// Identical resolved source entries sharing a base key collapse cleanly to one key; distinct
 /// differing entries whose raw references sanitize to the same base key are disambiguated with
 /// deterministic `_2`, `_3`, ... suffixes instead of silently overwriting one another.
-pub(crate) fn resolve_cite_key_map(lock: &LockFile) -> BTreeMap<String, String> {
-    let mut raw_refs: BTreeSet<&str> = BTreeSet::new();
-    for sample in lock.payload.samples.values() {
-        for r in &sample.refs {
-            let trimmed = r.trim();
-            if !trimmed.is_empty() {
-                raw_refs.insert(trimmed);
-            }
-        }
-    }
-
-    let mut by_base: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for raw in raw_refs {
-        by_base.entry(bibtex_cite_key(raw)).or_default().push(raw);
-    }
-
+pub(crate) fn resolve_cite_key_map(lock: &LockFile) -> BTreeMap<&str, String> {
+    let mut refs = distinct_refs(lock);
+    refs.sort_unstable();
     let mut used_keys: BTreeSet<String> = BTreeSet::new();
-    let mut map: BTreeMap<String, String> = BTreeMap::new();
-
-    for (base_key, raws) in by_base {
-        let mut groups: Vec<(ResolvedBibIdentity<'_>, Vec<&str>)> = Vec::new();
-        for raw in raws {
-            let id = bib_identity(lock, raw, &base_key);
-            if let Some((_, members)) = groups.iter_mut().find(|(existing, _)| *existing == id) {
-                members.push(raw);
-            } else {
-                groups.push((id, vec![raw]));
-            }
-        }
-
-        for (_, members) in groups {
-            let assigned = if used_keys.insert(base_key.clone()) {
-                base_key.clone()
-            } else {
-                let mut suffix = 2usize;
-                loop {
-                    let cand = format!("{base_key}_{suffix}");
-                    if used_keys.insert(cand.clone()) {
-                        break cand;
-                    }
-                    suffix += 1;
+    let mut key_by_ref = BTreeMap::new();
+    for (base_key, refs) in group_by_base_key(refs) {
+        let mut assigned: Vec<(Cited<'_>, String)> = Vec::new();
+        for raw in refs {
+            let cited = Cited::new(lock, raw, &base_key);
+            let known = assigned.iter().find(|(other, _)| *other == cited);
+            let key = match known {
+                Some((_, key)) => key.clone(),
+                None => {
+                    let key = unused_name(&base_key, |key| used_keys.contains(key));
+                    used_keys.insert(key.clone());
+                    assigned.push((cited, key.clone()));
+                    key
                 }
             };
-            for raw in members {
-                map.insert(raw.to_string(), assigned.clone());
-            }
+            key_by_ref.insert(raw, key);
         }
     }
-
-    map
+    key_by_ref
 }
 
 /// Return the deterministic, alphabetically sorted set of BibTeX citation keys referenced
@@ -131,35 +105,16 @@ pub fn cited_keys(lock: &LockFile) -> BTreeSet<String> {
 /// referenced in `lock.payload.samples`, returning an error if two differing references
 /// collide onto the same sanitized BibTeX cite key.
 pub fn export_bibtex_checked(lock: &LockFile) -> Result<String> {
-    let mut by_base: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for sample in lock.payload.samples.values() {
-        for r in &sample.refs {
-            let trimmed = r.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let list = by_base.entry(bibtex_cite_key(trimmed)).or_default();
-            if !list.contains(&trimmed) {
-                list.push(trimmed);
-            }
+    for (base_key, refs) in group_by_base_key(distinct_refs(lock)) {
+        let first = Cited::new(lock, refs[0], &base_key);
+        let mut others = refs.iter().skip(1);
+        if let Some(other) = others.find(|raw| Cited::new(lock, raw, &base_key) != first) {
+            return Err(XsecError::ExportError(format!(
+                "BibTeX cite-key collision on '{base_key}': differing references '{}' and '{other}' sanitize to the same key",
+                refs[0]
+            )));
         }
     }
-
-    for (base_key, raws) in &by_base {
-        if raws.len() <= 1 {
-            continue;
-        }
-        let first_id = bib_identity(lock, raws[0], base_key);
-        for other in &raws[1..] {
-            if bib_identity(lock, other, base_key) != first_id {
-                return Err(XsecError::ExportError(format!(
-                    "BibTeX cite-key collision on '{base_key}': differing references '{}' and '{}' sanitize to the same key",
-                    raws[0], other
-                )));
-            }
-        }
-    }
-
     Ok(export_bibtex(lock))
 }
 
@@ -174,174 +129,83 @@ pub fn export_bibtex_checked(lock: &LockFile) -> Result<String> {
 /// deterministically (matching [`cited_keys`] and `export_table` 1-to-1) rather than
 /// silently overwriting one another.
 pub fn export_bibtex(lock: &LockFile) -> String {
-    let key_map = resolve_cite_key_map(lock);
-    let mut by_cite_key: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for sample in lock.payload.samples.values() {
-        for r in &sample.refs {
-            let trimmed = r.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let key = key_map
-                .get(trimmed)
-                .cloned()
-                .unwrap_or_else(|| bibtex_cite_key(trimmed));
-            let list = by_cite_key.entry(key).or_default();
-            if !list.contains(&trimmed) {
-                list.push(trimmed);
-            }
-        }
+    let key_by_ref = resolve_cite_key_map(lock);
+    let mut refs_by_key: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for raw in distinct_refs(lock) {
+        refs_by_key.entry(&key_by_ref[raw]).or_default().push(raw);
     }
-
-    if by_cite_key.is_empty() {
+    if refs_by_key.is_empty() {
         return String::new();
     }
 
-    let short8: String = lock.lock_sha256.chars().take(8).collect();
-    let mut entries = Vec::with_capacity(by_cite_key.len());
-
-    for (cite_key, raw_refs) in by_cite_key {
-        let matched_source = raw_refs
-            .iter()
-            .find_map(|raw| lock.payload.sources.get(*raw))
-            .or_else(|| lock.payload.sources.get(&cite_key));
-
-        if let Some(src) = matched_source {
-            if let Some(bib) = &src.bibtex {
-                let trimmed_bib = bib.trim();
-                if !trimmed_bib.is_empty() {
-                    entries.push(rewrite_bibtex_key_if_needed(trimmed_bib, &cite_key));
-                    continue;
-                }
-            }
-            entries.push(synthesize_source_misc(&cite_key, src, &short8));
-        } else {
-            let label = raw_refs.first().copied().unwrap_or(cite_key.as_str());
-            entries.push(synthesize_literal_misc(&cite_key, label, &short8));
+    let sources = &lock.payload.sources;
+    let entries = refs_by_key.into_iter().map(|(key, refs)| {
+        let source = refs.iter().find_map(|raw| sources.get(*raw));
+        let source = source.or_else(|| sources.get(key));
+        let recorded = source.and_then(|source| source.bibtex.as_deref());
+        match recorded.map(str::trim).filter(|bibtex| !bibtex.is_empty()) {
+            Some(bibtex) => with_cite_key(bibtex, key),
+            None => misc_entry(key, source, refs[0], short_hash(&lock.lock_sha256)),
         }
-    }
-
-    let mut out = entries.join("\n\n");
+    });
+    let mut out = Vec::from_iter(entries).join("\n\n");
     out.push('\n');
     out
 }
 
-fn rewrite_bibtex_key_if_needed(bibtex: &str, expected_key: &str) -> String {
-    let Some(brace_pos) = bibtex.find('{') else {
-        return bibtex.to_string();
-    };
-    let rest = &bibtex[brace_pos + 1..];
-    let Some(comma_rel) = rest.find(',') else {
-        return bibtex.to_string();
-    };
-    let existing_key = rest[..comma_rel].trim();
-    if existing_key == expected_key {
-        return bibtex.to_string();
+/// Replace the key of a BibTeX record, leaving text without a `@type{key,` start as it is.
+fn with_cite_key(bibtex: &str, key: &str) -> String {
+    let parts = bibtex
+        .split_once('{')
+        .and_then(|(kind, rest)| Some((kind, rest.split_once(',')?)));
+    match parts {
+        Some((kind, (existing, fields))) if existing.trim() != key => {
+            format!("{kind}{{{key},{fields}")
+        }
+        _ => bibtex.to_string(),
     }
-    format!(
-        "{}{{{expected_key}{}",
-        &bibtex[..brace_pos],
-        &rest[comma_rel..]
-    )
 }
 
-fn synthesize_source_misc(cite_key: &str, src: &SourceEntry, short8: &str) -> String {
-    let mut out = String::new();
-    let _ = writeln!(&mut out, "@misc{{{cite_key},");
-    let _ = writeln!(
-        &mut out,
-        "  title = {{{{{}}}}},",
-        escape_bibtex_value(&src.key)
-    );
-    if let Some(doi) = &src.doi {
-        let _ = writeln!(&mut out, "  doi = {{{}}},", escape_bibtex_value(doi));
+/// A `@misc` record from the source's metadata, or only a title when the reference has no source.
+fn misc_entry(key: &str, source: Option<&SourceEntry>, raw: &str, lock_hash: &str) -> String {
+    let title = source.map_or(raw, |source| &source.key);
+    let mut fields = vec![format!("title = {{{{{}}}}}", escape_bibtex_value(title))];
+    if let Some(source) = source {
+        if let Some(doi) = &source.doi {
+            fields.push(format!("doi = {{{}}}", escape_bibtex_value(doi)));
+        }
+        if let Some(arxiv) = &source.arxiv {
+            fields.push(format!("eprint = {{{}}}", escape_bibtex_value(arxiv)));
+            fields.push("archivePrefix = {arXiv}".to_string());
+        }
+        if let Some(url) = source.url.as_ref().or(source.see_also.as_ref()) {
+            fields.push(format!(
+                "howpublished = {{\\url{{{}}}}}",
+                escape_bibtex_url(url)
+            ));
+        }
     }
-    if let Some(arxiv) = &src.arxiv {
-        let _ = writeln!(&mut out, "  eprint = {{{}}},", escape_bibtex_value(arxiv));
-        let _ = writeln!(&mut out, "  archivePrefix = {{arXiv}},");
-    }
-    if let Some(url) = src.url.as_deref().or(src.see_also.as_deref()) {
-        let _ = writeln!(
-            &mut out,
-            "  howpublished = {{\\url{{{}}}}},",
-            escape_bibtex_url(url)
-        );
-    }
-    let _ = writeln!(
-        &mut out,
-        "  note = {{Referenced in hep-xsec lock {short8}}}"
-    );
-    out.push('}');
-    out
+    fields.push(format!(
+        "note = {{Referenced in hep-xsec lock {lock_hash}}}"
+    ));
+    format!("@misc{{{key},\n  {}\n}}", fields.join(",\n  "))
 }
 
-fn synthesize_literal_misc(cite_key: &str, raw_label: &str, short8: &str) -> String {
-    format!(
-        "@misc{{{cite_key},\n  title = {{{{{}}}}},\n  note = {{Referenced in hep-xsec lock {short8}}}\n}}",
-        escape_bibtex_value(raw_label)
-    )
-}
-
+/// Inside `\url{...}` most characters must stay raw so the link works, but BibTeX must not see
+/// unbalanced braces, and TeX must not see a bare `%` or `#`.
 fn escape_bibtex_url(url: &str) -> String {
-    // Inside verbatim `\url{...}`, underscores, ampersands, tildes, etc. must stay raw
-    // so clickable URLs are preserved; percent-encode braces (so BibTeX never sees
-    // unbalanced `{`/`}` tokens) and any non-ASCII UTF-8 bytes, and escape TeX `%`/`#`.
     let mut out = String::with_capacity(url.len());
     for ch in url.chars() {
         match ch {
-            '{' => out.push_str("%7B"),
-            '}' => out.push_str("%7D"),
             '%' => out.push_str("\\%"),
             '#' => out.push_str("\\#"),
             '\n' | '\r' => {}
-            c if !c.is_ascii() => {
-                let mut buf = [0u8; 4];
-                for b in c.encode_utf8(&mut buf).as_bytes() {
-                    let _ = write!(&mut out, "%{:02X}", b);
+            ch if ch.is_ascii() && !matches!(ch, '{' | '}') => out.push(ch),
+            ch => {
+                for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
+                    let _ = write!(out, "%{byte:02X}");
                 }
             }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn escape_bibtex_value(s: &str) -> String {
-    // Escape ASCII LaTeX specials using brace-balanced macros (`\textbraceleft{}` /
-    // `\textbraceright{}` instead of raw `\{`/`\}`, which BibTeX counts as unbalanced
-    // field delimiters), and map all non-ASCII Unicode (including combining accents)
-    // to pure-ASCII balanced `\ensuremath{...}` / `\texttt{U+XXXX}` via `escape_latex`.
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if matches!(
-            chars.peek().copied(),
-            Some('\u{0302}' | '\u{0303}' | '\u{0304}')
-        ) {
-            let comb = chars.next().unwrap();
-            let mut pair = String::with_capacity(8);
-            pair.push(ch);
-            pair.push(comb);
-            out.push_str(&escape_latex(&pair));
-            continue;
-        }
-        match ch {
-            '\\' => out.push_str("\\textbackslash{}"),
-            '{' => out.push_str("\\textbraceleft{}"),
-            '}' => out.push_str("\\textbraceright{}"),
-            '%' => out.push_str("\\%"),
-            '&' => out.push_str("\\&"),
-            '#' => out.push_str("\\#"),
-            '$' => out.push_str("\\$"),
-            '_' => out.push_str("\\_"),
-            '^' => out.push_str("\\textasciicircum{}"),
-            '~' => out.push_str("\\textasciitilde{}"),
-            '\n' | '\r' => out.push(' '),
-            c if !c.is_ascii() => {
-                let mut buf = [0u8; 4];
-                out.push_str(&escape_latex(c.encode_utf8(&mut buf)));
-            }
-            c => out.push(c),
         }
     }
     out

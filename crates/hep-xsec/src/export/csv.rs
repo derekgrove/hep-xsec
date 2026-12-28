@@ -1,111 +1,96 @@
-use std::fmt::Write as _;
+//! Comment-free CSV of locked samples and normalization ledgers.
+
+use std::borrow::Cow;
 
 use crate::error::Result;
-use crate::export::json::{build_export, ExportPayload};
+use crate::export::json::{build_export, ExportFactors};
+use crate::ledger::NormLedger;
 use crate::lock::{LockFile, PackRegistry};
 use crate::util::{csv_f64, csv_field};
 
-const CSV_HEADER: &str = "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs\n";
+const LOCK_HEADER: &str = "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs\n";
+const LEDGER_HEADER: &str = "sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel\n";
 
 /// Export fully resolved exact samples as strictly comment-free RFC-4180 CSV
 /// (directly readable by `RDataFrame::FromCSV` and `pandas`).
 pub fn export_csv(lock: &LockFile) -> Result<String> {
-    let payload = build_export(lock, None)?;
-    Ok(format_csv(&payload))
+    lock_csv(lock, None)
 }
 
 /// Export all samples (including off-node grid samples resolved via `registry`) as comment-free CSV.
 pub fn export_csv_resolved(lock: &LockFile, registry: &PackRegistry) -> Result<String> {
-    let payload = build_export(lock, Some(registry))?;
-    Ok(format_csv(&payload))
+    lock_csv(lock, Some(registry))
 }
 
-/// Export a verified [`crate::ledger::NormLedger`] as comment-free RFC-4180 CSV
-/// (`sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel`).
-pub fn export_ledger_csv(ledger: &crate::ledger::NormLedger) -> Result<String> {
-    ledger.verify_hash()?;
-    let mut out = String::from(
-        "sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel\n",
-    );
-    for s in ledger.payload.samples.values() {
-        let era = s.era.as_deref().or(s.campaign.as_deref()).unwrap_or("");
-        let sum_w2 = s.sum_gen_weights_sq.map(csv_f64).unwrap_or_default();
-        let mc_stat_yield = s.mc_stat_yield.map(csv_f64).unwrap_or_default();
-        let mc_stat_rel = s.mc_stat_rel.map(csv_f64).unwrap_or_default();
-        let _ = writeln!(
+fn lock_csv(lock: &LockFile, registry: Option<&PackRegistry>) -> Result<String> {
+    let mut out = String::from(LOCK_HEADER);
+    for row in build_export(lock, registry)?.samples {
+        let factor = |value: fn(&ExportFactors) -> f64| number(row.factors.as_ref().map(value));
+        let refs = row.refs.join(";");
+        push_row(
             &mut out,
-            "{},{},{},{},{},{},{},{},{},{},{}",
-            csv_field(&s.name),
-            csv_field(era),
-            csv_f64(s.xsec_pb),
-            csv_f64(s.lumi_inv_pb),
-            csv_f64(s.sum_gen_weights),
-            s.n_events_raw,
-            csv_f64(s.lumi_weight.weight()),
-            csv_f64(s.expected_yield),
-            sum_w2,
-            mc_stat_yield,
-            mc_stat_rel,
+            &[
+                csv_field(&row.name),
+                text(row.dataset.as_ref()),
+                number(Some(row.sqrt_s_tev)),
+                number(Some(row.xsec_pb)),
+                text(row.campaign.as_ref()),
+                factor(|factors| factors.sigma_pb),
+                factor(|factors| factors.br),
+                factor(|factors| factors.filter_eff),
+                factor(|factors| factors.multiplicity),
+                factor(|factors| factors.k_factor),
+                factor(|factors| factors.k_ew),
+                number(row.unc_down_rel),
+                number(row.unc_up_rel),
+                text(row.process.as_ref()),
+                text(row.order.as_ref()),
+                number(row.implied_k),
+                row.overridden.to_string().into(),
+                csv_field(&refs),
+            ],
         );
     }
     Ok(out)
 }
 
-fn format_csv(payload: &ExportPayload) -> String {
-    let mut out = String::from(CSV_HEADER);
-    for r in &payload.samples {
-        let ds = r.dataset.as_deref().unwrap_or("");
-        let camp = r.campaign.as_deref().unwrap_or("");
-        let (sigma_pb, br, filter_eff, mult, k_fac, k_ew) = match &r.factors {
-            Some(f) => (
-                csv_f64(f.sigma_pb),
-                csv_f64(f.br),
-                csv_f64(f.filter_eff),
-                csv_f64(f.multiplicity),
-                csv_f64(f.k_factor),
-                csv_f64(f.k_ew),
-            ),
-            None => (
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ),
-        };
-        let dn = r.unc_down_rel.map(csv_f64).unwrap_or_default();
-        let up = r.unc_up_rel.map(csv_f64).unwrap_or_default();
-        let proc = r.process.as_deref().unwrap_or("");
-        let ord = r.order.as_deref().unwrap_or("");
-        let ik = r.implied_k.map(csv_f64).unwrap_or_default();
-        let ov = if r.overridden { "true" } else { "false" };
-        let refs = r.refs.join(";");
-
-        let _ = writeln!(
+/// Export a verified [`crate::ledger::NormLedger`] as comment-free RFC-4180 CSV
+/// (`sample,era,xsec_pb,lumi_inv_pb,sum_gen_weights,n_events_raw,lumi_weight,expected_yield,sum_gen_weights_sq,mc_stat_yield,mc_stat_rel`).
+pub fn export_ledger_csv(ledger: &NormLedger) -> Result<String> {
+    ledger.verify_hash()?;
+    let mut out = String::from(LEDGER_HEADER);
+    for sample in ledger.payload.samples.values() {
+        push_row(
             &mut out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            csv_field(&r.name),
-            csv_field(ds),
-            csv_f64(r.sqrt_s_tev),
-            csv_f64(r.xsec_pb),
-            csv_field(camp),
-            sigma_pb,
-            br,
-            filter_eff,
-            mult,
-            k_fac,
-            k_ew,
-            dn,
-            up,
-            csv_field(proc),
-            csv_field(ord),
-            ik,
-            ov,
-            csv_field(&refs),
+            &[
+                csv_field(&sample.name),
+                text(sample.era.as_ref().or(sample.campaign.as_ref())),
+                number(Some(sample.xsec_pb)),
+                number(Some(sample.lumi_inv_pb)),
+                number(Some(sample.sum_gen_weights)),
+                sample.n_events_raw.to_string().into(),
+                number(Some(sample.lumi_weight.weight())),
+                number(Some(sample.expected_yield)),
+                number(sample.sum_gen_weights_sq),
+                number(sample.mc_stat_yield),
+                number(sample.mc_stat_rel),
+            ],
         );
     }
-    out
+    Ok(out)
+}
+
+fn number(value: Option<f64>) -> Cow<'static, str> {
+    value.map(csv_f64).unwrap_or_default().into()
+}
+
+fn text(value: Option<&String>) -> Cow<'_, str> {
+    csv_field(value.map_or("", String::as_str))
+}
+
+fn push_row(out: &mut String, fields: &[Cow<'_, str>]) {
+    out.push_str(&fields.join(","));
+    out.push('\n');
 }
 
 #[cfg(test)]

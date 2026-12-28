@@ -1,5 +1,6 @@
 //! Compiles a ledger manifest and a verified lock into a [`NormLedger`].
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
@@ -8,7 +9,6 @@ use super::{
     NormLedger, NormLedgerPayload, YieldShift, LEDGER_SCHEMA,
 };
 use crate::error::{Result, XsecError};
-use crate::export::json::resolve_off_node_sample;
 use crate::lint::{LintReport, LintRule};
 use crate::lock::{LockFile, LockedSample, PackRegistry};
 use crate::process::SqrtSGeV;
@@ -175,22 +175,14 @@ impl<'a> LedgerBuilder<'a> {
 
     /// The locked cross section, or the interpolated one for an off-node sample.
     fn resolve_xsec(&self, locked: &LockedSample, name: &str) -> Result<(f64, Option<TheoryUnc>)> {
-        if let Some(xsec_pb) = locked.xsec_pb {
-            return Ok((xsec_pb, locked.unc.clone()));
+        if let Some(numbers) = locked.numbers(self.registry)? {
+            return Ok((numbers.xsec_pb, numbers.unc.map(Cow::into_owned)));
         }
-        let Some(registry) = self.registry else {
-            return invalid_sample(
-                name,
-                "is an off-node deferred sample; a PackRegistry is required to resolve its cross section",
-            );
+        let reason = match self.registry {
+            None => "is an off-node deferred sample; a PackRegistry is required to resolve its cross section",
+            Some(_) => "has no resolvable cross section in lockfile or registry",
         };
-        let Some(resolved) = resolve_off_node_sample(locked, registry)? else {
-            return invalid_sample(
-                name,
-                "has no resolvable cross section in lockfile or registry",
-            );
-        };
-        Ok((resolved.xsec_pb, locked.unc.clone().or(resolved.unc)))
+        invalid_sample(name, reason)
     }
 
     /// The era named by the ledger entry, else the era named like the locked campaign, else the

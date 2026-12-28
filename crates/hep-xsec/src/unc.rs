@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::{Result, XsecError};
 use crate::provenance::{Derivation, UncDerivation};
 use crate::units::{CrossSection, XsecUnit};
+use crate::util::{sanitize_token, unused_name};
 
 /// Asymmetric relative uncertainty with non-negative magnitudes.
 ///
@@ -524,17 +525,6 @@ fn merge_pdf_alphas(
     UncComponent::new(down, up, pdf.correlation.filter(|_| agreed))
 }
 
-/// `base`, or the first free `base_2`, `base_3`, ... when `base` is already a component name.
-fn unused_component_name(components: &BTreeMap<String, UncComponent>, base: String) -> String {
-    let mut name = base.clone();
-    let mut suffix = 2usize;
-    while components.contains_key(&name) {
-        name = format!("{base}_{suffix}");
-        suffix += 1;
-    }
-    name
-}
-
 /// Combine normalized terms into one record relative to `|total_pb|`.
 ///
 /// The combination rule survives when it still reproduces the exact total:
@@ -656,7 +646,7 @@ fn combine_component(
         } else {
             name.to_string()
         };
-        let key = unused_component_name(components, key);
+        let key = unused_name(&key, |key| components.contains_key(key));
         let shift = shift.abs();
         let comp = UncComponent::new(
             shift.down / total_pb,
@@ -667,7 +657,8 @@ fn combine_component(
     }
     if let Some(sum_sq) = untagged {
         let key = if components.contains_key(name) {
-            unused_component_name(components, format!("{name}__untagged"))
+            let untagged = format!("{name}__untagged");
+            unused_name(&untagged, |key| components.contains_key(key))
         } else {
             name.to_string()
         };
@@ -792,22 +783,11 @@ impl<'a> UncFactor<'a> {
 
 /// Sanitize an arbitrary correlation key or identifier into a Combine / `correctionlib`-safe ASCII token.
 pub fn sanitize_nuisance_token(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_underscore = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_underscore = false;
-        } else if !prev_underscore && !out.is_empty() {
-            out.push('_');
-            prev_underscore = true;
-        }
-    }
-    let trimmed = out.trim_matches('_');
-    match trimmed.chars().next() {
+    let token = sanitize_token(raw, |ch| ch.is_ascii_alphanumeric());
+    match token.chars().next() {
         None => "nuis".to_string(),
-        Some(first) if first.is_ascii_alphabetic() => trimmed.to_string(),
-        Some(_) => format!("n_{trimmed}"),
+        Some(first) if first.is_ascii_alphabetic() => token,
+        Some(_) => format!("n_{token}"),
     }
 }
 

@@ -10,14 +10,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use super::samples::{ledger_samples, lock_samples, ExportSample, NuisanceNames};
 use crate::error::{Result, XsecError};
-use crate::export::json::resolve_off_node_sample;
 use crate::ledger::NormLedger;
 use crate::lock::{LockFile, PackRegistry};
 use crate::unc::{
-    effective_nuisance_components, nuisance_name_from_correlation_key, sample_nuisance_name,
-    AsymRel, PyhfNormSys, TheoryUnc, TotalRule,
+    canonical_pack_slug, effective_nuisance_components, nuisance_name_from_correlation_key,
+    sample_nuisance_name, AsymRel, EffectiveNuisance, PyhfNormSys, TotalRule,
 };
+use crate::util::{sanitize_token, unused_name};
 
 /// Combination-compatible nuisance parameter naming convention for Combine / `pyhf` export.
 #[non_exhaustive]
@@ -162,231 +163,180 @@ pub struct CombineExport {
 
 /// Sanitize a string into a valid Combine identifier matching `[A-Za-z0-9_]+`.
 fn sanitize_combine_ident(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut prev_us = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch);
-            prev_us = false;
-        } else if !prev_us && !out.is_empty() {
-            out.push('_');
-            prev_us = true;
-        }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    if out.is_empty() {
+    let ident = sanitize_token(raw, |ch| ch.is_ascii_alphanumeric());
+    if ident.is_empty() {
         "xsec".to_string()
     } else {
-        out
+        ident
     }
 }
 
-fn group_name_for_component(component_kind: &str) -> String {
-    match component_kind {
-        "scale" => "theory_scale".to_string(),
-        "pdf" => "theory_pdf".to_string(),
-        "alphas" => "theory_alphas".to_string(),
-        "pdf_alphas" => "theory_pdf_alphas".to_string(),
-        "m_top" | "mtop" => "theory_mtop".to_string(),
-        other if other.starts_with("br_") => "theory_br".to_string(),
-        other => format!("theory_{}", sanitize_combine_ident(other)),
+fn is_combine_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.chars().any(char::is_whitespace)
+        && !token.contains('#')
+        && !token.starts_with("--")
+}
+
+fn validate_combine_token(field: &str, token: &str) -> Result<()> {
+    if is_combine_token(token) {
+        return Ok(());
     }
+    Err(XsecError::ExportError(format!(
+        "invalid Combine {field} token '{token}': must be non-empty, whitespace-free, without '#' or leading '--'"
+    )))
 }
 
-struct NuisanceAccum {
-    correlation_tags: BTreeSet<String>,
-    component_kinds: BTreeSet<String>,
-    /// Accumulated `(down, up)` relative magnitudes per sample (linearly combined if the same
-    /// correlation key or unified nuisance appears on two components within the same sample).
-    rel_effects: BTreeMap<String, (f64, f64)>,
+fn is_plain_integer(token: &str) -> bool {
+    token.parse::<i64>().is_ok()
 }
 
-struct SampleCombineInput<'a> {
-    name: &'a str,
-    era: Option<&'a str>,
-    process: Option<&'a str>,
-    rate: f64,
-    unc: Option<&'a TheoryUnc>,
-    refs: &'a [String],
-}
-
-fn sanitize_process_label(raw_name: &str) -> String {
-    if raw_name.trim().is_empty()
-        || raw_name.trim() != raw_name
-        || raw_name.chars().any(char::is_whitespace)
-        || raw_name.contains('#')
-        || raw_name.starts_with("--")
-        || raw_name.parse::<i64>().is_ok()
-    {
-        let clean = sanitize_combine_ident(raw_name);
-        if clean.parse::<i64>().is_ok() {
-            format!("proc_{clean}")
-        } else {
-            clean
-        }
+/// The process name a sample is mapped to, else its own name made safe for a datacard.
+fn process_label(sample: &str, process_map: &BTreeMap<String, String>) -> String {
+    if let Some(mapped) = process_map.get(sample) {
+        return mapped.clone();
+    }
+    if is_combine_token(sample) && !is_plain_integer(sample) {
+        return sample.to_string();
+    }
+    let ident = sanitize_combine_ident(sample);
+    if is_plain_integer(&ident) {
+        format!("proc_{ident}")
     } else {
-        raw_name.to_string()
+        ident
     }
 }
 
-fn format_era_bin(bin_prefix: &str, sample_name: &str, raw_era: Option<&str>) -> Result<String> {
-    let era = raw_era
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            XsecError::ExportError(format!(
-                "era_bins requires every sample to declare an 'era' or 'campaign', but sample '{sample_name}' has neither"
-            ))
-        })?;
-    if !era.chars().any(|c| c.is_ascii_alphanumeric()) {
+fn era_bin(bin_prefix: &str, sample: &ExportSample<'_>) -> Result<String> {
+    let name = sample.name;
+    let era = sample.era.unwrap_or_default().trim();
+    if era.is_empty() {
         return Err(XsecError::ExportError(format!(
-            "sample '{sample_name}' has era/campaign '{era}' with no alphanumeric characters for Combine bin naming"
+            "era_bins requires every sample to declare an 'era' or 'campaign', but sample '{name}' has neither"
         )));
     }
-    let sanitized_era = sanitize_combine_ident(era);
-    let bin = if bin_prefix.is_empty() {
-        if sanitized_era
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_digit)
-        {
-            format!("era_{sanitized_era}")
-        } else {
-            sanitized_era
-        }
+    if !era.contains(|ch: char| ch.is_ascii_alphanumeric()) {
+        return Err(XsecError::ExportError(format!(
+            "sample '{name}' has era/campaign '{era}' with no alphanumeric characters for Combine bin naming"
+        )));
+    }
+    let era = sanitize_combine_ident(era);
+    Ok(if !bin_prefix.is_empty() {
+        format!("{bin_prefix}_{era}")
+    } else if era.starts_with(|ch: char| ch.is_ascii_digit()) {
+        format!("era_{era}")
     } else {
-        validate_combine_token("bin_name", bin_prefix)?;
-        format!("{bin_prefix}_{sanitized_era}")
-    };
-    validate_combine_token("bin", &bin)?;
-    Ok(bin)
+        era
+    })
 }
 
-fn preset_pdf4lhc15_name(sample_process: Option<&str>) -> &'static str {
-    let slug = sample_process
-        .and_then(crate::unc::canonical_pack_slug)
-        .map(|(_, s)| s)
-        .or(sample_process)
-        .map(str::to_ascii_lowercase);
-    match slug.as_deref() {
-        Some("ggf" | "ggzh" | "bbh") => "pdf_Higgs_gg",
-        Some("vbf" | "wh" | "wph" | "wmh" | "zh") => "pdf_Higgs_qqbar",
-        Some("tth" | "th_tchan" | "th_schan" | "twh") => "pdf_Higgs_ttH",
-        _ => "pdf_Higgs",
+/// Columns keyed by `(bin, process)`, each cell holding at most one sample.
+type ColumnCells = BTreeMap<(String, String), CombineColumn>;
+
+/// Add a column; `clash` completes the error for a cell that is already taken.
+fn insert_column(
+    cells: &mut ColumnCells,
+    column: CombineColumn,
+    clash: fn(&CombineColumn) -> String,
+) -> Result<()> {
+    let key = (column.bin.clone(), column.process.clone());
+    if let Some(previous) = cells.get(&key) {
+        return Err(XsecError::ExportError(format!(
+            "duplicate Combine (bin, process) collision ('{}', '{}'): samples '{}' and '{}' both {}",
+            column.bin,
+            column.process,
+            previous.sample,
+            column.sample,
+            clash(&column)
+        )));
     }
+    cells.insert(key, column);
+    Ok(())
 }
 
-fn preset_pdf4lhc21_name(sample_process: Option<&str>) -> &'static str {
-    let slug = sample_process
-        .and_then(crate::unc::canonical_pack_slug)
-        .map(|(_, s)| s)
-        .or(sample_process)
-        .map(str::to_ascii_lowercase);
-    match slug.as_deref() {
-        Some("single_top_tchan" | "single_top_tw") => "pdf_qg",
-        Some("single_top_schan") => "pdf_qqbar",
-        Some("ttbar" | "ttz" | "ttz_mt_scan") => "pdf_gg",
-        _ => "pdf_gg",
-    }
+fn maps_to_same_process(column: &CombineColumn) -> String {
+    format!(
+        "map to process '{}' in bin '{}'",
+        column.process, column.bin
+    )
 }
 
+/// The LHCHWG combination name for a correlation key, where the preset uses one.
 fn preset_nuisance_name(
     preset: NuisancePreset,
-    raw_tag: &str,
-    sample_process: Option<&str>,
+    key: &str,
+    process: Option<&str>,
 ) -> Option<&'static str> {
-    match preset {
-        NuisancePreset::Default => None,
-        NuisancePreset::CmsRun3 | NuisancePreset::Lhchwg => {
-            let direct = match raw_tag {
-                "higgs_ggf_thu" => Some("QCDscale_ggH"),
-                "higgs_vbf_scale" | "higgs_vbf_thu" => Some("QCDscale_qqH"),
-                "higgs_wh_scale" | "higgs_wh_thu" | "higgs_zh_scale" | "higgs_zh_thu" => {
-                    Some("QCDscale_VH")
-                }
-                "higgs_ggzh_scale" | "higgs_ggzh_thu" => Some("QCDscale_ggZH"),
-                "higgs_tth_scale" | "higgs_tth_thu" => Some("QCDscale_ttH"),
-                "higgs_th_tchan_scale" | "higgs_th_tchan_thu" => Some("QCDscale_tHq"),
-                "higgs_th_schan_scale" | "higgs_th_schan_thu" => Some("QCDscale_tHq_schan"),
-                "higgs_twh_scale" | "higgs_twh_thu" => Some("QCDscale_tHW"),
-                "higgs_bbh_thu" => Some("QCDscale_bbH"),
-                "higgs_bbh_mb" => Some("mb_bbH"),
-                "top_ttbar_scale" => Some("QCDscale_ttbar"),
-                "top_single_tchan_scale" => Some("QCDscale_singletop_tchan"),
-                "top_single_schan_scale" => Some("QCDscale_singletop_schan"),
-                "top_single_tw_scale" => Some("QCDscale_singletop_tW"),
-                "top_ttz_scale" => Some("QCDscale_ttZ"),
-                "top_ttw_scale" => Some("QCDscale_ttW"),
-                "top_tttt_scale" => Some("QCDscale_tttt"),
-                "pdf_Higgs_gg" => Some("pdf_Higgs_gg"),
-                "pdf_Higgs_qqbar" => Some("pdf_Higgs_qqbar"),
-                "pdf_Higgs_ttH" => Some("pdf_Higgs_ttH"),
-                "pdf4lhc21" => Some(preset_pdf4lhc21_name(sample_process)),
-                "alphas" => Some("alpha_s"),
-                "m_top" => Some("mtop"),
-                "nnpdf31_luxqed" => Some("pdf_qqbar"),
-                "pdf4lhc15" => Some(preset_pdf4lhc15_name(sample_process)),
-                _ => None,
-            };
-            if direct.is_some() {
-                return direct;
-            }
-            let br_slug = raw_tag.strip_prefix("lhc-higgs-wg:").unwrap_or(raw_tag);
-            match br_slug {
-                "br_h_to_bb" => Some("BR_hbb"),
-                "br_h_to_tautau" => Some("BR_htt"),
-                "br_h_to_mumu" => Some("BR_hmm"),
-                "br_h_to_gamgam" => Some("BR_hgg"),
-                "br_h_to_zgam" => Some("BR_hzg"),
-                "br_h_to_ww" => Some("BR_hww"),
-                "br_h_to_zz" | "br_h_to_4l" | "br_h_to_4e" | "br_h_to_2e2mu" | "br_h_to_4l_emt" => {
-                    Some("BR_hzz")
-                }
-                _ => None,
-            }
-        }
+    if preset == NuisancePreset::Default {
+        return None;
     }
+    let branching_ratio = key
+        .strip_prefix("lhc-higgs-wg:")
+        .filter(|slug| slug.starts_with("br_h_to_"));
+    let name = match branching_ratio.unwrap_or(key) {
+        "higgs_ggf_thu" => "QCDscale_ggH",
+        "higgs_vbf_scale" | "higgs_vbf_thu" => "QCDscale_qqH",
+        "higgs_wh_scale" | "higgs_wh_thu" | "higgs_zh_scale" | "higgs_zh_thu" => "QCDscale_VH",
+        "higgs_ggzh_scale" | "higgs_ggzh_thu" => "QCDscale_ggZH",
+        "higgs_tth_scale" | "higgs_tth_thu" => "QCDscale_ttH",
+        "higgs_th_tchan_scale" | "higgs_th_tchan_thu" => "QCDscale_tHq",
+        "higgs_th_schan_scale" | "higgs_th_schan_thu" => "QCDscale_tHq_schan",
+        "higgs_twh_scale" | "higgs_twh_thu" => "QCDscale_tHW",
+        "higgs_bbh_thu" => "QCDscale_bbH",
+        "higgs_bbh_mb" => "mb_bbH",
+        "top_ttbar_scale" => "QCDscale_ttbar",
+        "top_single_tchan_scale" => "QCDscale_singletop_tchan",
+        "top_single_schan_scale" => "QCDscale_singletop_schan",
+        "top_single_tw_scale" => "QCDscale_singletop_tW",
+        "top_ttz_scale" => "QCDscale_ttZ",
+        "top_ttw_scale" => "QCDscale_ttW",
+        "top_tttt_scale" => "QCDscale_tttt",
+        "pdf_Higgs_gg" => "pdf_Higgs_gg",
+        "pdf_Higgs_qqbar" => "pdf_Higgs_qqbar",
+        "pdf_Higgs_ttH" => "pdf_Higgs_ttH",
+        "pdf4lhc15" => match process_slug(process).as_deref() {
+            Some("ggf" | "ggzh" | "bbh") => "pdf_Higgs_gg",
+            Some("vbf" | "wh" | "wph" | "wmh" | "zh") => "pdf_Higgs_qqbar",
+            Some("tth" | "th_tchan" | "th_schan" | "twh") => "pdf_Higgs_ttH",
+            _ => "pdf_Higgs",
+        },
+        "pdf4lhc21" => match process_slug(process).as_deref() {
+            Some("single_top_tchan" | "single_top_tw") => "pdf_qg",
+            Some("single_top_schan") => "pdf_qqbar",
+            _ => "pdf_gg",
+        },
+        "alphas" => "alpha_s",
+        "m_top" => "mtop",
+        "nnpdf31_luxqed" => "pdf_qqbar",
+        "br_h_to_bb" => "BR_hbb",
+        "br_h_to_tautau" => "BR_htt",
+        "br_h_to_mumu" => "BR_hmm",
+        "br_h_to_gamgam" => "BR_hgg",
+        "br_h_to_zgam" => "BR_hzg",
+        "br_h_to_ww" => "BR_hww",
+        "br_h_to_zz" | "br_h_to_4l" | "br_h_to_4e" | "br_h_to_2e2mu" | "br_h_to_4l_emt" => "BR_hzz",
+        _ => return None,
+    };
+    Some(name)
 }
 
-fn allocate_unmapped_name(
-    base_name: String,
-    owner_key: &str,
-    owner_to_name: &mut BTreeMap<String, String>,
-    name_to_owner: &mut BTreeMap<String, String>,
-) -> String {
-    if let Some(existing) = owner_to_name.get(owner_key) {
-        return existing.clone();
-    }
-    let assigned = if !name_to_owner.contains_key(&base_name) {
-        base_name
-    } else {
-        let mut suffix = 2usize;
-        loop {
-            let cand = format!("{base_name}_{suffix}");
-            if !name_to_owner.contains_key(&cand) {
-                break cand;
-            }
-            suffix += 1;
-        }
-    };
-    owner_to_name.insert(owner_key.to_string(), assigned.clone());
-    name_to_owner.insert(assigned.clone(), owner_key.to_string());
-    assigned
+fn process_slug(process: Option<&str>) -> Option<String> {
+    let process = process?;
+    let slug = canonical_pack_slug(process).map_or(process, |(_, slug)| slug);
+    Some(slug.to_ascii_lowercase())
 }
 
 fn validate_process_map(process_map: &BTreeMap<String, String>) -> Result<()> {
-    for (sample_key, mapped_proc) in process_map {
-        if sample_key.trim().is_empty() {
+    for (sample, process) in process_map {
+        if sample.trim().is_empty() {
             return Err(XsecError::ExportError(
                 "process_map sample key must be non-empty".to_string(),
             ));
         }
-        validate_combine_token("process_map target", mapped_proc)?;
-        if mapped_proc.parse::<i64>().is_ok() {
+        validate_combine_token("process_map target", process)?;
+        if is_plain_integer(process) {
             return Err(XsecError::ExportError(format!(
-                "invalid Combine process_map target '{mapped_proc}' for sample '{sample_key}': process name must not be a plain integer"
+                "invalid Combine process_map target '{process}' for sample '{sample}': process name must not be a plain integer"
             )));
         }
     }
@@ -394,8 +344,8 @@ fn validate_process_map(process_map: &BTreeMap<String, String>) -> Result<()> {
 }
 
 fn validate_nuisance_rename(nuisance_rename: &BTreeMap<String, String>) -> Result<()> {
-    for (old_key, new_name) in nuisance_rename {
-        if old_key.trim().is_empty() {
+    for (old_name, new_name) in nuisance_rename {
+        if old_name.trim().is_empty() {
             return Err(XsecError::ExportError(
                 "nuisance_rename source key must be non-empty".to_string(),
             ));
@@ -405,11 +355,132 @@ fn validate_nuisance_rename(nuisance_rename: &BTreeMap<String, String>) -> Resul
     Ok(())
 }
 
+/// Contributions gathered for one nuisance across samples.
+#[derive(Default)]
+struct NuisanceAccum {
+    correlation_tags: BTreeSet<String>,
+    component_kinds: BTreeSet<String>,
+    /// Relative `(down, up)` per sample. Components of one sample that share a nuisance are fully
+    /// correlated, so they add linearly.
+    rel_effects: BTreeMap<String, (f64, f64)>,
+}
+
+/// Collects nuisances by the name that the options give each contribution.
+struct NuisanceCollector<'a> {
+    opts: &'a CombineOptions,
+    names: NuisanceNames,
+    by_name: BTreeMap<String, NuisanceAccum>,
+}
+
+impl NuisanceCollector<'_> {
+    fn add(&mut self, sample: &ExportSample<'_>, eff: EffectiveNuisance) -> Result<()> {
+        // Reject a down shift of 100% or more before it is added to anything.
+        AsymRel::new(eff.down_rel, eff.up_rel)?.to_combine_lnn()?;
+
+        let key = eff
+            .correlation_key
+            .as_deref()
+            .filter(|_| self.opts.use_correlation_tags);
+        let default_name = match key {
+            Some(key) => nuisance_name_from_correlation_key(key),
+            None => sample_nuisance_name(sample.name, &eff.component_name),
+        };
+        let preset_name = key
+            .and_then(|key| preset_nuisance_name(self.opts.nuisance_preset, key, sample.process));
+        // The presets split one PDF set by production mode, which then correlates only within a mode.
+        let tag = match (key, preset_name) {
+            (Some("pdf4lhc15" | "pdf4lhc21"), Some(split_name)) => Some(split_name),
+            _ => key,
+        };
+
+        let rename = &self.opts.nuisance_rename;
+        let renamed = [preset_name, Some(default_name.as_str()), key, tag]
+            .into_iter()
+            .flatten()
+            .find_map(|name| rename.get(name));
+        // Renames and presets merge nuisances on purpose; default names must stay distinct.
+        let name = if let Some(name) = renamed {
+            name.clone()
+        } else if let Some(name) = preset_name {
+            name.to_string()
+        } else {
+            let owner = match tag {
+                Some(tag) => format!("tag:{tag}"),
+                None => format!("sample:{}\0comp:{}", sample.name, eff.component_name),
+            };
+            self.names.assign(Some(&owner), &default_name)
+        };
+
+        let accum = self.by_name.entry(name).or_default();
+        accum.correlation_tags.extend(tag.map(str::to_string));
+        let kind = eff.component_name.split("__").next().unwrap_or_default();
+        accum.component_kinds.insert(kind.to_string());
+        let (down, up) = accum
+            .rel_effects
+            .entry(sample.name.to_string())
+            .or_insert((0.0, 0.0));
+        *down += eff.down_rel;
+        *up += eff.up_rel;
+        Ok(())
+    }
+}
+
+impl NuisanceAccum {
+    fn finish(self, name: String) -> Result<CombineNuisance> {
+        let component_kind = self.component_kind();
+        let correlation_tag = if self.correlation_tags.len() > 1 {
+            Some(name.clone())
+        } else {
+            self.correlation_tags.into_iter().next()
+        };
+        let mut effects = BTreeMap::new();
+        let mut pyhf_normsys = BTreeMap::new();
+        for (sample, (down, up)) in self.rel_effects {
+            let rel = AsymRel::new(down, up)?;
+            effects.insert(sample.clone(), rel.to_combine_lnn()?);
+            pyhf_normsys.insert(sample, rel.to_pyhf_normsys()?);
+        }
+        Ok(CombineNuisance {
+            name,
+            distribution: "lnN".to_string(),
+            correlation_tag,
+            component_kind,
+            effects,
+            pyhf_normsys,
+        })
+    }
+
+    /// The kind covering all merged components, or the first one when no kind covers them.
+    fn component_kind(&self) -> String {
+        const COVERING_KINDS: [(&str, &[&str]); 3] = [
+            ("pdf_alphas", &["pdf", "alphas", "pdf_alphas"]),
+            ("thu", &["thu", "pdf_th", "scale"]),
+            ("scale", &["scale", "pdf_th"]),
+        ];
+        let kinds = &self.component_kinds;
+        let covering = COVERING_KINDS.iter().find(|(kind, covered)| {
+            kinds.contains(*kind) && kinds.iter().all(|kind| covered.contains(&kind.as_str()))
+        });
+        match covering {
+            Some((kind, _)) => (*kind).to_string(),
+            None => kinds.first().cloned().unwrap_or_default(),
+        }
+    }
+}
+
+fn group_name_for_component(component_kind: &str) -> String {
+    match component_kind {
+        "m_top" => "theory_mtop".to_string(),
+        kind if kind.starts_with("br_") => "theory_br".to_string(),
+        kind => format!("theory_{}", sanitize_combine_ident(kind)),
+    }
+}
+
 fn build_combine_core(
-    lock_sha256: String,
-    ledger_sha256: Option<String>,
+    lock_sha256: &str,
+    ledger_sha256: Option<&str>,
     rates_kind: &str,
-    samples: &[SampleCombineInput<'_>],
+    samples: &[ExportSample<'_>],
     opts: &CombineOptions,
 ) -> Result<CombineExport> {
     if samples.is_empty() {
@@ -417,263 +488,87 @@ fn build_combine_core(
             "cannot build Combine export with zero samples".to_string(),
         ));
     }
-
     validate_process_map(&opts.process_map)?;
     validate_nuisance_rename(&opts.nuisance_rename)?;
     if !opts.era_bins || !opts.bin_name.is_empty() {
         validate_combine_token("bin_name", &opts.bin_name)?;
     }
 
-    let populate_columns = opts.era_bins || !opts.process_map.is_empty();
-    let mut columns: Vec<CombineColumn> = Vec::new();
-    let mut seen_bin_proc: BTreeMap<(String, String), String> = BTreeMap::new();
-
+    let has_columns = opts.era_bins || !opts.process_map.is_empty();
+    let mut cells = ColumnCells::new();
     let mut rates = BTreeMap::new();
-    let mut ref_set = BTreeSet::new();
-    let mut accums: BTreeMap<String, NuisanceAccum> = BTreeMap::new();
-    let mut owner_to_name: BTreeMap<String, String> = BTreeMap::new();
-    let mut name_to_owner: BTreeMap<String, String> = BTreeMap::new();
-
-    for s in samples {
-        if !s.rate.is_finite() || s.rate <= 0.0 {
+    let mut refs = BTreeSet::new();
+    let mut collector = NuisanceCollector {
+        opts,
+        names: NuisanceNames::default(),
+        by_name: BTreeMap::new(),
+    };
+    for sample in samples {
+        let (name, rate) = (sample.name, sample.value);
+        if !rate.is_finite() || rate <= 0.0 {
             return Err(XsecError::ExportError(format!(
-                "sample '{}' has non-positive or non-finite rate {} ({rates_kind}); Combine lnN requires strictly positive rates",
-                s.name, s.rate
+                "sample '{name}' has non-positive or non-finite rate {rate} ({rates_kind}); Combine lnN requires strictly positive rates"
             )));
         }
-        rates.insert(s.name.to_string(), s.rate);
-
-        if populate_columns {
-            let bin = if opts.era_bins {
-                format_era_bin(&opts.bin_name, s.name, s.era)?
-            } else {
-                opts.bin_name.clone()
+        rates.insert(name.to_string(), rate);
+        if has_columns {
+            let column = CombineColumn {
+                sample: name.to_string(),
+                bin: if opts.era_bins {
+                    era_bin(&opts.bin_name, sample)?
+                } else {
+                    opts.bin_name.clone()
+                },
+                process: process_label(name, &opts.process_map),
+                rate,
             };
-            let process = match opts.process_map.get(s.name) {
-                Some(mapped) => mapped.clone(),
-                None => sanitize_process_label(s.name),
-            };
-            validate_combine_token("process", &process)?;
-            if let Some(prev_sample) =
-                seen_bin_proc.insert((bin.clone(), process.clone()), s.name.to_string())
-            {
-                return Err(XsecError::ExportError(format!(
-                    "duplicate Combine (bin, process) collision ('{bin}', '{process}'): samples '{prev_sample}' and '{}' both map to process '{process}' in bin '{bin}'",
-                    s.name
-                )));
-            }
-            columns.push(CombineColumn {
-                sample: s.name.to_string(),
-                bin,
-                process,
-                rate: s.rate,
-            });
+            insert_column(&mut cells, column, maps_to_same_process)?;
         }
+        let cited = sample.refs.iter().map(|reference| reference.trim());
+        refs.extend(cited.filter(|reference| !reference.is_empty()));
 
-        for r in s.refs {
-            let trimmed = r.trim();
-            if !trimmed.is_empty() {
-                ref_set.insert(trimmed.to_string());
-            }
-        }
-
-        let Some(unc) = s.unc else {
+        let Some(unc) = &sample.unc else {
             continue;
         };
         unc.validate()?;
-
-        if !opts.include_total_fallback
-            && unc.total_rule == TotalRule::Given
-            && unc.components.is_empty()
-        {
+        let has_only_total = unc.total_rule == TotalRule::Given && unc.components.is_empty();
+        if has_only_total && !opts.include_total_fallback {
             continue;
         }
-
-        let effs = effective_nuisance_components(s.process, unc)?;
-        for eff in effs {
-            if eff.down_rel == 0.0 && eff.up_rel == 0.0 {
-                continue;
+        for eff in effective_nuisance_components(sample.process, unc)? {
+            if eff.down_rel != 0.0 || eff.up_rel != 0.0 {
+                collector.add(sample, eff)?;
             }
-            // Validate individually first so down >= 1.0 immediately reports a crisp error.
-            let _ = AsymRel::new(eff.down_rel, eff.up_rel)?.to_combine_lnn()?;
-
-            let raw_corr = if opts.use_correlation_tags {
-                eff.correlation_key
-            } else {
-                None
-            };
-            let default_name = match &raw_corr {
-                Some(key) => nuisance_name_from_correlation_key(key),
-                None => sample_nuisance_name(s.name, &eff.component_name),
-            };
-
-            let preset_name = raw_corr
-                .as_deref()
-                .and_then(|tag| preset_nuisance_name(opts.nuisance_preset, tag, s.process));
-
-            let effective_corr_tag: Option<String> = match (raw_corr.as_deref(), preset_name) {
-                (Some("pdf4lhc15" | "pdf4lhc21"), Some(split_name)) => Some(split_name.to_string()),
-                (Some(tag), _) => Some(tag.to_string()),
-                (None, _) => None,
-            };
-
-            let pre_rename_name = preset_name
-                .map(str::to_string)
-                .unwrap_or_else(|| default_name.clone());
-
-            let explicit_rename = opts
-                .nuisance_rename
-                .get(&pre_rename_name)
-                .or_else(|| opts.nuisance_rename.get(&default_name))
-                .or_else(|| {
-                    raw_corr
-                        .as_deref()
-                        .and_then(|rk| opts.nuisance_rename.get(rk))
-                })
-                .or_else(|| {
-                    effective_corr_tag
-                        .as_deref()
-                        .and_then(|ek| opts.nuisance_rename.get(ek))
-                });
-
-            let nuis_name = if let Some(renamed) = explicit_rename {
-                // Explicit user renames unify intentionally onto the requested name.
-                renamed.clone()
-            } else if let Some(mapped) = preset_name {
-                // Preset mappings unify intentionally onto the canonical preset name
-                // (e.g. higgs_wh_scale + higgs_zh_scale -> QCDscale_VH).
-                mapped.to_string()
-            } else {
-                let owner_key = match &effective_corr_tag {
-                    Some(tag) => format!("tag:{tag}"),
-                    None => format!("sample:{}\0comp:{}", s.name, eff.component_name),
-                };
-                allocate_unmapped_name(
-                    default_name,
-                    &owner_key,
-                    &mut owner_to_name,
-                    &mut name_to_owner,
-                )
-            };
-
-            let entry = accums.entry(nuis_name).or_insert_with(|| NuisanceAccum {
-                correlation_tags: BTreeSet::new(),
-                component_kinds: BTreeSet::new(),
-                rel_effects: BTreeMap::new(),
-            });
-            if let Some(tag) = effective_corr_tag {
-                entry.correlation_tags.insert(tag);
-            }
-            let base_kind = eff
-                .component_name
-                .split("__")
-                .next()
-                .unwrap_or(&eff.component_name)
-                .to_string();
-            entry.component_kinds.insert(base_kind);
-            entry
-                .rel_effects
-                .entry(s.name.to_string())
-                .and_modify(|(d, u)| {
-                    // Two components sharing the exact same correlation key or unified nuisance
-                    // on the same sample are 100% correlated and add linearly.
-                    *d += eff.down_rel;
-                    *u += eff.up_rel;
-                })
-                .or_insert((eff.down_rel, eff.up_rel));
         }
     }
 
-    if populate_columns {
-        columns.sort_by(|a, b| a.bin.cmp(&b.bin).then_with(|| a.process.cmp(&b.process)));
-    }
-
-    let mut nuisances = Vec::with_capacity(accums.len());
-    let mut group_sets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-
-    for (name, acc) in accums {
-        let correlation_tag = match acc.correlation_tags.len() {
-            0 => None,
-            1 => acc.correlation_tags.into_iter().next(),
-            _ => Some(name.clone()),
-        };
-
-        let component_kind = if acc.component_kinds.len() == 1 {
-            acc.component_kinds.into_iter().next().unwrap()
-        } else if acc.component_kinds.contains("pdf_alphas")
-            && acc
-                .component_kinds
-                .iter()
-                .all(|k| matches!(k.as_str(), "pdf" | "alphas" | "pdf_alphas"))
-        {
-            "pdf_alphas".to_string()
-        } else if acc.component_kinds.contains("thu")
-            && acc
-                .component_kinds
-                .iter()
-                .all(|k| matches!(k.as_str(), "thu" | "pdf_th" | "scale"))
-        {
-            "thu".to_string()
-        } else if acc.component_kinds.contains("scale")
-            && acc
-                .component_kinds
-                .iter()
-                .all(|k| matches!(k.as_str(), "scale" | "pdf_th"))
-        {
-            "scale".to_string()
-        } else {
-            acc.component_kinds
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| "other".to_string())
-        };
-
-        let mut effects = BTreeMap::new();
-        let mut pyhf_normsys = BTreeMap::new();
-        for (sample_name, (dn, up)) in acc.rel_effects {
-            let rel = AsymRel::new(dn, up)?;
-            let lnn = rel.to_combine_lnn()?;
-            let normsys = rel.to_pyhf_normsys()?;
-            effects.insert(sample_name.clone(), lnn);
-            pyhf_normsys.insert(sample_name, normsys);
-        }
-
-        let kind_group = group_name_for_component(&component_kind);
-        group_sets
-            .entry(kind_group)
-            .or_default()
-            .insert(name.clone());
-        group_sets
-            .entry("theory_xsec".to_string())
-            .or_default()
-            .insert(name.clone());
-
-        nuisances.push(CombineNuisance {
-            name,
-            distribution: "lnN".to_string(),
-            correlation_tag,
-            component_kind,
-            effects,
-            pyhf_normsys,
-        });
-    }
-
-    let groups: BTreeMap<String, Vec<String>> = group_sets
+    let nuisances = collector
+        .by_name
         .into_iter()
-        .filter(|(_, members)| !members.is_empty())
-        .map(|(k, members)| (k, members.into_iter().collect()))
+        .map(|(name, accum)| accum.finish(name))
+        .collect::<Result<Vec<_>>>()?;
+    let mut groups: BTreeMap<String, BTreeSet<&String>> = BTreeMap::new();
+    for nuisance in &nuisances {
+        let kind_group = group_name_for_component(&nuisance.component_kind);
+        for group in [kind_group, "theory_xsec".to_string()] {
+            groups.entry(group).or_default().insert(&nuisance.name);
+        }
+    }
+    let groups = groups
+        .into_iter()
+        .map(|(group, members)| (group, members.into_iter().cloned().collect()))
         .collect();
 
     Ok(CombineExport {
         schema: "xsec-combine/0".to_string(),
-        lock_sha256,
-        ledger_sha256,
+        lock_sha256: lock_sha256.to_string(),
+        ledger_sha256: ledger_sha256.map(str::to_string),
         rates_kind: rates_kind.to_string(),
         rates,
-        columns,
+        columns: cells.into_values().collect(),
         nuisances,
         groups,
-        refs: ref_set.into_iter().collect(),
+        refs: refs.into_iter().map(str::to_string).collect(),
     })
 }
 
@@ -682,157 +577,26 @@ pub fn build_combine_from_lock(
     registry: Option<&PackRegistry>,
     opts: &CombineOptions,
 ) -> Result<CombineExport> {
-    lock.verify_hash()?;
-    if let Some(reg) = registry {
-        lock.verify_lock_packs(reg)?;
-    }
-
-    struct OwnedCombineSample {
-        name: String,
-        era: Option<String>,
-        process: Option<String>,
-        rate: f64,
-        unc: Option<TheoryUnc>,
-        refs: Vec<String>,
-    }
-
-    let mut owned: Vec<OwnedCombineSample> = Vec::with_capacity(lock.payload.samples.len());
-
-    for (name, sample) in &lock.payload.samples {
-        let (xsec_pb, unc) = if let Some(xs) = sample.xsec_pb {
-            (xs, sample.unc.clone())
-        } else if !sample.overridden {
-            let Some(reg) = registry else {
-                return Err(XsecError::ExportError(format!(
-                    "sample '{name}' is deferred off-node; a PackRegistry is required to evaluate deferred off-node samples for Combine export"
-                )));
-            };
-            let Some(resolved) = resolve_off_node_sample(sample, reg)? else {
-                return Err(XsecError::ExportError(format!(
-                    "deferred sample '{name}' could not be resolved against the provided PackRegistry"
-                )));
-            };
-            (resolved.xsec_pb, sample.unc.clone().or(resolved.unc))
-        } else {
-            return Err(XsecError::ExportError(format!(
-                "overridden sample '{name}' is missing xsec_pb"
-            )));
-        };
-        owned.push(OwnedCombineSample {
-            name: name.clone(),
-            era: sample.campaign.clone(),
-            process: sample.process.clone(),
-            rate: xsec_pb,
-            unc,
-            refs: sample.refs.clone(),
-        });
-    }
-
-    let inputs: Vec<SampleCombineInput<'_>> = owned
-        .iter()
-        .map(|s| SampleCombineInput {
-            name: s.name.as_str(),
-            era: s.era.as_deref(),
-            process: s.process.as_deref(),
-            rate: s.rate,
-            unc: s.unc.as_ref(),
-            refs: s.refs.as_slice(),
-        })
-        .collect();
-
-    build_combine_core(lock.lock_sha256.clone(), None, "xsec_pb", &inputs, opts)
+    let samples = lock_samples(lock, registry, "Combine")?;
+    build_combine_core(&lock.lock_sha256, None, "xsec_pb", &samples, opts)
 }
 
 pub fn build_combine_from_ledger(
     ledger: &NormLedger,
     opts: &CombineOptions,
 ) -> Result<CombineExport> {
-    ledger.verify_hash()?;
-    let inputs: Vec<SampleCombineInput<'_>> = ledger
-        .payload
-        .samples
-        .iter()
-        .map(|(name, sample)| {
-            let era = sample
-                .era
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    sample
-                        .campaign
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                });
-            SampleCombineInput {
-                name: name.as_str(),
-                era,
-                process: sample.process.as_deref(),
-                rate: sample.expected_yield,
-                unc: sample.unc.as_ref(),
-                refs: sample.refs.as_slice(),
-            }
-        })
-        .collect();
-
+    let samples = ledger_samples(ledger, |sample| sample.expected_yield)?;
     build_combine_core(
-        ledger.payload.lock_sha256.clone(),
-        Some(ledger.ledger_sha256.clone()),
+        &ledger.payload.lock_sha256,
+        Some(&ledger.ledger_sha256),
         "expected_yield",
-        &inputs,
+        &samples,
         opts,
     )
 }
 
 pub fn export_combine_json(export: &CombineExport) -> Result<String> {
     Ok(serde_json::to_string_pretty(export)?)
-}
-
-fn validate_combine_token(field: &str, token: &str) -> Result<()> {
-    let trimmed = token.trim();
-    if trimmed.is_empty()
-        || trimmed != token
-        || token.chars().any(char::is_whitespace)
-        || token.contains('#')
-        || token.starts_with("--")
-    {
-        return Err(XsecError::ExportError(format!(
-            "invalid Combine {field} token '{token}': must be non-empty, whitespace-free, without '#' or leading '--'"
-        )));
-    }
-    Ok(())
-}
-
-fn format_datacard_rate(rate: f64) -> String {
-    let r = if rate == 0.0 { 0.0 } else { rate };
-    let abs = r.abs();
-    if abs > 0.0 && !(1.0e-6..1.0e12).contains(&abs) {
-        format!("{r:e}")
-    } else {
-        format!("{r}")
-    }
-}
-
-fn format_datacard_lnn(kappa_down: f64, kappa_up: f64) -> Result<String> {
-    if !kappa_down.is_finite() || kappa_down <= 0.0 || !kappa_up.is_finite() || kappa_up <= 0.0 {
-        return Err(XsecError::InvalidUncertainty(format!(
-            "Combine lnN kappas must be finite and > 0 (got {kappa_down}/{kappa_up})"
-        )));
-    }
-    if kappa_down < 1.0e-6 || kappa_up < 1.0e-6 {
-        return Err(XsecError::InvalidUncertainty(format!(
-            "Combine lnN kappas must be >= 1e-6 to avoid zero underflow in datacard text (got {kappa_down}/{kappa_up})"
-        )));
-    }
-    // In Combine, a single number `k` means `(1/k, k)`, NOT `(1-d, 1+d)`.
-    // Emit explicit asymmetric `kappa_down/kappa_up` whenever `(1/kappa_up - kappa_down).abs() > 1e-9`
-    // so zero silent symmetrization or reciprocal distortion ever occurs.
-    if (1.0 / kappa_up - kappa_down).abs() <= 1e-9 {
-        Ok(format!("{kappa_up:.6}"))
-    } else {
-        Ok(format!("{kappa_down:.6}/{kappa_up:.6}"))
-    }
 }
 
 /// Render a CMS Combine / `hep-combine` text datacard with exact asymmetric `k_down/k_up` `lnN`
@@ -852,363 +616,312 @@ pub fn export_combine_datacard(export: &CombineExport, opts: &CombineOptions) ->
                 .to_string(),
         ));
     }
+    let columns = datacard_columns(export, opts)?;
+    let process_ids = process_ids(&columns, &opts.signal_processes)?;
 
-    // Resolve ordered `(bin, process)` columns.
-    let mut columns: Vec<CombineColumn> = Vec::new();
-    if !export.columns.is_empty() {
-        let mut seen_bin_proc: BTreeMap<(String, String), String> = BTreeMap::new();
-        for col in &export.columns {
-            validate_combine_token("bin", &col.bin)?;
-            validate_combine_token("process", &col.process)?;
-            if col.process.parse::<i64>().is_ok() {
-                return Err(XsecError::ExportError(format!(
-                    "invalid Combine process token '{}' for sample '{}': process name must not be a plain integer",
-                    col.process, col.sample
-                )));
-            }
-            if !col.rate.is_finite() || col.rate <= 0.0 {
-                return Err(XsecError::ExportError(format!(
-                    "process '{}' (sample '{}') has non-positive or non-finite rate {}; Combine datacard requires strictly positive rates",
-                    col.process, col.sample, col.rate
-                )));
-            }
-            if let Some(prev) =
-                seen_bin_proc.insert((col.bin.clone(), col.process.clone()), col.sample.clone())
-            {
-                return Err(XsecError::ExportError(format!(
-                    "duplicate Combine (bin, process) collision ('{}', '{}'): samples '{}' and '{}' both occupy the same cell",
-                    col.bin, col.process, prev, col.sample
-                )));
-            }
-            columns.push(col.clone());
-        }
-        columns.sort_by(|a, b| a.bin.cmp(&b.bin).then_with(|| a.process.cmp(&b.process)));
-    } else {
-        if opts.era_bins {
-            return Err(XsecError::ExportError(
-                "era_bins datacard export requires a CombineExport built with era_bins = true (columns is empty)"
-                    .to_string(),
-            ));
-        }
-        validate_combine_token("bin_name", &opts.bin_name)?;
-        validate_process_map(&opts.process_map)?;
-
-        if !opts.process_map.is_empty() {
-            let mut seen_bin_proc: BTreeMap<(String, String), String> = BTreeMap::new();
-            for (raw_name, &rate) in &export.rates {
-                if !rate.is_finite() || rate <= 0.0 {
-                    return Err(XsecError::ExportError(format!(
-                        "process '{raw_name}' has non-positive or non-finite rate {rate}; Combine datacard requires strictly positive rates"
-                    )));
-                }
-                let proc_label = match opts.process_map.get(raw_name) {
-                    Some(mapped) => mapped.clone(),
-                    None => sanitize_process_label(raw_name),
-                };
-                validate_combine_token("process", &proc_label)?;
-                if let Some(prev) = seen_bin_proc.insert(
-                    (opts.bin_name.clone(), proc_label.clone()),
-                    raw_name.clone(),
-                ) {
-                    return Err(XsecError::ExportError(format!(
-                        "duplicate Combine (bin, process) collision ('{}', '{}'): samples '{}' and '{}' both map to process '{}' in bin '{}'",
-                        opts.bin_name, proc_label, prev, raw_name, proc_label, opts.bin_name
-                    )));
-                }
-                columns.push(CombineColumn {
-                    sample: raw_name.clone(),
-                    bin: opts.bin_name.clone(),
-                    process: proc_label,
-                    rate,
-                });
-            }
-            columns.sort_by(|a, b| a.bin.cmp(&b.bin).then_with(|| a.process.cmp(&b.process)));
-        } else {
-            // Standard single-bin mode: sanitize only if a sample name would violate Combine syntax.
-            let mut used_labels: BTreeSet<String> = BTreeSet::new();
-            for (raw_name, &rate) in &export.rates {
-                if !rate.is_finite() || rate <= 0.0 {
-                    return Err(XsecError::ExportError(format!(
-                        "process '{raw_name}' has non-positive or non-finite rate {rate}; Combine datacard requires strictly positive rates"
-                    )));
-                }
-                let mut label = sanitize_process_label(raw_name);
-                if !used_labels.insert(label.clone()) {
-                    let base = label.clone();
-                    let mut idx = 2usize;
-                    loop {
-                        let cand = format!("{base}_{idx}");
-                        if used_labels.insert(cand.clone()) {
-                            label = cand;
-                            break;
-                        }
-                        idx += 1;
-                    }
-                }
-                columns.push(CombineColumn {
-                    sample: raw_name.clone(),
-                    bin: opts.bin_name.clone(),
-                    process: label,
-                    rate,
-                });
-            }
-        }
+    let mut rate_rows: Vec<(&str, Vec<String>)> = vec![
+        ("bin", columns.iter().map(|col| col.bin.clone()).collect()),
+        (
+            "process",
+            columns.iter().map(|col| col.process.clone()).collect(),
+        ),
+    ];
+    if !opts.nuisance_only {
+        let ids = columns
+            .iter()
+            .map(|col| process_ids[col.process.as_str()].to_string());
+        rate_rows.push(("process", ids.collect()));
+        let rates = columns.iter().map(|col| format_datacard_rate(col.rate));
+        rate_rows.push(("rate", rates.collect()));
+    }
+    let mut nuisance_rows: Vec<(&CombineNuisance, Vec<String>)> = Vec::new();
+    for nuisance in &export.nuisances {
+        validate_combine_token("nuisance name", &nuisance.name)?;
+        validate_combine_token("nuisance distribution", &nuisance.distribution)?;
+        let cells = columns
+            .iter()
+            .map(|col| match nuisance.effects.get(&col.sample) {
+                Some(&(kappa_down, kappa_up)) => format_datacard_lnn(kappa_down, kappa_up),
+                None => Ok("-".to_string()),
+            });
+        nuisance_rows.push((nuisance, cells.collect::<Result<_>>()?));
     }
 
-    let distinct_bins: Vec<&str> = columns
+    let names = nuisance_rows
         .iter()
-        .map(|c| c.bin.as_str())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let distinct_processes: Vec<&str> = columns
+        .map(|(nuisance, _)| nuisance.name.len());
+    let name_width = names.fold("observation".len(), usize::max);
+    let distributions = nuisance_rows
         .iter()
-        .map(|c| c.process.as_str())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-
-    // Assign process IDs (`<= 0` for signal, `>= 1` for background), assigning the exact same
-    // integer process ID to identical process names across distinct bins.
-    let proc_id_strs: Vec<String> = if !opts.nuisance_only || !opts.signal_processes.is_empty() {
-        let sig_set: BTreeSet<&str> = opts.signal_processes.iter().map(String::as_str).collect();
-        let mut signal_proc_names: BTreeSet<&str> = BTreeSet::new();
-        let mut matched_signals: BTreeSet<&str> = BTreeSet::new();
-        for col in &columns {
-            let match_sample = sig_set.contains(col.sample.as_str());
-            let match_proc = sig_set.contains(col.process.as_str());
-            if match_sample {
-                matched_signals.insert(col.sample.as_str());
-            }
-            if match_proc {
-                matched_signals.insert(col.process.as_str());
-            }
-            if match_sample || match_proc {
-                signal_proc_names.insert(col.process.as_str());
-            }
+        .map(|(nuisance, _)| nuisance.distribution.len());
+    let dist_width = distributions.fold("lnN".len(), usize::max);
+    let label_width = name_width + 2 + dist_width;
+    let all_cells = rate_rows.iter().map(|(_, cells)| cells);
+    let all_cells = all_cells.chain(nuisance_rows.iter().map(|(_, cells)| cells));
+    let mut widths = vec![0; columns.len()];
+    for cells in all_cells {
+        for (width, cell) in widths.iter_mut().zip(cells) {
+            *width = cell.len().max(*width);
         }
-        let unmatched: Vec<&str> = sig_set
-            .iter()
-            .copied()
-            .filter(|s| !matched_signals.contains(s))
-            .collect();
-        if !unmatched.is_empty() {
+    }
+    let total_width = label_width + widths.iter().map(|width| width + 2).sum::<usize>();
+    let separator = "-".repeat(total_width.max(40));
+
+    let mut out = datacard_header(export, &columns, opts.nuisance_only);
+    if !opts.nuisance_only {
+        let bins: BTreeSet<&str> = columns.iter().map(|col| col.bin.as_str()).collect();
+        let _ = writeln!(out, "imax {} number of channels", bins.len());
+        let _ = writeln!(out, "jmax {} number of backgrounds", process_ids.len() - 1);
+        let _ = writeln!(out, "kmax * number of nuisance parameters");
+        let _ = writeln!(out, "{separator}");
+
+        let bin_widths: Vec<usize> = bins.iter().map(|bin| bin.len().max("-1".len())).collect();
+        let observation_width = "observation".len();
+        write_row(&mut out, "bin", observation_width, &bins, &bin_widths);
+        let observations = vec!["-1"; bins.len()];
+        write_row(
+            &mut out,
+            "observation",
+            observation_width,
+            &observations,
+            &bin_widths,
+        );
+        let _ = writeln!(out, "{separator}");
+
+        for (label, cells) in &rate_rows {
+            write_row(&mut out, label, label_width, cells, &widths);
+        }
+        let _ = writeln!(out, "{separator}");
+    }
+    for (nuisance, cells) in &nuisance_rows {
+        let label = format!("{:<name_width$}  {}", nuisance.name, nuisance.distribution);
+        write_row(&mut out, &label, label_width, cells, &widths);
+    }
+
+    let mut groups = export
+        .groups
+        .iter()
+        .filter(|(_, members)| !members.is_empty())
+        .peekable();
+    if groups.peek().is_some() {
+        let _ = writeln!(out, "{separator}");
+    }
+    for (group, members) in groups {
+        validate_combine_token("group name", group)?;
+        for member in members {
+            validate_combine_token("group member", member)?;
+        }
+        let _ = writeln!(out, "{group} group = {}", members.join(" "));
+    }
+    Ok(out)
+}
+
+/// The columns recorded in the export, else one column per sample in a single bin.
+fn datacard_columns(export: &CombineExport, opts: &CombineOptions) -> Result<Vec<CombineColumn>> {
+    let mut cells = ColumnCells::new();
+    if !export.columns.is_empty() {
+        for column in &export.columns {
+            let CombineColumn {
+                sample,
+                bin,
+                process,
+                rate,
+            } = column;
+            validate_combine_token("bin", bin)?;
+            validate_combine_token("process", process)?;
+            if is_plain_integer(process) {
+                return Err(XsecError::ExportError(format!(
+                    "invalid Combine process token '{process}' for sample '{sample}': process name must not be a plain integer"
+                )));
+            }
+            if !rate.is_finite() || *rate <= 0.0 {
+                return Err(XsecError::ExportError(format!(
+                    "process '{process}' (sample '{sample}') has non-positive or non-finite rate {rate}; Combine datacard requires strictly positive rates"
+                )));
+            }
+            insert_column(&mut cells, column.clone(), |_| {
+                "occupy the same cell".to_string()
+            })?;
+        }
+        return Ok(cells.into_values().collect());
+    }
+
+    if opts.era_bins {
+        return Err(XsecError::ExportError(
+            "era_bins datacard export requires a CombineExport built with era_bins = true (columns is empty)"
+                .to_string(),
+        ));
+    }
+    validate_combine_token("bin_name", &opts.bin_name)?;
+    validate_process_map(&opts.process_map)?;
+    let sample_columns = export.rates.iter().map(|(sample, &rate)| {
+        if !rate.is_finite() || rate <= 0.0 {
             return Err(XsecError::ExportError(format!(
-                "configured signal_processes contains unknown process name(s) {unmatched:?} not present in the Combine export"
+                "process '{sample}' has non-positive or non-finite rate {rate}; Combine datacard requires strictly positive rates"
             )));
         }
-
-        let mut proc_id_map: BTreeMap<&str, i64> = BTreeMap::new();
-        let mut next_sig = 0i64;
-        let mut next_bkg = 1i64;
-        for &proc_name in &distinct_processes {
-            if signal_proc_names.contains(proc_name) {
-                proc_id_map.insert(proc_name, next_sig);
-                next_sig -= 1;
-            } else {
-                proc_id_map.insert(proc_name, next_bkg);
-                next_bkg += 1;
-            }
-        }
-        columns
-            .iter()
-            .map(|c| proc_id_map[c.process.as_str()].to_string())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let proc_rates: Vec<String> = columns
-        .iter()
-        .map(|c| format_datacard_rate(c.rate))
-        .collect();
-
-    // Prepare nuisance rows and compute column widths for clean aligned output.
-    let mut nuis_rows: Vec<(String, String, Vec<String>)> =
-        Vec::with_capacity(export.nuisances.len());
-    for nuis in &export.nuisances {
-        validate_combine_token("nuisance name", &nuis.name)?;
-        validate_combine_token("nuisance distribution", &nuis.distribution)?;
-        let mut cells = Vec::with_capacity(columns.len());
-        for col in &columns {
-            if let Some(&(kd, ku)) = nuis.effects.get(&col.sample) {
-                cells.push(format_datacard_lnn(kd, ku)?);
-            } else {
-                cells.push("-".to_string());
-            }
-        }
-        nuis_rows.push((nuis.name.clone(), nuis.distribution.clone(), cells));
-    }
-
-    let name_width = nuis_rows
-        .iter()
-        .map(|(n, _, _)| n.len())
-        .max()
-        .unwrap_or(0)
-        .max("observation".len());
-    let dist_width = nuis_rows
-        .iter()
-        .map(|(_, d, _)| d.len())
-        .max()
-        .unwrap_or(3)
-        .max(3);
-
-    let mut col_widths: Vec<usize> = columns
-        .iter()
-        .enumerate()
-        .map(|(i, col)| {
-            let mut w = col.bin.len().max(col.process.len());
-            if !opts.nuisance_only {
-                w = w.max(proc_id_strs[i].len()).max(proc_rates[i].len());
-            }
-            w
+        Ok(CombineColumn {
+            sample: sample.clone(),
+            bin: opts.bin_name.clone(),
+            process: process_label(sample, &opts.process_map),
+            rate,
         })
-        .collect();
-    for (_, _, cells) in &nuis_rows {
-        for (i, cell) in cells.iter().enumerate() {
-            col_widths[i] = col_widths[i].max(cell.len());
+    });
+    if !opts.process_map.is_empty() {
+        for column in sample_columns {
+            insert_column(&mut cells, column?, maps_to_same_process)?;
+        }
+        return Ok(cells.into_values().collect());
+    }
+    // Without a process map, samples whose sanitized names clash are told apart by a suffix.
+    let mut used = BTreeSet::new();
+    sample_columns
+        .map(|column| {
+            let mut column = column?;
+            column.process = unused_name(&column.process, |name| used.contains(name));
+            used.insert(column.process.clone());
+            Ok(column)
+        })
+        .collect()
+}
+
+/// One ID per process, shared by all its bins: `<= 0` for signal and `>= 1` for background.
+fn process_ids<'a>(
+    columns: &'a [CombineColumn],
+    signal_processes: &[String],
+) -> Result<BTreeMap<&'a str, i64>> {
+    let signals: BTreeSet<&str> = signal_processes.iter().map(String::as_str).collect();
+    let mut unmatched = signals.clone();
+    let mut is_signal: BTreeMap<&str, bool> = BTreeMap::new();
+    for column in columns {
+        for name in [column.sample.as_str(), column.process.as_str()] {
+            unmatched.remove(name);
+            *is_signal.entry(&column.process).or_default() |= signals.contains(name);
         }
     }
+    if !unmatched.is_empty() {
+        let unmatched = Vec::from_iter(unmatched);
+        return Err(XsecError::ExportError(format!(
+            "configured signal_processes contains unknown process name(s) {unmatched:?} not present in the Combine export"
+        )));
+    }
+    let mut ids = BTreeMap::new();
+    let (mut signal_id, mut background_id) = (0, 1);
+    for (process, is_signal) in is_signal {
+        if is_signal {
+            ids.insert(process, signal_id);
+            signal_id -= 1;
+        } else {
+            ids.insert(process, background_id);
+            background_id += 1;
+        }
+    }
+    Ok(ids)
+}
 
-    let prefix_width = name_width + 2 + dist_width;
-    let total_width = prefix_width + col_widths.iter().map(|w| w + 2).sum::<usize>();
-    let sep = "-".repeat(total_width.max(40));
-
-    let mut out = String::new();
-    let _ = writeln!(
-        &mut out,
-        "# Generated by hep-xsec (schema: {})",
-        export.schema
+/// Provenance comments, and notes on samples whose correlations need attention.
+fn datacard_header(
+    export: &CombineExport,
+    columns: &[CombineColumn],
+    list_columns: bool,
+) -> String {
+    let nuisances = &export.nuisances;
+    let mut out = format!(
+        "# Generated by hep-xsec (schema: {})\n# lock_sha256: {}\n",
+        export.schema, export.lock_sha256
     );
-    let _ = writeln!(&mut out, "# lock_sha256: {}", export.lock_sha256);
-    if let Some(lsha) = &export.ledger_sha256 {
-        let _ = writeln!(&mut out, "# ledger_sha256: {lsha}");
+    if let Some(ledger_sha256) = &export.ledger_sha256 {
+        let _ = writeln!(out, "# ledger_sha256: {ledger_sha256}");
     }
-    let _ = writeln!(&mut out, "# rates_kind: {}", export.rates_kind);
+    let _ = writeln!(out, "# rates_kind: {}", export.rates_kind);
     if !export.refs.is_empty() {
-        let _ = writeln!(&mut out, "# refs: {}", export.refs.join(", "));
+        let _ = writeln!(out, "# refs: {}", export.refs.join(", "));
     }
-    if opts.nuisance_only {
-        let col_labels: Vec<String> = columns
+    if list_columns {
+        let labels: Vec<String> = columns
             .iter()
-            .map(|c| format!("({},{})", c.bin, c.process))
+            .map(|col| format!("({},{})", col.bin, col.process))
             .collect();
-        let _ = writeln!(&mut out, "# columns: {}", col_labels.join(" "));
+        let _ = writeln!(out, "# columns: {}", labels.join(" "));
     }
-    let samples_without_unc: Vec<&str> = columns
+
+    let with_unc: BTreeSet<&String> = nuisances
         .iter()
-        .filter(|c| {
-            !export
-                .nuisances
-                .iter()
-                .any(|n| n.effects.contains_key(&c.sample))
-        })
-        .map(|c| c.sample.as_str())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
+        .flat_map(|nuis| nuis.effects.keys())
         .collect();
-    if !samples_without_unc.is_empty() {
+    let all_samples: BTreeSet<&String> = columns.iter().map(|col| &col.sample).collect();
+    let without_unc: Vec<&str> = all_samples
+        .difference(&with_unc)
+        .map(|name| name.as_str())
+        .collect();
+    if !without_unc.is_empty() {
         let _ = writeln!(
-            &mut out,
+            out,
             "# Samples without theory uncertainties: {}",
-            samples_without_unc.join(", ")
+            without_unc.join(", ")
         );
     }
-    let shares_pdf4lhc15 = export.nuisances.iter().any(|n| {
-        (n.correlation_tag.as_deref() == Some("pdf4lhc15") || n.name == "xsec_pdf4lhc15")
-            && n.effects.len() > 1
+    let shares_pdf4lhc15 = nuisances.iter().any(|nuis| {
+        (nuis.correlation_tag.as_deref() == Some("pdf4lhc15") || nuis.name == "xsec_pdf4lhc15")
+            && nuis.effects.len() > 1
     });
     if shares_pdf4lhc15 {
-        let _ = writeln!(
-            &mut out,
-            "# Note: xsec_pdf4lhc15 is shared across gg and qqbar Higgs production modes in yr4/interim-2024 (use lhc-higgs-wg@r5-2026 or --nuisance-preset cms-run3|lhchwg to split gg/qqbar/ttH PDFs)."
-        );
+        out.push_str("# Note: xsec_pdf4lhc15 is shared across gg and qqbar Higgs production modes in yr4/interim-2024 (use lhc-higgs-wg@r5-2026 or --nuisance-preset cms-run3|lhchwg to split gg/qqbar/ttH PDFs).\n");
     }
-    let legacy_residual_samples: Vec<&str> = export
-        .nuisances
+    let legacy: BTreeSet<&str> = nuisances
         .iter()
-        .filter(|n| n.component_kind == "residual")
-        .flat_map(|n| n.effects.keys().map(String::as_str))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
+        .filter(|nuis| nuis.component_kind == "residual")
+        .flat_map(|nuis| nuis.effects.keys().map(String::as_str))
         .collect();
-    if !legacy_residual_samples.is_empty() {
+    if !legacy.is_empty() {
+        let legacy = Vec::from_iter(legacy);
         let _ = writeln!(
-            &mut out,
+            out,
             "# Warning: sample(s) [{}] use legacy v0.1.0 residual uncertainty decomposition (BR/scale nuisances may be decorrelated); re-lock with hep-xsec >= 0.2.0 to restore full per-component correlations.",
-            legacy_residual_samples.join(", ")
+            legacy.join(", ")
         );
     }
+    out
+}
 
-    if !opts.nuisance_only {
-        let _ = writeln!(&mut out, "imax {} number of channels", distinct_bins.len());
-        let _ = writeln!(
-            &mut out,
-            "jmax {} number of backgrounds",
-            distinct_processes.len() - 1
-        );
-        let _ = writeln!(&mut out, "kmax * number of nuisance parameters");
-        let _ = writeln!(&mut out, "{sep}");
-
-        let obs_label_w = "observation".len();
-        let obs_col_ws: Vec<usize> = distinct_bins.iter().map(|b| b.len().max(2)).collect();
-        let _ = write!(&mut out, "{:<obs_label_w$}", "bin");
-        for (b, &w) in distinct_bins.iter().zip(obs_col_ws.iter()) {
-            let _ = write!(&mut out, "  {b:>w$}");
-        }
-        out.push('\n');
-        let _ = write!(&mut out, "{:<obs_label_w$}", "observation");
-        for &w in &obs_col_ws {
-            let _ = write!(&mut out, "  {:>w$}", "-1");
-        }
-        out.push('\n');
-        let _ = writeln!(&mut out, "{sep}");
-
-        let write_rate_row = |buf: &mut String, key: &str, vals: &[&str]| {
-            let _ = write!(buf, "{key:<prefix_width$}");
-            for (val, &w) in vals.iter().zip(col_widths.iter()) {
-                let _ = write!(buf, "  {val:>w$}");
-            }
-            buf.push('\n');
-        };
-
-        let bin_cols: Vec<&str> = columns.iter().map(|c| c.bin.as_str()).collect();
-        let label_refs: Vec<&str> = columns.iter().map(|c| c.process.as_str()).collect();
-        let id_refs: Vec<&str> = proc_id_strs.iter().map(String::as_str).collect();
-        let rate_refs: Vec<&str> = proc_rates.iter().map(String::as_str).collect();
-
-        write_rate_row(&mut out, "bin", &bin_cols);
-        write_rate_row(&mut out, "process", &label_refs);
-        write_rate_row(&mut out, "process", &id_refs);
-        write_rate_row(&mut out, "rate", &rate_refs);
-        let _ = writeln!(&mut out, "{sep}");
+fn write_row(
+    out: &mut String,
+    label: &str,
+    label_width: usize,
+    cells: impl IntoIterator<Item = impl std::fmt::Display>,
+    widths: &[usize],
+) {
+    let _ = write!(out, "{label:<label_width$}");
+    for (cell, width) in cells.into_iter().zip(widths) {
+        let _ = write!(out, "  {cell:>width$}");
     }
+    out.push('\n');
+}
 
-    for (name, dist, cells) in &nuis_rows {
-        let _ = write!(&mut out, "{name:<name_width$}  {dist:<dist_width$}");
-        for (cell, &w) in cells.iter().zip(col_widths.iter()) {
-            let _ = write!(&mut out, "  {cell:>w$}");
-        }
-        out.push('\n');
+fn format_datacard_rate(rate: f64) -> String {
+    if (1.0e-6..1.0e12).contains(&rate) {
+        rate.to_string()
+    } else {
+        format!("{rate:e}")
     }
+}
 
-    let mut wrote_group = false;
-    for (group_name, members) in &export.groups {
-        if members.is_empty() {
-            continue;
-        }
-        validate_combine_token("group name", group_name)?;
-        for m in members {
-            validate_combine_token("group member", m)?;
-        }
-        if !wrote_group {
-            let _ = writeln!(&mut out, "{sep}");
-            wrote_group = true;
-        }
-        let _ = writeln!(&mut out, "{group_name} group = {}", members.join(" "));
-    }
-
-    Ok(out)
+fn format_datacard_lnn(kappa_down: f64, kappa_up: f64) -> Result<String> {
+    let kappas = [kappa_down, kappa_up];
+    let problem = if !kappas.iter().all(|kappa| kappa.is_finite() && *kappa > 0.0) {
+        "finite and > 0"
+    } else if kappas.iter().any(|kappa| *kappa < 1.0e-6) {
+        ">= 1e-6 to avoid zero underflow in datacard text"
+    } else if (1.0 / kappa_up - kappa_down).abs() <= 1e-9 {
+        // Combine reads a single number `k` as `(1/k, k)`, NOT `(1-d, 1+d)`, so every other pair
+        // is written out in full.
+        return Ok(format!("{kappa_up:.6}"));
+    } else {
+        return Ok(format!("{kappa_down:.6}/{kappa_up:.6}"));
+    };
+    Err(XsecError::InvalidUncertainty(format!(
+        "Combine lnN kappas must be {problem} (got {kappa_down}/{kappa_up})"
+    )))
 }
 
 #[cfg(test)]
@@ -1216,6 +929,7 @@ mod tests {
     use super::*;
     use crate::ledger::{LedgerSample, LumiWeight, NormLedgerPayload};
     use crate::lock::{LockPayload, LockedSample};
+    use crate::unc::TheoryUnc;
     use crate::unc::UncComponent;
 
     fn make_hh_and_tt_lock() -> LockFile {

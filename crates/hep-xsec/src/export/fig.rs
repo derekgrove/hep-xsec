@@ -3,18 +3,20 @@
 //! exact tabulated node markers, primary citations, and cryptographic hash captions.
 
 use serde::Serialize;
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::bib::cited_keys;
+use super::samples::{require_numbers, verify_lock};
 use crate::error::{Result, XsecError};
-use crate::export::bib::cited_keys;
-use crate::export::json::resolve_off_node_sample;
-use crate::lock::{LockFile, PackRegistry};
-use crate::pack::Pack;
-use crate::process::{
-    AxisScale, AxisSpec, InterpMethod, Process, ProcessGrid, SourceEntry, SqrtSGeV,
+use crate::lock::{
+    parse_process_edition_ref, resolve_pinned_process_strict, LockFile, LockedSample, PackRegistry,
 };
-use crate::unc::TheoryUnc;
+use crate::process::{AxisScale, AxisSpec, InterpMethod, ProcessGrid, SourceEntry, SqrtSGeV};
+use crate::unc::{canonical_pack_slug, AsymRel, TheoryUnc};
 use crate::units::XsecUnit;
+use crate::util::digest_prefix;
 
 /// Configuration for `hep-fig` `curve1d` JSON export.
 #[non_exhaustive]
@@ -109,19 +111,16 @@ impl FigOptions {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct Curve1dSpec {
-    experiment: String,
-    status: String,
+#[derive(Serialize)]
+struct Curve1dSpec<'a> {
+    experiment: &'a str,
+    status: &'a str,
+    title: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    lumi_label: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    extra_lines: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    footnote: Option<String>,
-    x_title: String,
+    lumi_label: Option<&'a str>,
+    extra_lines: &'a [String],
+    footnote: &'a str,
+    x_title: &'a str,
     y_title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     x_range: Option<[f64; 2]>,
@@ -133,85 +132,107 @@ struct Curve1dSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     ratio_pad: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    bands: Vec<BandLayer>,
+    bands: Vec<BandLayer<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    curves: Vec<CurveLayer>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    points: Vec<PointsLayer>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    annotations: Vec<AnnotationLayer>,
+    curves: Vec<CurveLayer<'a>>,
+    points: [PointsLayer<'a>; 1],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    annotations: &'a [AnnotationLayer<'a>],
     legend: LegendSpec,
 }
 
-#[derive(Debug, Serialize)]
-struct BandLayer {
+#[derive(Serialize)]
+struct BandLayer<'a> {
     label: String,
-    x: Vec<f64>,
+    x: &'a [f64],
     y_lo: Vec<f64>,
     y_hi: Vec<f64>,
-    color: String,
+    color: &'static str,
     alpha: f64,
     zorder: f64,
 }
 
-#[derive(Debug, Serialize)]
-struct CurveLayer {
-    label: String,
-    x: Vec<f64>,
-    y: Vec<f64>,
-    color: String,
+#[derive(Serialize)]
+struct CurveLayer<'a> {
+    label: &'a str,
+    x: &'a [f64],
+    y: &'a [f64],
+    color: &'static str,
     width: f64,
-    style: String,
+    style: &'static str,
     zorder: f64,
 }
 
-#[derive(Debug, Serialize)]
-struct PointsLayer {
-    label: String,
-    x: Vec<f64>,
-    values: Vec<f64>,
-    errors_lo: Vec<f64>,
-    errors_hi: Vec<f64>,
-    color: String,
-    marker: String,
+#[derive(Serialize)]
+struct PointsLayer<'a> {
+    label: &'static str,
+    x: &'a [f64],
+    values: &'a [f64],
+    errors_lo: &'a [f64],
+    errors_hi: &'a [f64],
+    color: &'static str,
+    marker: &'static str,
     zorder: f64,
 }
 
-#[derive(Debug, Serialize)]
-struct AnnotationLayer {
-    text: String,
+#[derive(Serialize)]
+struct AnnotationLayer<'a> {
+    text: &'a str,
     x: f64,
     y: f64,
     coords: &'static str,
-    color: String,
+    color: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct LegendSpec {
-    pos: String,
+    pos: &'static str,
     ncol: usize,
     frame: bool,
 }
 
-const EXTRA_BAND_COLORS: &[&str] = &["#3D9350", "#94A4A2", "#E76300", "#717581", "#A96B59"];
+/// What to plot. [`FigOptions`] decide how it looks and may replace the title and luminosity label.
+struct Figure<'a> {
+    title: String,
+    lumi_label: Option<String>,
+    extra_lines: Vec<String>,
+    footnote: String,
+    x_title: String,
+    points_label: &'static str,
+    points: Points,
+    /// Absent when nothing may be drawn between the points.
+    curve: Option<Curve<'a>>,
+    annotations: Vec<AnnotationLayer<'a>>,
+}
 
-fn component_band_style(name: &str, extra_idx: usize) -> (String, String, f64) {
-    match name {
-        "scale" => ("Scale unc.".to_string(), "#FFA90E".to_string(), 0.30),
-        "thu" => ("Theory (THU) unc.".to_string(), "#FFA90E".to_string(), 0.30),
-        "pdf" => ("PDF unc.".to_string(), "#BD1F01".to_string(), 0.25),
-        "alphas" => ("#alpha_{s} unc.".to_string(), "#832DB6".to_string(), 0.25),
-        "pdf_alphas" => (
-            "PDF + #alpha_{s} unc.".to_string(),
-            "#BD1F01".to_string(),
-            0.25,
-        ),
-        "m_top" => ("m_{t} unc.".to_string(), "#3D9350".to_string(), 0.25),
-        other => (
-            format!("{other} unc."),
-            EXTRA_BAND_COLORS[extra_idx % EXTRA_BAND_COLORS.len()].to_string(),
-            0.24,
-        ),
+/// Central values with total theory error bars.
+#[derive(Default)]
+struct Points {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    err_lo: Vec<f64>,
+    err_hi: Vec<f64>,
+}
+
+struct Curve<'a> {
+    label: String,
+    x: Vec<f64>,
+    y: Vec<f64>,
+    /// One uncertainty per point, or none at all when some point has no uncertainty.
+    uncs: Vec<Cow<'a, TheoryUnc>>,
+}
+
+struct AxisRanges {
+    x: Option<[f64; 2]>,
+    y: Option<[f64; 2]>,
+}
+
+impl AxisRanges {
+    fn new(opts: &FigOptions) -> Result<Self> {
+        Ok(Self {
+            x: validate_axis_range("x_range", opts.x_range)?,
+            y: validate_axis_range("y_range", opts.y_range)?,
+        })
     }
 }
 
@@ -243,260 +264,276 @@ fn validate_axis_range(field: &'static str, range: Option<(f64, f64)>) -> Result
     Ok(Some([lo, hi]))
 }
 
-fn band_bounds_with_floor(
-    y: f64,
-    down_rel: f64,
-    up_rel: f64,
-    log_y: bool,
-    log_floor: Option<f64>,
-) -> (f64, f64) {
-    let raw_lo = y * (1.0 - down_rel);
-    let raw_hi = y * (1.0 + up_rel);
-    let (lo, hi) = if raw_lo <= raw_hi {
-        (raw_lo, raw_hi)
+impl Points {
+    fn push(&mut self, x: f64, y: f64, total: Option<AsymRel>) {
+        let (err_lo, err_hi) = total.map_or((0.0, 0.0), |total| {
+            let (lo, hi) = shifted_bounds(y, total);
+            (y - lo, hi - y)
+        });
+        self.x.push(x);
+        self.y.push(y);
+        self.err_lo.push(err_lo);
+        self.err_hi.push(err_hi);
+    }
+}
+
+/// The lower and upper edge of `y` under a relative shift, whatever the sign of `y`.
+fn shifted_bounds(y: f64, shift: AsymRel) -> (f64, f64) {
+    let down = y * (1.0 - shift.down);
+    let up = y * (1.0 + shift.up);
+    if down <= up {
+        (down, up)
     } else {
-        (raw_hi, raw_lo)
-    };
-    if log_y && y > 0.0 && lo <= 0.0 {
-        let base_floor = log_floor.unwrap_or(y * 0.1).min(y * 0.5);
-        (base_floor.max(f64::MIN_POSITIVE).min(y), hi.max(y))
-    } else {
-        (lo, hi)
+        (up, down)
     }
 }
 
-fn choose_legend_pos(ys: &[f64], is_continuous: bool) -> String {
-    if !is_continuous {
-        return "outside-right".to_string();
-    }
-    if ys.len() >= 2 {
-        let first = ys[0];
-        let last = ys[ys.len() - 1];
-        if first > last {
-            return "top-right".to_string();
-        }
-        if last > first {
-            return "top-left".to_string();
-        }
-    }
-    "auto".to_string()
-}
-
-fn format_primary_citation(pack: &Pack, proc: &Process) -> String {
-    pack.sources
-        .get(&proc.source)
-        .map_or_else(|| proc.source.clone(), SourceEntry::citation)
-}
-
-fn format_axis_title(axis: &AxisSpec) -> String {
-    match &axis.unit {
-        Some(u) if !u.trim().is_empty() => format!("{} [{}]", axis.name, u),
-        _ => axis.name.clone(),
-    }
-}
-
-fn build_dense_x_grid(
-    x_nodes: &[f64],
-    axis: &AxisSpec,
-    interp: InterpMethod,
-    samples: usize,
-) -> Vec<f64> {
-    if interp == InterpMethod::None || samples == 0 || x_nodes.len() < 2 {
-        return x_nodes.to_vec();
-    }
-    let mut dense = Vec::with_capacity(x_nodes.len() + (x_nodes.len() - 1) * samples);
-    for (i, &x0) in x_nodes.iter().enumerate() {
-        dense.push(x0);
-        if let Some(&x1) = x_nodes.get(i + 1) {
-            let use_log = axis.scale == AxisScale::Log && x0 > 0.0 && x1 > 0.0;
-            let u0 = if use_log { libm::log(x0) } else { x0 };
-            let u1 = if use_log { libm::log(x1) } else { x1 };
-            for k in 1..=samples {
-                let frac = (k as f64) / ((samples + 1) as f64);
-                let u = u0 + frac * (u1 - u0);
-                let x = if use_log { libm::exp(u) } else { u };
-                dense.push(x);
-            }
-        }
-    }
-    dense
-}
-
-fn resolve_nd_scan_axis<'a>(
-    proc_id: &str,
-    axes: &'a [AxisSpec],
-    fixed_params: &BTreeMap<String, f64>,
-    scan_axis: Option<&str>,
-) -> Result<(usize, &'a AxisSpec)> {
-    for k in fixed_params.keys() {
-        if !axes.iter().any(|a| a.name == *k) {
-            return Err(XsecError::UnexpectedParameter {
-                process: proc_id.to_string(),
-                param: k.clone(),
-            });
-        }
-    }
-
-    let axis_idx = if let Some(req) = scan_axis {
-        let Some(idx) = axes.iter().position(|a| a.name == req) else {
-            return Err(XsecError::ExportError(format!(
-                "scan_axis '{req}' is not an axis of process '{proc_id}' (available: {:?})",
-                axes.iter().map(|a| a.name.as_str()).collect::<Vec<_>>()
-            )));
+impl Figure<'_> {
+    fn to_json(&self, ranges: &AxisRanges, opts: &FigOptions) -> Result<String> {
+        let points = &self.points;
+        let (x, y) = match &self.curve {
+            Some(curve) => (&curve.x, &curve.y),
+            None => (&points.x, &points.y),
         };
-        if fixed_params.contains_key(req) {
-            return Err(XsecError::ExportError(format!(
-                "scan_axis '{req}' must not also appear in fixed_params for process '{proc_id}'"
-            )));
-        }
-        idx
-    } else {
-        let free: Vec<usize> = axes
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| !fixed_params.contains_key(&a.name))
-            .map(|(i, _)| i)
-            .collect();
-        match free.as_slice() {
-            [idx] => *idx,
-            [] => {
-                return Err(XsecError::ExportError(format!(
-                    "all axes of '{proc_id}' are fixed; omit one parameter or specify scan_axis"
-                )));
-            }
-            many => {
-                let names: Vec<&str> = many.iter().map(|&i| axes[i].name.as_str()).collect();
-                return Err(XsecError::ExportError(format!(
-                    "multiple unspecified axes {names:?} on '{proc_id}'; fix all other axes so exactly one axis is scanned"
-                )));
-            }
-        }
-    };
-
-    for (d, ax) in axes.iter().enumerate() {
-        if d != axis_idx && !fixed_params.contains_key(&ax.name) {
-            return Err(XsecError::MissingParameter {
-                process: proc_id.to_string(),
-                param: ax.name.clone(),
-            });
-        }
+        let log_y = opts.log_y && fits_log_axis(y, ranges.y);
+        let bands = match &self.curve {
+            Some(curve) => curve.theory_bands(log_y, opts.split_components)?,
+            None => Vec::new(),
+        };
+        let curve_layer = self.curve.as_ref().map(|curve| CurveLayer {
+            label: &curve.label,
+            x: &curve.x,
+            y: &curve.y,
+            color: "#1F5A99",
+            width: 2.2,
+            style: "solid",
+            zorder: 8.0,
+        });
+        let legend_pos = match &self.curve {
+            Some(_) => match y.first().partial_cmp(&y.last()) {
+                Some(Ordering::Greater) => "top-right",
+                Some(Ordering::Less) => "top-left",
+                _ => "auto",
+            },
+            None => "outside-right",
+        };
+        let spec = Curve1dSpec {
+            experiment: &opts.experiment,
+            status: &opts.status,
+            title: opts.title.as_deref().unwrap_or(&self.title),
+            lumi_label: opts.lumi_label.as_deref().or(self.lumi_label.as_deref()),
+            extra_lines: &self.extra_lines,
+            footnote: &self.footnote,
+            x_title: &self.x_title,
+            y_title: format!("#sigma [{}]", opts.unit.as_str()),
+            x_range: ranges.x,
+            y_range: ranges.y,
+            log_x: opts.log_x && fits_log_axis(x, ranges.x),
+            log_y,
+            grid: true,
+            ratio_pad: opts.ratio_pad.then_some(true),
+            bands,
+            curves: Vec::from_iter(curve_layer),
+            points: [PointsLayer {
+                label: self.points_label,
+                x: &points.x,
+                values: &points.y,
+                errors_lo: &points.err_lo,
+                errors_hi: &points.err_hi,
+                color: "#000000",
+                marker: "circle",
+                zorder: 10.0,
+            }],
+            annotations: &self.annotations,
+            legend: LegendSpec {
+                pos: legend_pos,
+                ncol: 1,
+                frame: true,
+            },
+        };
+        Ok(serde_json::to_string_pretty(&spec)?)
     }
-
-    Ok((axis_idx, &axes[axis_idx]))
 }
 
-fn build_bands_from_series(
-    xs: &[f64],
-    ys: &[f64],
-    uncs: &[Option<&TheoryUnc>],
-    split_components: bool,
-    log_y: bool,
-) -> Result<Vec<BandLayer>> {
-    if xs.len() < 2 || xs.len() != ys.len() || xs.len() != uncs.len() {
-        return Ok(Vec::new());
-    }
+/// Whether every value, and the lower end of the requested range, is positive.
+fn fits_log_axis(values: &[f64], range: Option<[f64; 2]>) -> bool {
+    values.iter().all(|value| *value > 0.0) && range.is_none_or(|[lo, _]| lo > 0.0)
+}
 
-    let mut bands = Vec::new();
+/// Label, colour, and opacity of the components with a fixed style, in drawing order.
+const COMPONENT_STYLES: [(&str, &str, &str, f64); 6] = [
+    ("scale", "Scale unc.", "#FFA90E", 0.30),
+    ("thu", "Theory (THU) unc.", "#FFA90E", 0.30),
+    ("pdf", "PDF unc.", "#BD1F01", 0.25),
+    ("alphas", "#alpha_{s} unc.", "#832DB6", 0.25),
+    ("pdf_alphas", "PDF + #alpha_{s} unc.", "#BD1F01", 0.25),
+    ("m_top", "m_{t} unc.", "#3D9350", 0.25),
+];
+const EXTRA_BAND_COLORS: [&str; 5] = ["#3D9350", "#94A4A2", "#E76300", "#717581", "#A96B59"];
 
-    let min_pos_y = ys
-        .iter()
-        .copied()
-        .filter(|&v| v > 0.0)
-        .fold(f64::INFINITY, f64::min);
-    let log_floor = min_pos_y.is_finite().then_some(min_pos_y * 0.5);
+impl Curve<'_> {
+    /// The total band and, when split, one band per component that every point has. Bands without
+    /// any width are left out.
+    fn theory_bands(&self, log_y: bool, split: bool) -> Result<Vec<BandLayer<'_>>> {
+        let Some((first, rest)) = self.uncs.split_first() else {
+            return Ok(Vec::new());
+        };
+        // A lower edge at or below zero cannot be drawn on a log axis.
+        let log_floor = 0.5 * self.y.iter().copied().fold(f64::INFINITY, f64::min);
+        let edges = |shifts: &[AsymRel]| -> Option<(Vec<f64>, Vec<f64>)> {
+            let has_width = shifts
+                .iter()
+                .any(|shift| shift.down > 0.0 || shift.up > 0.0);
+            let points = self.y.iter().zip(shifts);
+            let edges = points.map(|(&y, &shift)| match shifted_bounds(y, shift) {
+                (lo, hi) if log_y && lo <= 0.0 => {
+                    (log_floor.max(f64::MIN_POSITIVE).min(y), hi.max(y))
+                }
+                edges => edges,
+            });
+            has_width.then(|| edges.unzip())
+        };
 
-    // Total theory band across all points if every point carries an uncertainty and at least one is non-zero.
-    if uncs.iter().all(Option::is_some) {
-        let mut tot_lo = Vec::with_capacity(xs.len());
-        let mut tot_hi = Vec::with_capacity(xs.len());
-        let mut any_nonzero = false;
-        for (&y, u_opt) in ys.iter().zip(uncs.iter()) {
-            let tot = u_opt.unwrap().total()?;
-            if tot.down > 0.0 || tot.up > 0.0 {
-                any_nonzero = true;
-            }
-            let (lo, hi) = band_bounds_with_floor(y, tot.down, tot.up, log_y, log_floor);
-            tot_lo.push(lo);
-            tot_hi.push(hi);
-        }
-        if any_nonzero {
+        let mut bands = Vec::new();
+        let totals = self.uncs.iter().map(|unc| unc.total());
+        if let Some((y_lo, y_hi)) = edges(&totals.collect::<Result<Vec<_>>>()?) {
             bands.push(BandLayer {
                 label: "Total theory unc.".to_string(),
-                x: xs.to_vec(),
-                y_lo: tot_lo,
-                y_hi: tot_hi,
-                color: "#3F90DA".to_string(),
+                x: &self.x,
+                y_lo,
+                y_hi,
+                color: "#3F90DA",
                 alpha: 0.22,
                 zorder: 2.0,
             });
         }
-
-        if split_components {
-            // Collect component names present across EVERY point in deterministic sorted order.
-            let mut common_names: BTreeSet<String> =
-                uncs[0].unwrap().components.keys().cloned().collect();
-            for u_opt in &uncs[1..] {
-                let keys: BTreeSet<&str> = u_opt
-                    .unwrap()
-                    .components
-                    .keys()
-                    .map(String::as_str)
-                    .collect();
-                common_names.retain(|k| keys.contains(k.as_str()));
-            }
-
-            // Order canonical components cleanly: scale/thu first, then pdf, alphas, pdf_alphas, m_top, others.
-            fn component_priority(k: &str) -> (u8, &str) {
-                match k {
-                    "scale" => (0, k),
-                    "thu" => (1, k),
-                    "pdf" => (2, k),
-                    "alphas" => (3, k),
-                    "pdf_alphas" => (4, k),
-                    "m_top" => (5, k),
-                    _ => (6, k),
-                }
-            }
-            let mut ordered: Vec<String> = common_names.into_iter().collect();
-            ordered.sort_by(|a, b| component_priority(a).cmp(&component_priority(b)));
-
-            let mut extra_idx = 0usize;
-            for (ci, comp_name) in ordered.into_iter().enumerate() {
-                let mut c_lo = Vec::with_capacity(xs.len());
-                let mut c_hi = Vec::with_capacity(xs.len());
-                let mut comp_nonzero = false;
-                for (&y, u_opt) in ys.iter().zip(uncs.iter()) {
-                    let comp = &u_opt.unwrap().components[&comp_name];
-                    if comp.down > 0.0 || comp.up > 0.0 {
-                        comp_nonzero = true;
-                    }
-                    let (lo, hi) = band_bounds_with_floor(y, comp.down, comp.up, log_y, log_floor);
-                    c_lo.push(lo);
-                    c_hi.push(hi);
-                }
-                if comp_nonzero {
-                    let (label, color, alpha) = component_band_style(&comp_name, extra_idx);
-                    if !matches!(
-                        comp_name.as_str(),
-                        "scale" | "thu" | "pdf" | "alphas" | "pdf_alphas" | "m_top"
-                    ) {
-                        extra_idx += 1;
-                    }
-                    bands.push(BandLayer {
-                        label,
-                        x: xs.to_vec(),
-                        y_lo: c_lo,
-                        y_hi: c_hi,
-                        color,
-                        alpha,
-                        zorder: 3.0 + (ci as f64) * 0.2,
-                    });
-                }
-            }
+        if !split {
+            return Ok(bands);
         }
-    }
 
-    Ok(bands)
+        let style_idx = |name: &str| {
+            COMPONENT_STYLES
+                .iter()
+                .position(|(known, ..)| *known == name)
+        };
+        let is_common = |name: &&String| rest.iter().all(|unc| unc.components.contains_key(*name));
+        let mut names: Vec<&String> = first.components.keys().filter(is_common).collect();
+        names.sort_by_key(|name| style_idx(name).unwrap_or(COMPONENT_STYLES.len()));
+        let mut extra_colors = EXTRA_BAND_COLORS.into_iter().cycle();
+        for (idx, name) in names.into_iter().enumerate() {
+            let components = self.uncs.iter().map(|unc| &unc.components[name]);
+            let shifts = components.map(|component| AsymRel {
+                down: component.down,
+                up: component.up,
+            });
+            let Some((y_lo, y_hi)) = edges(&Vec::from_iter(shifts)) else {
+                continue;
+            };
+            let (label, color, alpha) = match style_idx(name) {
+                Some(idx) => {
+                    let (_, label, color, alpha) = COMPONENT_STYLES[idx];
+                    (label.to_string(), color, alpha)
+                }
+                None => {
+                    let color = extra_colors.next().unwrap_or_default();
+                    (format!("{name} unc."), color, 0.24)
+                }
+            };
+            bands.push(BandLayer {
+                label,
+                x: &self.x,
+                y_lo,
+                y_hi,
+                color,
+                alpha,
+                zorder: 3.0 + (idx as f64) * 0.2,
+            });
+        }
+        Ok(bands)
+    }
+}
+
+/// The nodes with `samples` extra points in every interval, evenly spaced on the axis scale.
+fn dense_grid(nodes: &[f64], axis: &AxisSpec, samples: usize) -> Vec<f64> {
+    let mut dense = Vec::with_capacity(nodes.len() * (samples + 1));
+    for (idx, &x0) in nodes.iter().enumerate() {
+        dense.push(x0);
+        let Some(&x1) = nodes.get(idx + 1) else {
+            break;
+        };
+        let is_log = axis.scale == AxisScale::Log && x0 > 0.0 && x1 > 0.0;
+        let (u0, u1) = if is_log {
+            (libm::log(x0), libm::log(x1))
+        } else {
+            (x0, x1)
+        };
+        dense.extend((1..=samples).map(|step| {
+            let frac = (step as f64) / ((samples + 1) as f64);
+            let u = u0 + frac * (u1 - u0);
+            if is_log {
+                libm::exp(u)
+            } else {
+                u
+            }
+        }));
+    }
+    dense
+}
+
+/// Index of the axis to scan: the requested one, else the only one without a fixed value. Every
+/// other axis must be fixed.
+fn scan_axis_index(
+    process: &str,
+    axes: &[AxisSpec],
+    fixed_params: &BTreeMap<String, f64>,
+    scan_axis: Option<&str>,
+) -> Result<usize> {
+    let invalid = |reason: String| Err(XsecError::ExportError(reason));
+    let is_free = |axis: &AxisSpec| !fixed_params.contains_key(&axis.name);
+    let mut fixed = fixed_params.keys();
+    if let Some(param) = fixed.find(|param| axes.iter().all(|axis| axis.name != **param)) {
+        return Err(XsecError::UnexpectedParameter {
+            process: process.to_string(),
+            param: param.clone(),
+        });
+    }
+    let names =
+        |axes: &[&AxisSpec]| -> Vec<String> { axes.iter().map(|axis| axis.name.clone()).collect() };
+
+    let Some(requested) = scan_axis else {
+        let free: Vec<usize> = (0..axes.len()).filter(|idx| is_free(&axes[*idx])).collect();
+        return match free[..] {
+            [idx] => Ok(idx),
+            [] => invalid(format!(
+                "all axes of '{process}' are fixed; omit one parameter or specify scan_axis"
+            )),
+            _ => {
+                let free = names(&Vec::from_iter(free.iter().map(|idx| &axes[*idx])));
+                invalid(format!(
+                    "multiple unspecified axes {free:?} on '{process}'; fix all other axes so exactly one axis is scanned"
+                ))
+            }
+        };
+    };
+    let Some(scan_idx) = axes.iter().position(|axis| axis.name == requested) else {
+        let available = names(&Vec::from_iter(axes));
+        return invalid(format!(
+            "scan_axis '{requested}' is not an axis of process '{process}' (available: {available:?})"
+        ));
+    };
+    if !is_free(&axes[scan_idx]) {
+        return invalid(format!(
+            "scan_axis '{requested}' must not also appear in fixed_params for process '{process}'"
+        ));
+    }
+    let mut others = axes.iter().enumerate().filter(|(idx, _)| *idx != scan_idx);
+    match others.find(|(_, axis)| is_free(axis)) {
+        Some((_, axis)) => Err(XsecError::MissingParameter {
+            process: process.to_string(),
+            param: axis.name.clone(),
+        }),
+        None => Ok(scan_idx),
+    }
 }
 
 /// Emit a `hep-fig curve1d` JSON specification for a parameterized process (1D grid or 1D slice
@@ -510,313 +547,244 @@ pub fn export_fig_process_curve(
     scan_axis: Option<&str>,
     opts: &FigOptions,
 ) -> Result<String> {
-    let (pack, proc) = registry.resolve_process(process_query, sqrt_s)?;
-    let proc_id = proc.id.to_string();
-
-    let (axis, interp, x_nodes): (AxisSpec, InterpMethod, Vec<f64>) = match &proc.grid {
+    let (pack, process) = registry.resolve_process(process_query, sqrt_s)?;
+    let id = process.id.to_string();
+    let (axis, interp, nodes): (&AxisSpec, InterpMethod, Cow<'_, [f64]>) = match &process.grid {
         ProcessGrid::Scalar(_) => {
             return Err(XsecError::ExportError(format!(
-                "process '{proc_id}' is scalar (0D) and cannot be exported as a 1D curve"
+                "process '{id}' is scalar (0D) and cannot be exported as a 1D curve"
             )));
         }
-        ProcessGrid::Grid1D(g) => {
-            if let Some(req) = scan_axis {
-                if req != g.axis.name {
-                    return Err(XsecError::ExportError(format!(
-                        "scan_axis '{req}' does not match 1D process '{proc_id}' axis '{}'",
-                        g.axis.name
-                    )));
-                }
+        ProcessGrid::Grid1D(grid) => {
+            let axis = &grid.axis;
+            if let Some(requested) = scan_axis.filter(|requested| *requested != axis.name) {
+                return Err(XsecError::ExportError(format!(
+                    "scan_axis '{requested}' does not match 1D process '{id}' axis '{}'",
+                    axis.name
+                )));
             }
-            if let Some((unexpected, _)) = fixed_params.iter().next() {
+            if let Some(param) = fixed_params.keys().next() {
                 return Err(XsecError::UnexpectedParameter {
-                    process: proc_id,
-                    param: unexpected.clone(),
+                    process: id,
+                    param: param.clone(),
                 });
             }
-            (g.axis.clone(), g.interp, g.nodes_x().to_vec())
+            (axis, grid.interp, grid.nodes_x().into())
         }
-        ProcessGrid::RectilinearND(g) => {
-            let (idx, ax) = resolve_nd_scan_axis(&proc_id, &g.axes, fixed_params, scan_axis)?;
-            (ax.clone(), g.interp, g.axis_nodes()[idx].clone())
+        ProcessGrid::RectilinearND(grid) => {
+            let idx = scan_axis_index(&id, &grid.axes, fixed_params, scan_axis)?;
+            (
+                &grid.axes[idx],
+                grid.interp,
+                (&grid.axis_nodes()[idx]).into(),
+            )
         }
-        ProcessGrid::DiscreteND(g) => {
-            let (idx, ax) = resolve_nd_scan_axis(&proc_id, &g.axes, fixed_params, scan_axis)?;
-            let nodes = g.slice_nodes_for_axis(&proc_id, idx, fixed_params)?;
+        ProcessGrid::DiscreteND(grid) => {
+            let idx = scan_axis_index(&id, &grid.axes, fixed_params, scan_axis)?;
+            let nodes = grid.slice_nodes_for_axis(&id, idx, fixed_params)?;
             if nodes.is_empty() {
                 return Err(XsecError::OutOfSupport {
-                    process: proc_id,
+                    process: id,
                     reason: format!(
                         "no discrete grid points match fixed parameters {fixed_params:?}"
                     ),
                 });
             }
-            (ax.clone(), InterpMethod::None, nodes)
+            (&grid.axes[idx], InterpMethod::None, nodes.into())
         }
     };
-
-    if x_nodes.is_empty() {
+    if nodes.is_empty() {
         return Err(XsecError::ExportError(format!(
-            "process '{proc_id}' has no tabulated nodes along axis '{}'",
+            "process '{id}' has no tabulated nodes along axis '{}'",
             axis.name
         )));
     }
+    let ranges = AxisRanges::new(opts)?;
 
-    let x_range = validate_axis_range("x_range", opts.x_range)?;
-    let y_range = validate_axis_range("y_range", opts.y_range)?;
-
-    // 1. Evaluate tabulated nodes (or N-D slice points when fixed coordinates are off-node).
-    let mut node_y = Vec::with_capacity(x_nodes.len());
-    let mut node_err_lo = Vec::with_capacity(x_nodes.len());
-    let mut node_err_hi = Vec::with_capacity(x_nodes.len());
-    let mut all_nodes_exact = true;
-    for &x in &x_nodes {
-        let mut params = fixed_params.clone();
+    let mut params = fixed_params.clone();
+    let mut evaluate = |x: f64| {
         params.insert(axis.name.clone(), x);
-        let eval = proc.evaluate(&params)?;
-        if !eval.exact_node {
-            all_nodes_exact = false;
-        }
-        let y = eval.xsec.in_unit(opts.unit);
-        let tot = eval.unc.total()?;
-        let (lo, hi) = band_bounds_with_floor(y, tot.down, tot.up, false, None);
-        node_y.push(y);
-        node_err_lo.push(y - lo);
-        node_err_hi.push(hi - y);
+        process.evaluate(&params)
+    };
+    let mut points = Points::default();
+    let mut all_exact = true;
+    for &x in nodes.iter() {
+        let eval = evaluate(x)?;
+        all_exact &= eval.exact_node;
+        points.push(x, eval.xsec.in_unit(opts.unit), Some(eval.unc.total()?));
     }
-
-    // 2. For `InterpMethod::None`, render discrete points/markers ONLY (no connecting curve or band).
-    let is_continuous = interp != InterpMethod::None && x_nodes.len() >= 2;
-    let (log_x, log_y, bands, curves, legend_pos) = if is_continuous {
-        let x_curve = build_dense_x_grid(&x_nodes, &axis, interp, opts.samples_per_interval);
-        let mut curve_y = Vec::with_capacity(x_curve.len());
-        let mut curve_uncs = Vec::with_capacity(x_curve.len());
-        for &x in &x_curve {
-            let mut params = fixed_params.clone();
-            params.insert(axis.name.clone(), x);
-            let eval = proc.evaluate(&params)?;
-            curve_y.push(eval.xsec.in_unit(opts.unit));
-            curve_uncs.push(eval.unc);
+    let label = format!("{id} ({})", process.order.label);
+    // Without an interpolation method nothing is known between the nodes, so only they are drawn.
+    let curve = if interp != InterpMethod::None && nodes.len() >= 2 {
+        let mut curve = Curve {
+            label: label.clone(),
+            x: dense_grid(&nodes, axis, opts.samples_per_interval),
+            y: Vec::new(),
+            uncs: Vec::new(),
+        };
+        for &x in &curve.x {
+            let eval = evaluate(x)?;
+            curve.y.push(eval.xsec.in_unit(opts.unit));
+            curve.uncs.push(Cow::Owned(eval.unc));
         }
-        let log_x = opts.log_x
-            && x_curve.iter().all(|&x| x > 0.0)
-            && x_range.is_none_or(|[lo, _]| lo > 0.0);
-        let log_y = opts.log_y
-            && curve_y.iter().all(|&y| y > 0.0)
-            && y_range.is_none_or(|[lo, _]| lo > 0.0);
-        let unc_refs: Vec<Option<&TheoryUnc>> = curve_uncs.iter().map(Some).collect();
-        let bands =
-            build_bands_from_series(&x_curve, &curve_y, &unc_refs, opts.split_components, log_y)?;
-        let legend_pos = choose_legend_pos(&curve_y, true);
-        let curves = vec![CurveLayer {
-            label: format!("{} ({})", proc.id, proc.order.label),
-            x: x_curve,
-            y: curve_y,
-            color: "#1F5A99".to_string(),
-            width: 2.2,
-            style: "solid".to_string(),
-            zorder: 8.0,
-        }];
-        (log_x, log_y, bands, curves, legend_pos)
+        Some(curve)
     } else {
-        let log_x = opts.log_x
-            && x_nodes.iter().all(|&x| x > 0.0)
-            && x_range.is_none_or(|[lo, _]| lo > 0.0);
-        let log_y =
-            opts.log_y && node_y.iter().all(|&y| y > 0.0) && y_range.is_none_or(|[lo, _]| lo > 0.0);
-        let legend_pos = choose_legend_pos(&node_y, false);
-        (log_x, log_y, Vec::new(), Vec::new(), legend_pos)
+        None
     };
 
-    let points = vec![PointsLayer {
-        label: if all_nodes_exact {
-            "Tabulated nodes".to_string()
-        } else {
-            "Slice points".to_string()
-        },
-        x: x_nodes,
-        values: node_y,
-        errors_lo: node_err_lo,
-        errors_hi: node_err_hi,
-        color: "#000000".to_string(),
-        marker: "circle".to_string(),
-        zorder: 10.0,
-    }];
-
-    let citation = format_primary_citation(pack, proc);
-    let short_sha: String = pack.content_sha256.chars().take(12).collect();
-    let mut extra_lines = vec![format!(
-        "{} ({}), #sqrt{{s}} = {} TeV",
-        proc.id,
-        proc.order.label,
-        sqrt_s.tev()
-    )];
+    let source = pack.sources.get(&process.source);
+    let citation = source.map_or_else(|| process.source.clone(), SourceEntry::citation);
+    let energy = format!("#sqrt{{s}} = {} TeV", sqrt_s.tev());
+    let mut extra_lines = vec![format!("{label}, {energy}")];
     if !fixed_params.is_empty() {
-        let fixed_str: Vec<String> = fixed_params
+        let fixed = fixed_params
             .iter()
-            .map(|(k, v)| format!("{k} = {v}"))
-            .collect();
-        extra_lines.push(format!("Fixed: {}", fixed_str.join(", ")));
+            .map(|(name, value)| format!("{name} = {value}"));
+        extra_lines.push(format!("Fixed: {}", Vec::from_iter(fixed).join(", ")));
     }
     extra_lines.push(format!("Citation: {citation}"));
     extra_lines.push(format!("Pack: {}@{}", pack.id, pack.edition));
-
-    let footnote = format!(
-        "Source: {citation} | {}@{} (sha256: {short_sha})",
-        pack.id, pack.edition
-    );
-
-    let spec = Curve1dSpec {
-        experiment: opts.experiment.clone(),
-        status: opts.status.clone(),
-        title: opts
-            .title
-            .clone()
-            .or_else(|| Some(format!("{} ({} TeV)", proc.id, sqrt_s.tev()))),
-        lumi_label: opts
-            .lumi_label
-            .clone()
-            .or_else(|| Some(format!("#sqrt{{s}} = {} TeV", sqrt_s.tev()))),
+    let axis_unit = axis.unit.as_deref().filter(|unit| !unit.trim().is_empty());
+    let figure = Figure {
+        title: format!("{id} ({} TeV)", sqrt_s.tev()),
+        lumi_label: Some(energy),
         extra_lines,
-        footnote: Some(footnote),
-        x_title: format_axis_title(&axis),
-        y_title: format!("#sigma [{}]", opts.unit.as_str()),
-        x_range,
-        y_range,
-        log_x,
-        log_y,
-        grid: true,
-        ratio_pad: opts.ratio_pad.then_some(true),
-        bands,
-        curves,
-        points,
-        annotations: Vec::new(),
-        legend: LegendSpec {
-            pos: legend_pos,
-            ncol: 1,
-            frame: true,
+        footnote: format!(
+            "Source: {citation} | {}@{} (sha256: {})",
+            pack.id,
+            pack.edition,
+            digest_prefix(&pack.content_sha256, 12)
+        ),
+        x_title: match axis_unit {
+            Some(unit) => format!("{} [{unit}]", axis.name),
+            None => axis.name.clone(),
         },
+        points_label: if all_exact {
+            "Tabulated nodes"
+        } else {
+            "Slice points"
+        },
+        points,
+        curve,
+        annotations: Vec::new(),
     };
-
-    Ok(serde_json::to_string_pretty(&spec)?)
+    figure.to_json(&ranges, opts)
 }
 
-struct ResolvedLockPoint {
-    name: String,
-    process: Option<String>,
-    sqrt_s_gev: u32,
-    params: BTreeMap<String, f64>,
+struct LockPoint<'a> {
+    name: &'a str,
+    sample: &'a LockedSample,
     y: f64,
-    err_lo: f64,
-    err_hi: f64,
-    unc: Option<TheoryUnc>,
+    unc: Option<Cow<'a, TheoryUnc>>,
+    total: Option<AsymRel>,
 }
 
-/// Extract canonical `(pack_id, slug)` ignoring `@edition` so continuous curves never connect
-/// distinct processes or unanchored samples.
-fn canonical_process_id(proc_ref: Option<&str>) -> Option<(&str, &str)> {
-    let raw = proc_ref?.trim();
-    if raw.is_empty() {
-        return None;
+/// Canonical `(pack_id, slug)` without the edition, or `None` for an unanchored sample.
+fn canonical_process_id(sample: &LockedSample) -> Option<(&str, &str)> {
+    let process = sample.process.as_deref()?.trim();
+    if process.contains('@') {
+        parse_process_edition_ref(process).map(|(pack, _edition, slug)| (pack, slug))
+    } else {
+        canonical_pack_slug(process)
     }
-    if let Some((pack, _edition, slug)) = crate::lock::parse_process_edition_ref(raw) {
-        return Some((pack, slug));
-    }
-    if raw.contains('@') {
-        return None;
-    }
-    let (pack, slug) = raw.split_once(':')?;
-    if pack.is_empty() || slug.is_empty() {
-        return None;
-    }
-    Some((pack, slug))
 }
 
-fn has_single_canonical_process(points: &[ResolvedLockPoint]) -> bool {
-    let Some(first) = points
-        .first()
-        .and_then(|p| canonical_process_id(p.process.as_deref()))
-    else {
-        return false;
-    };
-    points
+/// What the samples of a lock are plotted against.
+enum LockAxis {
+    Param(String),
+    Energy,
+    Index,
+}
+
+impl LockAxis {
+    /// The one parameter or the energy that varies among samples of a single process. Curves must
+    /// never connect distinct processes, so everything else is plotted by index.
+    fn detect(points: &[LockPoint<'_>]) -> Self {
+        let samples: Vec<&LockedSample> = points.iter().map(|point| point.sample).collect();
+        let [first, rest @ ..] = &samples[..] else {
+            return Self::Index;
+        };
+        let process = canonical_process_id(first);
+        let is_one_process = rest
+            .iter()
+            .all(|sample| canonical_process_id(sample) == process);
+        if rest.is_empty() || process.is_none() || !is_one_process {
+            return Self::Index;
+        }
+        if let Some(param) = varying_param(first, rest) {
+            return Self::Param(param.clone());
+        }
+        let energies: BTreeSet<u32> = samples.iter().map(|sample| sample.sqrt_s_gev).collect();
+        let is_energy_scan = energies.len() == samples.len()
+            && rest.iter().all(|sample| sample.params == first.params);
+        if is_energy_scan {
+            Self::Energy
+        } else {
+            Self::Index
+        }
+    }
+
+    fn coordinate(&self, sample: &LockedSample) -> Option<f64> {
+        match self {
+            Self::Param(name) => sample.params.get(name).copied(),
+            Self::Energy => Some(f64::from(sample.sqrt_s_gev) / 1000.0),
+            Self::Index => None,
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::Param(name) => name,
+            Self::Energy => "#sqrt{s} [TeV]",
+            Self::Index => "Sample index",
+        }
+    }
+}
+
+/// The only parameter that differs between samples at one energy, if its values are all distinct.
+fn varying_param<'a>(first: &'a LockedSample, rest: &[&LockedSample]) -> Option<&'a String> {
+    let is_comparable = rest.iter().all(|sample| {
+        sample.sqrt_s_gev == first.sqrt_s_gev && sample.params.keys().eq(first.params.keys())
+    });
+    let mut values = rest
         .iter()
-        .skip(1)
-        .all(|p| canonical_process_id(p.process.as_deref()) == Some(first))
-}
-
-fn all_coords_strictly_distinct(mut xs: Vec<f64>) -> bool {
-    if xs.len() < 2 {
-        return false;
+        .chain([&first])
+        .flat_map(|sample| sample.params.values());
+    if !is_comparable || !values.all(|value| value.is_finite()) {
+        return None;
     }
+    let mut varying = first.params.iter().filter(|(name, value)| {
+        let tol = 1e-12 * value.abs().max(1.0);
+        rest.iter()
+            .any(|sample| (sample.params[*name] - **value).abs() > tol)
+    });
+    let (param, _) = varying.next()?;
+    if varying.next().is_some() {
+        return None;
+    }
+    let mut xs: Vec<f64> = rest.iter().map(|sample| sample.params[param]).collect();
+    xs.push(first.params[param]);
     xs.sort_by(f64::total_cmp);
-    xs.windows(2).all(|w| {
-        let tol = 1e-12 * w[0].abs().max(w[1].abs()).max(1.0);
-        w[1] > w[0] && (w[1] - w[0]) > tol
+    let is_distinct = xs.windows(2).all(|pair| {
+        let tol = 1e-12 * pair[0].abs().max(pair[1].abs()).max(1.0);
+        pair[1] - pair[0] > tol
+    });
+    is_distinct.then_some(param)
+}
+
+/// Whether the sample's process is known to have no interpolation between its nodes.
+fn is_discrete(sample: &LockedSample, registry: Option<&PackRegistry>) -> bool {
+    let process = registry
+        .zip(sample.process.as_deref())
+        .and_then(|(registry, reference)| {
+            resolve_pinned_process_strict(reference, sample.sqrt_s_gev, registry).ok()
+        });
+    process.is_some_and(|(_, process)| match &process.grid {
+        ProcessGrid::Grid1D(grid) => grid.interp == InterpMethod::None,
+        ProcessGrid::RectilinearND(grid) => grid.interp == InterpMethod::None,
+        ProcessGrid::DiscreteND(_) => true,
+        ProcessGrid::Scalar(_) => false,
     })
-}
-
-/// Detect whether all samples belong to the same canonical process and `sqrt(s)`, share identical
-/// parameter keys with exactly one varying numeric axis, and have strictly distinct x coordinates.
-fn detect_single_varying_param(points: &[ResolvedLockPoint]) -> Option<String> {
-    if points.len() < 2 || !has_single_canonical_process(points) {
-        return None;
-    }
-    let first_energy = points[0].sqrt_s_gev;
-    if !points.iter().all(|p| p.sqrt_s_gev == first_energy) {
-        return None;
-    }
-    let first_keys: Vec<&String> = points[0].params.keys().collect();
-    if first_keys.is_empty() {
-        return None;
-    }
-    if !points.iter().all(|p| {
-        p.params.len() == first_keys.len() && first_keys.iter().all(|k| p.params.contains_key(*k))
-    }) {
-        return None;
-    }
-
-    let mut varying = Vec::new();
-    for &k in &first_keys {
-        let first_val = points[0].params[k];
-        if !first_val.is_finite() {
-            return None;
-        }
-        let mut differs = false;
-        for p in &points[1..] {
-            let v = p.params[k];
-            if !v.is_finite() {
-                return None;
-            }
-            if (v - first_val).abs() > 1e-12 * first_val.abs().max(1.0) {
-                differs = true;
-            }
-        }
-        if differs {
-            varying.push(k.clone());
-        }
-    }
-    if varying.len() != 1 {
-        return None;
-    }
-    let param = varying.remove(0);
-    let xs: Vec<f64> = points.iter().map(|p| p.params[&param]).collect();
-    if !all_coords_strictly_distinct(xs) {
-        return None;
-    }
-    Some(param)
-}
-
-fn detect_varying_sqrt_s(points: &[ResolvedLockPoint]) -> bool {
-    if points.len() < 2 || !has_single_canonical_process(points) {
-        return false;
-    }
-    let first_params = &points[0].params;
-    if !points.iter().all(|p| p.params == *first_params) {
-        return false;
-    }
-    let energies: BTreeSet<u32> = points.iter().map(|p| p.sqrt_s_gev).collect();
-    energies.len() == points.len()
 }
 
 /// Emit a `hep-fig curve1d` JSON specification summarizing a [`LockFile`] (plotting against
@@ -827,215 +795,89 @@ pub fn export_fig_lock(
     registry: Option<&PackRegistry>,
     opts: &FigOptions,
 ) -> Result<String> {
-    lock.verify_hash()?;
-    if let Some(reg) = registry {
-        lock.verify_lock_packs(reg)?;
-    }
-
+    verify_lock(lock, registry)?;
     if lock.payload.samples.is_empty() {
         return Err(XsecError::ExportError(
             "lockfile contains no samples to export to hep-fig".to_string(),
         ));
     }
-
-    let x_range = validate_axis_range("x_range", opts.x_range)?;
-    let y_range = validate_axis_range("y_range", opts.y_range)?;
+    let ranges = AxisRanges::new(opts)?;
 
     let unit_scale = 1.0 / opts.unit.to_pb_factor();
-    let mut resolved_pts = Vec::with_capacity(lock.payload.samples.len());
-
-    for (name, sample) in &lock.payload.samples {
-        let (xsec_pb, unc) = if let Some(xs) = sample.xsec_pb {
-            (xs, sample.unc.clone())
-        } else if !sample.overridden {
-            let Some(reg) = registry else {
-                return Err(XsecError::ExportError(format!(
-                    "sample '{name}' is deferred off-node; a PackRegistry is required to evaluate deferred off-node samples for hep-fig export"
-                )));
-            };
-            let Some(res) = resolve_off_node_sample(sample, reg)? else {
-                return Err(XsecError::ExportError(format!(
-                    "deferred sample '{name}' could not be resolved against the provided PackRegistry"
-                )));
-            };
-            (res.xsec_pb, sample.unc.clone().or(res.unc))
-        } else {
-            return Err(XsecError::ExportError(format!(
-                "overridden sample '{name}' is missing xsec_pb"
-            )));
-        };
-
-        let y = xsec_pb * unit_scale;
-        let (err_lo, err_hi) = match &unc {
-            Some(u) => {
-                let tot = u.total()?;
-                let (lo, hi) = band_bounds_with_floor(y, tot.down, tot.up, false, None);
-                (y - lo, hi - y)
-            }
-            None => (0.0, 0.0),
-        };
-
-        resolved_pts.push(ResolvedLockPoint {
-            name: name.clone(),
-            process: sample.process.clone(),
-            sqrt_s_gev: sample.sqrt_s_gev,
-            params: sample.params.clone(),
-            y,
-            err_lo,
-            err_hi,
-            unc,
-        });
-    }
-
-    let varying_param = detect_single_varying_param(&resolved_pts);
-    let varying_energy = varying_param.is_none() && detect_varying_sqrt_s(&resolved_pts);
-
-    let grid_is_discrete_none = if let (Some(reg), Some(first)) = (registry, resolved_pts.first()) {
-        if let Some(proc_ref) = first.process.as_deref() {
-            crate::lock::resolve_pinned_process_strict(proc_ref, first.sqrt_s_gev, reg)
-                .ok()
-                .is_some_and(|(_, proc)| match &proc.grid {
-                    ProcessGrid::Grid1D(g) => g.interp == InterpMethod::None,
-                    ProcessGrid::RectilinearND(g) => g.interp == InterpMethod::None,
-                    ProcessGrid::DiscreteND(_) => true,
-                    ProcessGrid::Scalar(_) => false,
-                })
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    let (x_title, xs, is_continuous): (String, Vec<f64>, bool) =
-        if let Some(ref param_name) = varying_param {
-            resolved_pts.sort_by(|a, b| {
-                a.params[param_name]
-                    .total_cmp(&b.params[param_name])
-                    .then_with(|| a.name.cmp(&b.name))
-            });
-            let xs: Vec<f64> = resolved_pts.iter().map(|p| p.params[param_name]).collect();
-            (param_name.clone(), xs, !grid_is_discrete_none)
-        } else if varying_energy {
-            resolved_pts.sort_by(|a, b| {
-                a.sqrt_s_gev
-                    .cmp(&b.sqrt_s_gev)
-                    .then_with(|| a.name.cmp(&b.name))
-            });
-            let xs: Vec<f64> = resolved_pts
-                .iter()
-                .map(|p| f64::from(p.sqrt_s_gev) / 1000.0)
-                .collect();
-            ("#sqrt{s} [TeV]".to_string(), xs, !grid_is_discrete_none)
-        } else {
-            let xs: Vec<f64> = (1..=resolved_pts.len()).map(|i| i as f64).collect();
-            ("Sample index".to_string(), xs, false)
-        };
-
-    let ys: Vec<f64> = resolved_pts.iter().map(|p| p.y).collect();
-    let errs_lo: Vec<f64> = resolved_pts.iter().map(|p| p.err_lo).collect();
-    let errs_hi: Vec<f64> = resolved_pts.iter().map(|p| p.err_hi).collect();
-
-    let log_x = opts.log_x && xs.iter().all(|&x| x > 0.0) && x_range.is_none_or(|[lo, _]| lo > 0.0);
-    let log_y = opts.log_y && ys.iter().all(|&y| y > 0.0) && y_range.is_none_or(|[lo, _]| lo > 0.0);
-
-    let (bands, curves, annotations) = if is_continuous {
-        let unc_refs: Vec<Option<&TheoryUnc>> =
-            resolved_pts.iter().map(|p| p.unc.as_ref()).collect();
-        let bands = build_bands_from_series(&xs, &ys, &unc_refs, opts.split_components, log_y)?;
-        let curves = vec![CurveLayer {
-            label: "Locked central #sigma".to_string(),
-            x: xs.clone(),
-            y: ys.clone(),
-            color: "#1F5A99".to_string(),
-            width: 2.2,
-            style: "solid".to_string(),
-            zorder: 8.0,
-        }];
-        (bands, curves, Vec::new())
-    } else {
-        let annos: Vec<AnnotationLayer> = resolved_pts
-            .iter()
-            .zip(xs.iter())
-            .map(|(p, &x)| AnnotationLayer {
-                text: p.name.clone(),
-                x,
-                y: p.y + p.err_hi,
-                coords: "data",
-                color: "#333333".to_string(),
+    let samples = lock.payload.samples.iter();
+    let mut lock_points: Vec<LockPoint<'_>> = samples
+        .map(|(name, sample)| {
+            let numbers = require_numbers(name, sample, registry, "hep-fig")?;
+            Ok(LockPoint {
+                name,
+                sample,
+                y: numbers.xsec_pb * unit_scale,
+                total: numbers.unc.as_ref().map(|unc| unc.total()).transpose()?,
+                unc: numbers.unc,
             })
-            .collect();
-        (Vec::new(), Vec::new(), annos)
-    };
+        })
+        .collect::<Result<_>>()?;
 
-    let legend_pos = choose_legend_pos(&ys, is_continuous);
-
-    let points = vec![PointsLayer {
-        label: "Locked samples".to_string(),
-        x: xs,
-        values: ys,
-        errors_lo: errs_lo,
-        errors_hi: errs_hi,
-        color: "#000000".to_string(),
-        marker: "circle".to_string(),
-        zorder: 10.0,
-    }];
-
-    let cited: Vec<String> = cited_keys(lock).into_iter().collect();
-    let short_sha: String = lock.lock_sha256.chars().take(12).collect();
-    let mut extra_lines = vec![format!(
-        "{} locked sample(s) (lock {})",
-        resolved_pts.len(),
-        short_sha
-    )];
-    if !cited.is_empty() {
-        extra_lines.push(format!("Citations: {}", cited.join(", ")));
+    let axis = LockAxis::detect(&lock_points);
+    let first_sample = lock_points[0].sample;
+    let is_continuous = !matches!(axis, LockAxis::Index) && !is_discrete(first_sample, registry);
+    let coordinate = |point: &LockPoint<'_>| axis.coordinate(point.sample).unwrap_or_default();
+    lock_points.sort_by(|a, b| coordinate(a).total_cmp(&coordinate(b)));
+    let mut points = Points::default();
+    for (idx, point) in lock_points.iter().enumerate() {
+        let x = axis.coordinate(point.sample).unwrap_or((idx + 1) as f64);
+        points.push(x, point.y, point.total);
     }
 
-    let footnote = if cited.is_empty() {
-        format!("hep-xsec lock: {short_sha}")
+    let mut curve = None;
+    let mut annotations = Vec::new();
+    if is_continuous {
+        let uncs: Option<Vec<_>> = lock_points.iter().map(|point| point.unc.clone()).collect();
+        curve = Some(Curve {
+            label: "Locked central #sigma".to_string(),
+            x: points.x.clone(),
+            y: points.y.clone(),
+            uncs: uncs.unwrap_or_default(),
+        });
     } else {
-        format!("hep-xsec lock: {short_sha} | refs: {}", cited.join(", "))
-    };
+        let labels = lock_points.iter().zip(points.x.iter().zip(&points.err_hi));
+        annotations.extend(labels.map(|(point, (&x, err_hi))| AnnotationLayer {
+            text: point.name,
+            x,
+            y: point.y + err_hi,
+            coords: "data",
+            color: "#333333",
+        }));
+    }
 
-    let energies: BTreeSet<u32> = resolved_pts.iter().map(|p| p.sqrt_s_gev).collect();
-    let default_lumi = if energies.len() == 1 {
-        let e = *energies.iter().next().unwrap();
-        Some(format!("#sqrt{{s}} = {} TeV", f64::from(e) / 1000.0))
-    } else {
-        None
-    };
-
-    let spec = Curve1dSpec {
-        experiment: opts.experiment.clone(),
-        status: opts.status.clone(),
-        title: opts
-            .title
-            .clone()
-            .or_else(|| Some("Locked cross-section summary".to_string())),
-        lumi_label: opts.lumi_label.clone().or(default_lumi),
+    let lock_hash = digest_prefix(&lock.lock_sha256, 12);
+    let mut extra_lines = vec![format!(
+        "{} locked sample(s) (lock {lock_hash})",
+        lock_points.len()
+    )];
+    let mut footnote = format!("hep-xsec lock: {lock_hash}");
+    let cited = Vec::from_iter(cited_keys(lock)).join(", ");
+    if !cited.is_empty() {
+        extra_lines.push(format!("Citations: {cited}"));
+        footnote.push_str(&format!(" | refs: {cited}"));
+    }
+    let sqrt_s_gev = first_sample.sqrt_s_gev;
+    let is_one_energy = lock_points
+        .iter()
+        .all(|point| point.sample.sqrt_s_gev == sqrt_s_gev);
+    let figure = Figure {
+        title: "Locked cross-section summary".to_string(),
+        lumi_label: is_one_energy
+            .then(|| format!("#sqrt{{s}} = {} TeV", f64::from(sqrt_s_gev) / 1000.0)),
         extra_lines,
-        footnote: Some(footnote),
-        x_title,
-        y_title: format!("#sigma [{}]", opts.unit.as_str()),
-        x_range,
-        y_range,
-        log_x,
-        log_y,
-        grid: true,
-        ratio_pad: opts.ratio_pad.then_some(true),
-        bands,
-        curves,
+        footnote,
+        x_title: axis.title().to_string(),
+        points_label: "Locked samples",
         points,
+        curve,
         annotations,
-        legend: LegendSpec {
-            pos: legend_pos,
-            ncol: 1,
-            frame: true,
-        },
     };
-
-    Ok(serde_json::to_string_pretty(&spec)?)
+    figure.to_json(&ranges, opts)
 }
 
 #[cfg(test)]

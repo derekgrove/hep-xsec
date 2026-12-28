@@ -1,6 +1,6 @@
 use crate::error::{Result, XsecError};
 use crate::process::{EwOrder, Order, QcdOrder, ResumOrder};
-use crate::util::sha256_hex;
+use crate::util::{sanitize_token, sha256_hex};
 
 pub mod genxsec;
 mod pack_writer;
@@ -91,19 +91,11 @@ fn validate_import_meta(meta: &ImportMeta, format: &'static str) -> Result<()> {
 
 /// Convert an arbitrary token into a valid lowercase `xsec-pack/0` slug (`[a-z0-9][a-z0-9_.-]*`).
 fn sanitize_slug(raw: &str, fallback_prefix: &str) -> String {
-    let mut slug = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        match ch.to_ascii_lowercase() {
-            ch @ ('a'..='z' | '0'..='9' | '-' | '.') => slug.push(ch),
-            // Every other character separates words; a run of separators becomes one underscore.
-            _ if slug.ends_with('_') => {}
-            _ => slug.push('_'),
-        }
-    }
-    let slug = slug.trim_matches('_');
-    match slug.as_bytes().first() {
+    let keep = |ch| matches!(ch, 'a'..='z' | '0'..='9' | '-' | '.');
+    let slug = sanitize_token(&raw.to_ascii_lowercase(), keep);
+    match slug.chars().next() {
         None => fallback_prefix.to_string(),
-        Some(first) if first.is_ascii_alphanumeric() => slug.to_string(),
+        Some(first) if first.is_ascii_alphanumeric() => slug,
         Some(_) => format!("{fallback_prefix}_{slug}"),
     }
 }
