@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Internal restructuring, same results.** The CLI, lock, ledger, reweight, provenance, importer, and exporter code and the Python bindings are split into smaller modules that share one implementation of each rule. Lockfiles, digests, exports, and explain reports are byte-for-byte unchanged, and no public Rust or Python name was removed or changed.
-- **Faster:** reading a lockfile, ledger, or reweight plan (1.5 to 2.2 times), interpolated branching ratios (2.2 times), BibTeX export and lock diffs (1.7 times), and correctionlib export (1.4 times).
+- **Faster:** reading a lockfile, ledger, or reweight plan (1.3 to 1.9 times), interpolated branching ratios (2.2 times), BibTeX export and lock diffs (1.6 times), and correctionlib export (1.4 times). `PackRegistry.bundled()` in Python no longer copies the packs.
 - Python warnings raised by `sum_processes` now point at the calling line.
 
 ### Added
