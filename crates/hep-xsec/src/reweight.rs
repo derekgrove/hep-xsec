@@ -6,7 +6,6 @@
 //! changes).
 
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -15,6 +14,7 @@ use crate::ledger::{is_valid_sha256, verify_lock_hash, LedgerSample, NormLedger}
 use crate::lock::{LockFile, LockedPackRef, LockedSample, PackRegistry};
 use crate::process::SourceEntry;
 use crate::provenance::{Derivation, ExplainReport, ProductFactor};
+use crate::text::{csv_f64, csv_field, sha256_hex, short_hash};
 use crate::units::SignedNormPolicy;
 
 const REWEIGHT_SCHEMA: &str = "xsec-reweight/0";
@@ -341,7 +341,7 @@ impl ReweightPlan {
     /// Seal a [`ReweightPayload`] with its canonical SHA-256 digest and validate all invariants.
     pub fn from_payload(payload: ReweightPayload) -> Result<Self> {
         let canonical = serde_json::to_vec(&payload)?;
-        let digest = crate::import::sha256_hex(&canonical);
+        let digest = sha256_hex(&canonical);
         let plan = Self {
             schema: REWEIGHT_SCHEMA.to_string(),
             plan_sha256: digest,
@@ -372,7 +372,7 @@ impl ReweightPlan {
                 self.payload.new_sha256
             )));
         }
-        let expected = crate::import::sha256_hex(&serde_json::to_vec(&self.payload)?);
+        let expected = sha256_hex(&serde_json::to_vec(&self.payload)?);
         if self.plan_sha256 != expected {
             return Err(XsecError::InvalidReweightPlan(format!(
                 "plan_sha256 mismatch: file declares {}, recomputed {expected}",
@@ -540,13 +540,13 @@ impl ReweightPlan {
                 ReweightStatus::Safe => "safe",
                 ReweightStatus::MustReskim => "must_reskim",
             };
-            let old_s = entry.old_value.map(format_csv_f64).unwrap_or_default();
-            let new_s = entry.new_value.map(format_csv_f64).unwrap_or_default();
-            let sf_s = entry.scale_factor.map(format_csv_f64).unwrap_or_default();
+            let old_s = entry.old_value.map(csv_f64).unwrap_or_default();
+            let new_s = entry.new_value.map(csv_f64).unwrap_or_default();
+            let sf_s = entry.scale_factor.map(csv_f64).unwrap_or_default();
             let _ = writeln!(
                 &mut out,
                 "{},{status_str},{old_s},{new_s},{sf_s}",
-                escape_csv_field(&entry.name)
+                csv_field(&entry.name)
             );
         }
         Ok(out)
@@ -1941,46 +1941,10 @@ fn format_reason(reason: &ReskimReason) -> String {
     }
 }
 
-fn short_hash(sha: &str) -> &str {
-    let end = sha
-        .char_indices()
-        .nth(8)
-        .map(|(idx, _)| idx)
-        .unwrap_or(sha.len());
-    &sha[..end]
-}
-
 fn format_opt_val(v: Option<f64>) -> String {
     match v {
         Some(x) => format!("{x}"),
         None => "-".to_string(),
-    }
-}
-
-fn format_csv_f64(v: f64) -> String {
-    let v = if v == 0.0 { 0.0 } else { v };
-    let mut s = format!("{v}");
-    if v.is_finite() && !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        s.push_str(".0");
-    }
-    s
-}
-
-fn escape_csv_field(field: &str) -> Cow<'_, str> {
-    if field.contains([',', '"', '\n', '\r']) || field.starts_with('#') {
-        let mut escaped = String::with_capacity(field.len() + 2);
-        escaped.push('"');
-        for ch in field.chars() {
-            if ch == '"' {
-                escaped.push_str("\"\"");
-            } else {
-                escaped.push(ch);
-            }
-        }
-        escaped.push('"');
-        Cow::Owned(escaped)
-    } else {
-        Cow::Borrowed(field)
     }
 }
 
@@ -2476,7 +2440,7 @@ signed_norm_policy = "absolute_magnitude"
         let plan = plan_reweight(&l_old, &l_new, None).unwrap();
 
         let reseal = |payload: &ReweightPayload| -> String {
-            let digest = crate::import::sha256_hex(&serde_json::to_vec(payload).unwrap());
+            let digest = sha256_hex(&serde_json::to_vec(payload).unwrap());
             let raw = ReweightPlan {
                 schema: REWEIGHT_SCHEMA.to_string(),
                 plan_sha256: digest,

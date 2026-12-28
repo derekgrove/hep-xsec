@@ -5,6 +5,7 @@ use crate::error::{Result, XsecError};
 use crate::export::bib::resolve_cite_key_map;
 use crate::export::json::resolve_off_node_sample;
 use crate::lock::{LockFile, LockedFactors, LockedSample, PackRegistry};
+use crate::text::{normalize_zero, trim_decimal_zeros};
 use crate::unc::AsymRel;
 
 /// Output markup format for [`export_table`].
@@ -1537,22 +1538,6 @@ fn format_scalar_markdown(val: f64) -> String {
     }
 }
 
-fn trim_decimal_zeros(mut s: String) -> String {
-    if s.contains('.') {
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-    }
-    if s == "-0" {
-        "0".to_string()
-    } else {
-        s
-    }
-}
-
 /// Format dimensionless multiplicative ratios (`BR`, `Filter eff.`) to 4 significant digits
 /// (switching to scientific notation outside `[1e-3, 1e6)`) so compound BR products do not print
 /// 17-digit IEEE-754 noise and rare branching ratios (`< 1e-4`) never clamp to `0.000000`.
@@ -1573,9 +1558,15 @@ fn format_ratio_parts(val: f64) -> (String, Option<i32>) {
     if (-3..6).contains(&p) {
         let decimals = (3 - p).max(0) as usize;
         let scaled = normalize_zero(r_mant * libm::pow(10.0, f64::from(p)));
-        (trim_decimal_zeros(format!("{scaled:.decimals$}")), None)
+        (
+            trim_decimal_zeros(&format!("{scaled:.decimals$}")).to_string(),
+            None,
+        )
     } else {
-        (trim_decimal_zeros(format!("{r_mant:.3}")), Some(p))
+        (
+            trim_decimal_zeros(&format!("{r_mant:.3}")).to_string(),
+            Some(p),
+        )
     }
 }
 
@@ -1665,14 +1656,6 @@ fn round_to_step_exp(val: f64, step_exp: i32) -> f64 {
         libm::round(nudged) * step
     };
     normalize_zero(rounded)
-}
-
-fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
 }
 
 /// Convert zero-based footnote index to alphabetical marker (`a`, `b`, ..., `z`, `aa`, ...).

@@ -92,94 +92,50 @@ impl LintRule {
         Self::ALL.iter().copied().find(|r| r.matches_token(token))
     }
 
-    pub const fn code(self) -> &'static str {
+    /// The rule's stable code, its name, and its level when `[lint]` does not override it.
+    const fn info(self) -> (&'static str, &'static str, LintLevel) {
+        use LintLevel::{Deny, Info, Warn};
         match self {
-            Self::ZeroOrNonFiniteXsec => "XS001",
-            Self::FormulaValueMismatch => "XS002",
-            Self::DoubleCountedFactor => "XS003",
-            Self::RoutingAmbiguity => "XS004",
-            Self::EnergyMismatch => "XS005",
-            Self::OverrideBaseDrift => "XS006",
-            Self::UnusedOverride => "XS007",
-            Self::ImpliedKImplausible => "XS008",
-            Self::RawLheNormalization => "XS009",
-            Self::ProvenanceIncomplete => "XS010",
-            Self::UnitSanity => "XS011",
-            Self::BrClosure => "XS012",
-            Self::MonotonicityOutlier => "XS013",
-            Self::DatasetOverlapDoubleCount => "XS014",
-            Self::MissingChargeConjugate => "XS015",
-            Self::MixedInputScheme => "XS016",
-            Self::StalePackEdition => "XS017",
-            Self::UnusedSuppression => "XS018",
-            Self::ProvenanceLocatorMissing => "XS019",
-            Self::NegativeWeightSumTrap => "XS020",
-            Self::NonUniformWeightSumEqualsRaw => "XS021",
-            Self::EraFallbackToGlobalLumi => "XS022",
-            Self::UnusedEra => "XS023",
-            Self::RawSumWeightsFnegOmitted => "XS024",
-            Self::EditionAutoResolved => "XS025",
+            Self::ZeroOrNonFiniteXsec => ("XS001", "ZERO_OR_NONFINITE_XSEC", Deny),
+            Self::FormulaValueMismatch => ("XS002", "FORMULA_VALUE_MISMATCH", Deny),
+            Self::DoubleCountedFactor => ("XS003", "DOUBLE_COUNTED_FACTOR", Deny),
+            Self::RoutingAmbiguity => ("XS004", "ROUTING_AMBIGUITY", Deny),
+            Self::EnergyMismatch => ("XS005", "ENERGY_MISMATCH", Deny),
+            Self::OverrideBaseDrift => ("XS006", "OVERRIDE_BASE_DRIFT", Deny),
+            Self::UnusedOverride => ("XS007", "UNUSED_OVERRIDE", Deny),
+            Self::ImpliedKImplausible => ("XS008", "IMPLIED_K_IMPLAUSIBLE", Warn),
+            Self::RawLheNormalization => ("XS009", "RAW_LHE_NORMALIZATION", Warn),
+            Self::ProvenanceIncomplete => ("XS010", "PROVENANCE_INCOMPLETE", Warn),
+            Self::UnitSanity => ("XS011", "UNIT_SANITY", Warn),
+            Self::BrClosure => ("XS012", "BR_CLOSURE", Warn),
+            Self::MonotonicityOutlier => ("XS013", "MONOTONICITY_OUTLIER", Warn),
+            Self::DatasetOverlapDoubleCount => ("XS014", "DATASET_OVERLAP_DOUBLE_COUNT", Warn),
+            Self::MissingChargeConjugate => ("XS015", "MISSING_CHARGE_CONJUGATE", Info),
+            Self::MixedInputScheme => ("XS016", "MIXED_INPUT_SCHEME", Info),
+            Self::StalePackEdition => ("XS017", "STALE_PACK_EDITION", Info),
+            Self::UnusedSuppression => ("XS018", "UNUSED_SUPPRESSION", Warn),
+            Self::ProvenanceLocatorMissing => ("XS019", "PROVENANCE_LOCATOR_MISSING", Warn),
+            Self::NegativeWeightSumTrap => ("XS020", "NEGATIVE_WEIGHT_SUM_TRAP", Deny),
+            Self::NonUniformWeightSumEqualsRaw => {
+                ("XS021", "NON_UNIFORM_WEIGHT_SUM_EQUALS_RAW", Warn)
+            }
+            Self::EraFallbackToGlobalLumi => ("XS022", "ERA_FALLBACK_TO_GLOBAL_LUMI", Deny),
+            Self::UnusedEra => ("XS023", "UNUSED_ERA", Warn),
+            Self::RawSumWeightsFnegOmitted => ("XS024", "RAW_SUM_WEIGHTS_FNEG_OMITTED", Info),
+            Self::EditionAutoResolved => ("XS025", "EDITION_AUTO_RESOLVED", Info),
         }
+    }
+
+    pub const fn code(self) -> &'static str {
+        self.info().0
     }
 
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::ZeroOrNonFiniteXsec => "ZERO_OR_NONFINITE_XSEC",
-            Self::FormulaValueMismatch => "FORMULA_VALUE_MISMATCH",
-            Self::DoubleCountedFactor => "DOUBLE_COUNTED_FACTOR",
-            Self::RoutingAmbiguity => "ROUTING_AMBIGUITY",
-            Self::EnergyMismatch => "ENERGY_MISMATCH",
-            Self::OverrideBaseDrift => "OVERRIDE_BASE_DRIFT",
-            Self::UnusedOverride => "UNUSED_OVERRIDE",
-            Self::ImpliedKImplausible => "IMPLIED_K_IMPLAUSIBLE",
-            Self::RawLheNormalization => "RAW_LHE_NORMALIZATION",
-            Self::ProvenanceIncomplete => "PROVENANCE_INCOMPLETE",
-            Self::UnitSanity => "UNIT_SANITY",
-            Self::BrClosure => "BR_CLOSURE",
-            Self::MonotonicityOutlier => "MONOTONICITY_OUTLIER",
-            Self::DatasetOverlapDoubleCount => "DATASET_OVERLAP_DOUBLE_COUNT",
-            Self::MissingChargeConjugate => "MISSING_CHARGE_CONJUGATE",
-            Self::MixedInputScheme => "MIXED_INPUT_SCHEME",
-            Self::StalePackEdition => "STALE_PACK_EDITION",
-            Self::UnusedSuppression => "UNUSED_SUPPRESSION",
-            Self::ProvenanceLocatorMissing => "PROVENANCE_LOCATOR_MISSING",
-            Self::NegativeWeightSumTrap => "NEGATIVE_WEIGHT_SUM_TRAP",
-            Self::NonUniformWeightSumEqualsRaw => "NON_UNIFORM_WEIGHT_SUM_EQUALS_RAW",
-            Self::EraFallbackToGlobalLumi => "ERA_FALLBACK_TO_GLOBAL_LUMI",
-            Self::UnusedEra => "UNUSED_ERA",
-            Self::RawSumWeightsFnegOmitted => "RAW_SUM_WEIGHTS_FNEG_OMITTED",
-            Self::EditionAutoResolved => "EDITION_AUTO_RESOLVED",
-        }
+        self.info().1
     }
 
     pub const fn default_level(self) -> LintLevel {
-        match self {
-            Self::ZeroOrNonFiniteXsec
-            | Self::FormulaValueMismatch
-            | Self::DoubleCountedFactor
-            | Self::RoutingAmbiguity
-            | Self::EnergyMismatch
-            | Self::OverrideBaseDrift
-            | Self::UnusedOverride
-            | Self::NegativeWeightSumTrap
-            | Self::EraFallbackToGlobalLumi => LintLevel::Deny,
-            Self::ImpliedKImplausible
-            | Self::RawLheNormalization
-            | Self::ProvenanceIncomplete
-            | Self::UnitSanity
-            | Self::BrClosure
-            | Self::MonotonicityOutlier
-            | Self::DatasetOverlapDoubleCount
-            | Self::UnusedSuppression
-            | Self::ProvenanceLocatorMissing
-            | Self::NonUniformWeightSumEqualsRaw
-            | Self::UnusedEra => LintLevel::Warn,
-            Self::MissingChargeConjugate
-            | Self::MixedInputScheme
-            | Self::StalePackEdition
-            | Self::RawSumWeightsFnegOmitted
-            | Self::EditionAutoResolved => LintLevel::Info,
-        }
+        self.info().2
     }
 
     pub fn matches_token(self, token: &str) -> bool {
@@ -195,20 +151,20 @@ impl LintRule {
         if force_deny {
             return LintLevel::Deny;
         }
-        let mut level = self.default_level();
-        for (k, &v) in overrides {
-            if self.matches_token(k) {
-                level = v;
-                break;
-            }
+        let level = overrides
+            .iter()
+            .find(|(token, _)| self.matches_token(token))
+            .map_or(self.default_level(), |(_, &level)| level);
+        let is_promoted = match level {
+            LintLevel::Warn => true,
+            LintLevel::Info => self == Self::EditionAutoResolved,
+            LintLevel::Allow | LintLevel::Deny => false,
+        };
+        if strict && is_promoted {
+            LintLevel::Deny
+        } else {
+            level
         }
-        if strict
-            && (level == LintLevel::Warn
-                || (self == Self::EditionAutoResolved && level == LintLevel::Info))
-        {
-            level = LintLevel::Deny;
-        }
-        level
     }
 }
 

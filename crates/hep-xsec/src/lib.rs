@@ -110,6 +110,7 @@ pub mod process;
 pub mod provenance;
 pub mod reweight;
 pub mod sample;
+mod text;
 pub mod unc;
 pub mod units;
 

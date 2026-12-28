@@ -727,11 +727,11 @@ fn covariance_total(terms: &[NormalizedTerm], is_shared: impl Fn(&str) -> bool) 
 /// cross-term covariance in mixed-rule aggregations. If multiple tagged components tie for the exact
 /// maximum, prefers the first tag (in deterministic `BTreeMap` order) shared with another term,
 /// otherwise the first active tag.
-fn active_envelope_tag<'a>(
-    term: &'a NormalizedTerm,
+fn active_envelope_tag(
+    term: &NormalizedTerm,
     side: impl Fn(AsymRel) -> f64,
     is_shared: impl Fn(&str) -> bool,
-) -> Option<&'a str> {
+) -> Option<&str> {
     let envelope = side(term.total);
     if envelope <= 0.0 {
         return None;
@@ -847,6 +847,15 @@ pub fn nuisance_name_from_correlation_key(key: &str) -> String {
     format!("xsec_{}", sanitize_nuisance_token(key))
 }
 
+/// Per-sample nuisance name of a component that carries no correlation key.
+pub(crate) fn sample_nuisance_name(sample: &str, component: &str) -> String {
+    format!(
+        "xsec_{}_{}",
+        sanitize_nuisance_token(sample),
+        sanitize_nuisance_token(component)
+    )
+}
+
 /// One resolved nuisance contribution from [`effective_nuisance_components`], shared identically
 /// across `NormLedger`, Combine/`pyhf`, and `correctionlib`.
 #[non_exhaustive]
@@ -952,11 +961,10 @@ impl GroupedQuadrature {
 
     /// Whether the components account for the quoted total on their own.
     ///
-    /// When two or more components share an explicit correlation tag (e.g. LHCHWG Report 5
-    /// `ggf` where `thu` + `pdf_th` share `higgs_ggf_thu` and `sqrt((thu+pdf_th)^2 + pdf^2
-    /// + alphas^2) == total` to ~0.008%), allow 5e-4 (0.05%) printed-table rounding. When
-    /// all tags are distinct (e.g. legacy v0.1.0 `ttbar * w_to_lnu^2`), keep strict 1e-9
-    /// so genuine quadrature residuals are never swallowed!
+    /// Components sharing a tag come from printed tables, so they get 5e-4 (0.05%) of rounding:
+    /// LHCHWG Report 5 `ggf`, where `thu` and `pdf_th` share `higgs_ggf_thu`, closes to ~0.008%.
+    /// With distinct tags (e.g. legacy v0.1.0 `ttbar * w_to_lnu^2`) the tolerance stays at 1e-9,
+    /// so a genuine quadrature residual is never swallowed.
     fn reproduces(&self, total: AsymRel) -> bool {
         let tolerance = if self.has_shared_tag { 5e-4 } else { 1e-9 };
         let sum = self.sum_sq.sqrt();

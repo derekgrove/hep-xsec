@@ -63,33 +63,34 @@ pub struct GeneratorWitness {
     pub includes: BTreeSet<IncludeTag>,
 }
 
+/// The values that are set among the four unit-suffixed cross-section fields.
+fn values_with_units(
+    pb: Option<f64>,
+    fb: Option<f64>,
+    nb: Option<f64>,
+    mb: Option<f64>,
+) -> Vec<(f64, XsecUnit)> {
+    [
+        (pb, XsecUnit::Pb),
+        (fb, XsecUnit::Fb),
+        (nb, XsecUnit::Nb),
+        (mb, XsecUnit::Mb),
+    ]
+    .into_iter()
+    .filter_map(|(value, unit)| Some((value?, unit)))
+    .collect()
+}
+
 impl GeneratorWitness {
     pub fn cross_section(&self) -> Result<CrossSection> {
-        let mut present = Vec::new();
-        if let Some(v) = self.xsec_pb {
-            present.push((v, XsecUnit::Pb));
-        }
-        if let Some(v) = self.xsec_fb {
-            present.push((v, XsecUnit::Fb));
-        }
-        if let Some(v) = self.xsec_nb {
-            present.push((v, XsecUnit::Nb));
-        }
-        if let Some(v) = self.xsec_mb {
-            present.push((v, XsecUnit::Mb));
-        }
-        if present.len() != 1 {
+        let present = values_with_units(self.xsec_pb, self.xsec_fb, self.xsec_nb, self.xsec_mb);
+        let [(value, unit)] = present[..] else {
             return Err(XsecError::InvalidAnalysis(format!(
                 "generator witness must specify exactly one of xsec_pb, xsec_fb, xsec_nb, xsec_mb (found {})",
                 present.len()
             )));
-        }
-        let (v, u) = present[0];
-        if self.signed {
-            CrossSection::from_unit_signed(v, u)
-        } else {
-            CrossSection::from_unit(v, u)
-        }
+        };
+        CrossSection::from_unit_with_sign(value, unit, self.signed)
     }
 }
 
@@ -222,26 +223,14 @@ pub struct OverrideValue {
 
 impl OverrideValue {
     pub fn cross_section(&self) -> Result<CrossSection> {
-        let mut present = Vec::new();
-        if let Some(v) = self.xsec_pb {
-            present.push((v, XsecUnit::Pb));
-        }
-        if let Some(v) = self.xsec_fb {
-            present.push((v, XsecUnit::Fb));
-        }
-        if let Some(v) = self.xsec_nb {
-            present.push((v, XsecUnit::Nb));
-        }
-        if let Some(v) = self.xsec_mb {
-            present.push((v, XsecUnit::Mb));
-        }
-        if present.len() != 1 {
+        let present = values_with_units(self.xsec_pb, self.xsec_fb, self.xsec_nb, self.xsec_mb);
+        let [(value, unit)] = present[..] else {
             return Err(XsecError::InvalidAnalysis(
                 "override set/expect must specify exactly one of xsec_pb, xsec_fb, xsec_nb, xsec_mb"
                     .to_string(),
             ));
-        }
-        CrossSection::from_unit(present[0].0, present[0].1)
+        };
+        CrossSection::from_unit(value, unit)
     }
 }
 
@@ -329,112 +318,80 @@ pub struct AnalysisManifest {
 /// invalid optional TOML float (e.g. `filter_eff = nan`) into `None` and apply defaults.
 pub(crate) fn find_non_finite_toml_float(val: &toml::Value, path: &str) -> Option<(String, f64)> {
     match val {
-        toml::Value::Float(f) if !f.is_finite() => Some((
+        toml::Value::Float(f) if !f.is_finite() => {
+            let path = if path.is_empty() { "<root>" } else { path };
+            Some((path.to_string(), *f))
+        }
+        toml::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(idx, item)| find_non_finite_toml_float(item, &format!("{path}[{idx}]"))),
+        toml::Value::Table(table) => table.iter().find_map(|(key, item)| {
             if path.is_empty() {
-                "<root>".to_string()
+                find_non_finite_toml_float(item, key)
             } else {
-                path.to_string()
-            },
-            *f,
-        )),
-        toml::Value::Array(arr) => {
-            for (idx, item) in arr.iter().enumerate() {
-                let child = if path.is_empty() {
-                    format!("[{idx}]")
-                } else {
-                    format!("{path}[{idx}]")
-                };
-                if let Some(hit) = find_non_finite_toml_float(item, &child) {
-                    return Some(hit);
-                }
+                find_non_finite_toml_float(item, &format!("{path}.{key}"))
             }
-            None
-        }
-        toml::Value::Table(tbl) => {
-            for (k, v) in tbl {
-                let child = if path.is_empty() {
-                    k.clone()
-                } else {
-                    format!("{path}.{k}")
-                };
-                if let Some(hit) = find_non_finite_toml_float(v, &child) {
-                    return Some(hit);
-                }
-            }
-            None
-        }
+        }),
         _ => None,
     }
 }
 
 impl AnalysisManifest {
     pub fn from_toml_str(input: &str) -> Result<Self> {
+        let invalid = |reason: String| Err(XsecError::InvalidAnalysis(reason));
         let raw_val: toml::Value = toml::from_str(input)?;
         if let Some((path, bad)) = find_non_finite_toml_float(&raw_val, "") {
-            return Err(XsecError::InvalidAnalysis(format!(
+            return invalid(format!(
                 "non-finite float ({bad}) at TOML key '{path}' is not allowed"
-            )));
+            ));
         }
         let mut json_val = serde_json::to_value(raw_val)?;
 
-        // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`
+        // Check the schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`
         // schemas always report "unsupported schema" rather than "unknown field".
-        if let Some(schema_str) = json_val.get("schema").and_then(serde_json::Value::as_str) {
-            if schema_str != "xsec-analysis/0" {
-                return Err(XsecError::InvalidAnalysis(format!(
-                    "unsupported analysis schema '{schema_str}', expected 'xsec-analysis/0'"
-                )));
-            }
-        }
-
-        let extensions = strip_x_extensions(&mut json_val)?;
-        let mut m: Self = serde_json::from_value(json_val).map_err(|e| {
-            XsecError::InvalidAnalysis(format!("strict schema validation failed: {e}"))
-        })?;
-        m.extensions = extensions;
-
-        if m.schema != "xsec-analysis/0" {
-            return Err(XsecError::InvalidAnalysis(format!(
-                "unsupported analysis schema '{}', expected 'xsec-analysis/0'",
-                m.schema
-            )));
-        }
-        if let Some(tev) = m.defaults.sqrt_s_tev {
-            SqrtSGeV::from_tev(tev)?;
-        }
-        for key in m.lint.keys() {
-            if LintRule::from_token(key).is_none() {
-                return Err(XsecError::InvalidAnalysis(format!(
-                    "unknown lint rule '{key}' in [lint] table"
-                )));
-            }
-        }
-        for ov in &m.overrides {
-            if ov.sample.trim().is_empty() {
-                return Err(XsecError::InvalidAnalysis(
-                    "override 'sample' must be non-empty".to_string(),
+        if let Some(schema) = json_val.get("schema").and_then(serde_json::Value::as_str) {
+            if schema != "xsec-analysis/0" {
+                return invalid(format!(
+                    "unsupported analysis schema '{schema}', expected 'xsec-analysis/0'"
                 ));
             }
-            if ov.reason.trim().is_empty() {
-                return Err(XsecError::InvalidAnalysis(format!(
-                    "override for sample '{}' must provide a non-empty 'reason'",
-                    ov.sample
-                )));
+        }
+
+        let extensions = strip_x_extensions(&mut json_val);
+        let mut manifest: Self = serde_json::from_value(json_val).map_err(|e| {
+            XsecError::InvalidAnalysis(format!("strict schema validation failed: {e}"))
+        })?;
+        manifest.extensions = extensions;
+
+        if let Some(tev) = manifest.defaults.sqrt_s_tev {
+            SqrtSGeV::from_tev(tev)?;
+        }
+        for key in manifest.lint.keys() {
+            if LintRule::from_token(key).is_none() {
+                return invalid(format!("unknown lint rule '{key}' in [lint] table"));
             }
-            if ov.source.trim().is_empty() {
-                return Err(XsecError::InvalidAnalysis(format!(
-                    "override for sample '{}' must provide a non-empty 'source'",
-                    ov.sample
-                )));
+        }
+        for rule in &manifest.overrides {
+            if rule.sample.trim().is_empty() {
+                return invalid("override 'sample' must be non-empty".to_string());
             }
-            if !ov.expect_rel_tol.is_finite() || ov.expect_rel_tol < 0.0 {
+            for (field, text) in [("reason", &rule.reason), ("source", &rule.source)] {
+                if text.trim().is_empty() {
+                    return invalid(format!(
+                        "override for sample '{}' must provide a non-empty '{field}'",
+                        rule.sample
+                    ));
+                }
+            }
+            if !rule.expect_rel_tol.is_finite() || rule.expect_rel_tol < 0.0 {
                 return Err(XsecError::value(
                     "expect_rel_tol",
-                    ov.expect_rel_tol,
+                    rule.expect_rel_tol,
                     "must be finite and >= 0",
                 ));
             }
         }
-        Ok(m)
+        Ok(manifest)
     }
 }

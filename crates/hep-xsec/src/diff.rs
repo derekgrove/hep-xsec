@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use crate::error::{Result, XsecError};
 use crate::lock::{LockFile, LockedPackRef, LockedSample};
 use crate::reweight::{pair_samples, MatchMode, SamplePairing};
+use crate::text::short_hash;
 
 /// Output format for [`LockDiff::format`].
 #[non_exhaustive]
@@ -760,15 +761,6 @@ fn pair_must_reskim(old: &LockedSample, new: &LockedSample) -> bool {
         }
     }
     false
-}
-
-fn short_hash(sha: &str) -> &str {
-    let end = sha
-        .char_indices()
-        .nth(8)
-        .map(|(idx, _)| idx)
-        .unwrap_or(sha.len());
-    &sha[..end]
 }
 
 fn format_opt_pb(val: Option<f64>) -> String {

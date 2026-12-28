@@ -1,8 +1,8 @@
-use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::process::{EwOrder, Order, QcdOrder, ResumOrder};
+use crate::text::sha256_hex;
 
 pub mod genxsec;
 pub mod pmg;
@@ -71,16 +71,6 @@ impl ImportMeta {
                 .unwrap_or_else(|| sha256_hex(b"")),
         }
     }
-}
-
-/// Compute lowercase 64-character hex SHA-256 digest of `bytes`.
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }
 
 /// Validate `ImportMeta` fields before emitting an `xsec-pack/0` document.

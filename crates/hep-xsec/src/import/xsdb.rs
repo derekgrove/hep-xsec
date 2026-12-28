@@ -4,10 +4,11 @@ use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::import::{
-    format_order_inline_toml, format_toml_f64, parse_order_label, sanitize_slug, sha256_hex,
-    toml_quote, validate_import_meta, write_imported_origin_toml, ImportMeta,
+    format_order_inline_toml, format_toml_f64, parse_order_label, sanitize_slug, toml_quote,
+    validate_import_meta, write_imported_origin_toml, ImportMeta,
 };
 use crate::process::{validate_slug, SqrtSGeV};
+use crate::text::sha256_hex;
 use crate::units::XsecUnit;
 
 /// One sanitized, strictly positive record parsed from an offline CMS XSDB JSON dump.

@@ -6,7 +6,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
@@ -14,6 +13,7 @@ use crate::lock::{LockFile, LockedPackRef, PackRegistry};
 use crate::process::SqrtSGeV;
 use crate::provenance::{Derivation, ExplainReport, ProductFactor};
 use crate::sample::{LintLevel, LintSuppression};
+use crate::text::{hex, normalize_zero, sha256_hex};
 use crate::unc::{effective_nuisance_components, TheoryUnc};
 use crate::units::{CrossSection, LumiUnit, Luminosity, SignedNormPolicy, XsecUnit};
 
@@ -173,12 +173,7 @@ pub fn compute_input_digest<S: AsRef<str>>(items: &[S]) -> String {
         hasher.update((bytes.len() as u64).to_be_bytes());
         hasher.update(bytes);
     }
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    hex(hasher.finalize())
 }
 
 /// Declarative `xsec-ledger/0` input manifest (TOML or JSON).
@@ -723,10 +718,10 @@ impl NormLedger {
         let computed_n_eff = (sample.sum_gen_weights * sample.sum_gen_weights) / sum_w2;
         let mc_stat_yield = sample
             .mc_stat_yield
-            .unwrap_or_else(|| norm_zero(sample.lumi_weight.weight().abs() * sqrt_s2));
+            .unwrap_or_else(|| normalize_zero(sample.lumi_weight.weight().abs() * sqrt_s2));
         let mc_stat_rel = sample
             .mc_stat_rel
-            .unwrap_or_else(|| norm_zero(sqrt_s2 / sample.sum_gen_weights.abs()));
+            .unwrap_or_else(|| normalize_zero(sqrt_s2 / sample.sum_gen_weights.abs()));
 
         let sqrt_node = Derivation::Derived {
             pack_id: "ledger".to_string(),
@@ -1015,11 +1010,7 @@ pub fn build_ledger(
             (resolved.xsec_pb, ls.unc.clone().or(resolved.unc))
         };
 
-        let xsec = if ls.signed {
-            CrossSection::from_unit_signed(xsec_pb, XsecUnit::Pb)?
-        } else {
-            CrossSection::from_pb(xsec_pb)?
-        };
+        let xsec = CrossSection::from_unit_with_sign(xsec_pb, XsecUnit::Pb, ls.signed)?;
 
         // Resolve luminosity: explicit `input.era` -> `ls.campaign` in `[eras]` -> global `lumi`.
         let (lumi, resolved_era) = if let Some(era_name) = &input.era {
@@ -1088,7 +1079,7 @@ pub fn build_ledger(
             let Some(policy) = input.signed_norm_policy else {
                 return Err(XsecError::SignedNormalizationRequired);
             };
-            let y = norm_zero(lumi.expected_yield_signed(xsec, policy));
+            let y = normalize_zero(lumi.expected_yield_signed(xsec, policy));
             if !y.is_finite() {
                 return Err(XsecError::value(
                     "expected_yield",
@@ -1102,7 +1093,7 @@ pub fn build_ledger(
                     input.name, input.sum_gen_weights
                 )));
             }
-            let w = LumiWeight::from_signed(norm_zero(y / input.sum_gen_weights))?;
+            let w = LumiWeight::from_signed(normalize_zero(y / input.sum_gen_weights))?;
             (y, w, Some(policy))
         } else {
             if !input.sum_gen_weights.is_finite() || input.sum_gen_weights <= 0.0 {
@@ -1111,7 +1102,7 @@ pub fn build_ledger(
                     input.name, input.sum_gen_weights
                 )));
             }
-            let y = norm_zero(lumi.expected_yield(xsec)?);
+            let y = normalize_zero(lumi.expected_yield(xsec)?);
             if !y.is_finite() {
                 return Err(XsecError::value(
                     "expected_yield",
@@ -1119,7 +1110,7 @@ pub fn build_ledger(
                     "expected yield overflowed finite range",
                 ));
             }
-            let w = LumiWeight::new(norm_zero(y / input.sum_gen_weights))?;
+            let w = LumiWeight::new(normalize_zero(y / input.sum_gen_weights))?;
             (y, w, None)
         };
 
@@ -1136,8 +1127,8 @@ pub fn build_ledger(
                 )));
             }
             let sqrt_s2 = libm::sqrt(s2);
-            let stat_y = norm_zero(lumi_weight.weight().abs() * sqrt_s2);
-            let stat_rel = norm_zero(sqrt_s2 / input.sum_gen_weights.abs());
+            let stat_y = normalize_zero(lumi_weight.weight().abs() * sqrt_s2);
+            let stat_rel = normalize_zero(sqrt_s2 / input.sum_gen_weights.abs());
             if !stat_y.is_finite() || stat_y <= 0.0 {
                 return Err(XsecError::InvalidLedger(format!(
                         "sample '{}' computed mc_stat_yield={stat_y} must be finite and strictly positive",
@@ -1160,7 +1151,7 @@ pub fn build_ledger(
             }
             let n_eff_val = input
                 .n_eff
-                .unwrap_or_else(|| norm_zero(computed_n_eff.min(raw_f)));
+                .unwrap_or_else(|| normalize_zero(computed_n_eff.min(raw_f)));
             (Some(n_eff_val), Some(stat_y), Some(stat_rel))
         } else {
             (input.n_eff, None, None)
@@ -1243,13 +1234,13 @@ pub fn build_ledger(
                 sqrt_s_gev: ls.sqrt_s_gev,
                 process: ls.process.clone(),
                 params: ls.params.clone(),
-                xsec_pb: norm_zero(xsec_pb),
+                xsec_pb: normalize_zero(xsec_pb),
                 lumi_inv_pb: lumi.inv_pb(),
-                sum_gen_weights: norm_zero(input.sum_gen_weights),
+                sum_gen_weights: normalize_zero(input.sum_gen_weights),
                 n_events_raw: input.n_events_raw,
-                f_neg: input.f_neg.map(norm_zero),
+                f_neg: input.f_neg.map(normalize_zero),
                 n_eff: effective_n_eff,
-                sum_gen_weights_sq: input.sum_gen_weights_sq.map(norm_zero),
+                sum_gen_weights_sq: input.sum_gen_weights_sq.map(normalize_zero),
                 mc_stat_yield,
                 mc_stat_rel,
                 input_digest: input.input_digest.clone(),
@@ -1307,7 +1298,8 @@ pub fn build_ledger(
 
     // Sum total expected yield in deterministic sorted `BTreeMap` order so `ledger_sha256`
     // is bit-identical regardless of `[[sample]]` declaration order in the manifest.
-    let total_expected_yield = norm_zero(samples.values().map(|s| s.expected_yield).sum::<f64>());
+    let total_expected_yield =
+        normalize_zero(samples.values().map(|s| s.expected_yield).sum::<f64>());
     if !total_expected_yield.is_finite() {
         return Err(XsecError::value(
             "total_expected_yield",
@@ -1326,7 +1318,7 @@ pub fn build_ledger(
                     sy * sy
                 })
                 .sum();
-            let tot = norm_zero(libm::sqrt(sum_sq));
+            let tot = normalize_zero(libm::sqrt(sum_sq));
             if !tot.is_finite() || tot <= 0.0 {
                 return Err(XsecError::value(
                     "total_mc_stat_yield",
@@ -1435,12 +1427,12 @@ fn compute_correlated_yield_shifts(
                 tag: tag.clone(),
                 samples: participating,
                 nominal_yield: total_expected_yield,
-                down_yield: norm_zero(total_expected_yield - signed_dn),
-                up_yield: norm_zero(total_expected_yield + signed_up),
-                down_abs: norm_zero(down_abs),
-                up_abs: norm_zero(up_abs),
-                down_rel: norm_zero(down_rel),
-                up_rel: norm_zero(up_rel),
+                down_yield: normalize_zero(total_expected_yield - signed_dn),
+                up_yield: normalize_zero(total_expected_yield + signed_up),
+                down_abs: normalize_zero(down_abs),
+                up_abs: normalize_zero(up_abs),
+                down_rel: normalize_zero(down_rel),
+                up_rel: normalize_zero(up_rel),
             },
         );
     }
@@ -1460,10 +1452,10 @@ fn compute_correlated_yield_shifts(
         let down_rel = if denom == 0.0 { 0.0 } else { down_abs / denom };
         let up_rel = if denom == 0.0 { 0.0 } else { up_abs / denom };
         Some(YieldShift {
-            down_yield: norm_zero(total_expected_yield - sign * down_abs),
-            up_yield: norm_zero(total_expected_yield + sign * up_abs),
-            down_rel: norm_zero(down_rel),
-            up_rel: norm_zero(up_rel),
+            down_yield: normalize_zero(total_expected_yield - sign * down_abs),
+            up_yield: normalize_zero(total_expected_yield + sign * up_abs),
+            down_rel: normalize_zero(down_rel),
+            up_rel: normalize_zero(up_rel),
         })
     };
 
@@ -1477,10 +1469,10 @@ fn compute_correlated_yield_shifts(
 /// `Y * (1 - down_rel)` / `Y * (1 + up_rel)` scales the signed cross-section magnitude consistently.
 fn yield_shift_from_rel(expected_yield: f64, down_rel: f64, up_rel: f64) -> YieldShift {
     YieldShift {
-        down_yield: norm_zero(expected_yield * (1.0 - down_rel)),
-        up_yield: norm_zero(expected_yield * (1.0 + up_rel)),
-        down_rel: norm_zero(down_rel),
-        up_rel: norm_zero(up_rel),
+        down_yield: normalize_zero(expected_yield * (1.0 - down_rel)),
+        up_yield: normalize_zero(expected_yield * (1.0 + up_rel)),
+        down_rel: normalize_zero(down_rel),
+        up_rel: normalize_zero(up_rel),
     }
 }
 
@@ -1683,7 +1675,7 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
             } else {
                 s.xsec_pb
             };
-        let expected_y = norm_zero(eff_xsec_pb * s.lumi_inv_pb);
+        let expected_y = normalize_zero(eff_xsec_pb * s.lumi_inv_pb);
         let y_denom = expected_y.abs().max(s.expected_yield.abs()).max(1e-30);
         if !expected_y.is_finite() || (s.expected_yield - expected_y).abs() / y_denom > 1e-12 {
             return Err(XsecError::InvalidLedger(format!(
@@ -1691,7 +1683,7 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
                 s.name, s.expected_yield
             )));
         }
-        let expected_w = norm_zero(s.expected_yield / s.sum_gen_weights);
+        let expected_w = normalize_zero(s.expected_yield / s.sum_gen_weights);
         let w_actual = s.lumi_weight.weight();
         let w_denom = expected_w.abs().max(w_actual.abs()).max(1e-30);
         if !expected_w.is_finite() || (w_actual - expected_w).abs() / w_denom > 1e-12 {
@@ -1772,8 +1764,8 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
                 }
             }
             let sqrt_s2 = libm::sqrt(s2);
-            let exp_stat_y = norm_zero(s.lumi_weight.weight().abs() * sqrt_s2);
-            let exp_stat_rel = norm_zero(sqrt_s2 / s.sum_gen_weights.abs());
+            let exp_stat_y = normalize_zero(s.lumi_weight.weight().abs() * sqrt_s2);
+            let exp_stat_rel = normalize_zero(sqrt_s2 / s.sum_gen_weights.abs());
             let Some(stat_y) = s.mc_stat_yield else {
                 return Err(XsecError::InvalidLedger(format!(
                     "sample '{}' has sum_gen_weights_sq but is missing mc_stat_yield",
@@ -1885,7 +1877,7 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
         }
     }
 
-    let sum_expected_yield = norm_zero(
+    let sum_expected_yield = normalize_zero(
         ledger
             .payload
             .samples
@@ -1923,7 +1915,7 @@ fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
                     sy * sy
                 })
                 .sum();
-            let expected = norm_zero(libm::sqrt(sum_sq));
+            let expected = normalize_zero(libm::sqrt(sum_sq));
             let denom = expected.abs().max(actual.abs()).max(1e-30);
             if !actual.is_finite()
                 || actual <= 0.0
@@ -2123,24 +2115,6 @@ pub(crate) fn verify_lock_hash(lock: &LockFile) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-#[inline]
-fn norm_zero(v: f64) -> f64 {
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
 }
 
 #[cfg(test)]

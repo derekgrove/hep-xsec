@@ -121,10 +121,8 @@ impl TryFrom<RawCrossSection> for CrossSection {
     type Error = XsecError;
 
     fn try_from(raw: RawCrossSection) -> Result<Self> {
-        match raw.sign_policy {
-            SignPolicy::StrictlyPositive => Self::from_unit(raw.pb, XsecUnit::Pb),
-            SignPolicy::SignedInterference => Self::from_unit_signed(raw.pb, XsecUnit::Pb),
-        }
+        let signed = raw.sign_policy == SignPolicy::SignedInterference;
+        Self::from_unit_with_sign(raw.pb, XsecUnit::Pb, signed)
     }
 }
 
@@ -143,38 +141,30 @@ pub struct CrossSection {
 impl CrossSection {
     /// Construct a strictly positive cross section from a value and unit.
     pub fn from_unit(value: f64, unit: XsecUnit) -> Result<Self> {
-        if !value.is_finite() {
-            return Err(XsecError::value("cross_section", value, "must be finite"));
-        }
-        if value <= 0.0 {
+        if value.is_finite() && value <= 0.0 {
             return Err(XsecError::NonPositiveCrossSection {
                 value,
                 unit: unit.as_str(),
             });
         }
-        let pb = value * unit.to_pb_factor();
-        if !pb.is_finite() {
-            return Err(XsecError::value(
-                "cross_section",
-                value,
-                "overflows finite pb range after unit conversion",
-            ));
-        }
-        if pb <= 0.0 {
+        let xsec = Self::convert(value, unit, SignPolicy::StrictlyPositive)?;
+        if xsec.pb <= 0.0 {
             return Err(XsecError::value(
                 "cross_section",
                 value,
                 "underflows strictly positive pb range after unit conversion",
             ));
         }
-        Ok(Self {
-            pb,
-            sign_policy: SignPolicy::StrictlyPositive,
-        })
+        Ok(xsec)
     }
 
     /// Construct an explicitly signed interference cross section (allows negative or zero finite values).
     pub fn from_unit_signed(value: f64, unit: XsecUnit) -> Result<Self> {
+        Self::convert(value, unit, SignPolicy::SignedInterference)
+    }
+
+    /// Convert a finite value to pb; the sign is the caller's responsibility.
+    fn convert(value: f64, unit: XsecUnit, sign_policy: SignPolicy) -> Result<Self> {
         if !value.is_finite() {
             return Err(XsecError::value("cross_section", value, "must be finite"));
         }
@@ -186,10 +176,16 @@ impl CrossSection {
                 "overflows finite pb range after unit conversion",
             ));
         }
-        Ok(Self {
-            pb,
-            sign_policy: SignPolicy::SignedInterference,
-        })
+        Ok(Self { pb, sign_policy })
+    }
+
+    /// [`Self::from_unit_signed`] when `signed`, otherwise [`Self::from_unit`].
+    pub(crate) fn from_unit_with_sign(value: f64, unit: XsecUnit, signed: bool) -> Result<Self> {
+        if signed {
+            Self::from_unit_signed(value, unit)
+        } else {
+            Self::from_unit(value, unit)
+        }
     }
 
     pub fn from_mb(value: f64) -> Result<Self> {
@@ -209,11 +205,11 @@ impl CrossSection {
     }
 
     pub fn mb(self) -> f64 {
-        self.pb / XsecUnit::Mb.to_pb_factor()
+        self.in_unit(XsecUnit::Mb)
     }
 
     pub fn nb(self) -> f64 {
-        self.pb / XsecUnit::Nb.to_pb_factor()
+        self.in_unit(XsecUnit::Nb)
     }
 
     pub fn pb(self) -> f64 {
@@ -221,7 +217,7 @@ impl CrossSection {
     }
 
     pub fn fb(self) -> f64 {
-        self.pb / XsecUnit::Fb.to_pb_factor()
+        self.in_unit(XsecUnit::Fb)
     }
 
     pub fn in_unit(self, unit: XsecUnit) -> f64 {
@@ -249,19 +245,14 @@ impl CrossSection {
                 "scaled cross section overflows finite pb range",
             ));
         }
-        match self.sign_policy {
-            SignPolicy::StrictlyPositive => {
-                if factor <= 0.0 {
-                    return Err(XsecError::value(
-                        "scale_factor",
-                        factor,
-                        "must be strictly positive for non-signed cross section",
-                    ));
-                }
-                Self::from_pb(pb)
-            }
-            SignPolicy::SignedInterference => Self::from_unit_signed(pb, XsecUnit::Pb),
+        if !self.is_signed() && factor <= 0.0 {
+            return Err(XsecError::value(
+                "scale_factor",
+                factor,
+                "must be strictly positive for non-signed cross section",
+            ));
         }
+        Self::from_unit_with_sign(pb, XsecUnit::Pb, self.is_signed())
     }
 
     /// Add two cross sections with matching sign semantics.
@@ -274,11 +265,7 @@ impl CrossSection {
                 "summed cross section overflows finite pb range",
             ));
         }
-        if self.is_signed() || other.is_signed() {
-            Self::from_unit_signed(sum, XsecUnit::Pb)
-        } else {
-            Self::from_pb(sum)
-        }
+        Self::from_unit_with_sign(sum, XsecUnit::Pb, self.is_signed() || other.is_signed())
     }
 }
 
@@ -369,7 +356,7 @@ impl Luminosity {
         if xsec.is_signed() {
             return Err(XsecError::SignedNormalizationRequired);
         }
-        Ok(self.inv_pb * xsec.pb())
+        Ok(self.expected_yield_signed(xsec, SignedNormPolicy::AlgebraicSigned))
     }
 
     /// Expected event count with explicit handling for `SignPolicy::SignedInterference`.

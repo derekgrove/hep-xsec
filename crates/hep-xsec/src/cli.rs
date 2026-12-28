@@ -27,6 +27,7 @@ use crate::import::{
     susy_wg::embedded_energies_tev, GenXSecReport, ImportMeta, PmgDatabase, SusyWgFormat,
     TableFormat, DEFAULT_IMPORT_LICENSE,
 };
+use crate::text::trim_decimal_zeros;
 use crate::unc::uses_legacy_residual_decomposition;
 use crate::{
     build_ledger, build_lock, plan_ledger_reweight_with_options, plan_reweight_with_options,
@@ -414,15 +415,6 @@ pub fn format_sig_figs(val: f64, sig_figs: usize) -> String {
         }
     };
     format!("{sign}{}", trim_decimal_zeros(&plain))
-}
-
-/// Drop trailing zeros after a decimal point, and the point itself if nothing follows it.
-pub(crate) fn trim_decimal_zeros(s: &str) -> &str {
-    if !s.contains('.') {
-        return s;
-    }
-    let trimmed = s.trim_end_matches('0');
-    trimmed.strip_suffix('.').unwrap_or(trimmed)
 }
 
 // ============================================================================

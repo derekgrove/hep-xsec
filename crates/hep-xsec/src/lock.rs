@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, XsecError};
@@ -14,6 +13,7 @@ use crate::provenance::{
     Derivation, EntryOrigin, ExplainReport, ProductFactor, UncDerivation, ValueSpace,
 };
 use crate::sample::{AnalysisManifest, BrTerm, LintLevel, MatchingScheme, MonotonicityExpect};
+use crate::text::sha256_hex;
 use crate::unc::TheoryUnc;
 use crate::units::{CrossSection, XsecUnit};
 
@@ -3626,14 +3626,4 @@ fn is_likely_unit_slip(ratio: f64) -> bool {
         }
     }
     false
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
 }

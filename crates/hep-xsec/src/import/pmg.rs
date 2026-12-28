@@ -3,11 +3,12 @@ use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::import::{
-    format_toml_f64, sanitize_slug, sha256_hex, toml_quote, validate_import_meta,
-    write_imported_origin_toml, ImportMeta,
+    format_toml_f64, sanitize_slug, toml_quote, validate_import_meta, write_imported_origin_toml,
+    ImportMeta,
 };
 use crate::process::{validate_slug, IncludeKind, IncludeTag, SqrtSGeV};
 use crate::sample::{GeneratorWitness, MatchingScheme};
+use crate::text::sha256_hex;
 use crate::units::{CrossSection, XsecUnit};
 
 /// Composite primary key for ATLAS `PMGxsecDB_mc{15,16,21,23}.txt` rows.

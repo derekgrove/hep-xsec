@@ -1,9 +1,9 @@
-use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use crate::error::Result;
 use crate::export::json::{build_export, ExportPayload};
 use crate::lock::{LockFile, PackRegistry};
+use crate::text::{csv_f64, csv_field};
 
 const CSV_HEADER: &str = "name,dataset,sqrt_s_tev,xsec_pb,campaign,sigma_pb,br,filter_eff,multiplicity,k_factor,k_ew,unc_down_rel,unc_up_rel,process,order,implied_k,overridden,refs\n";
 
@@ -29,37 +29,26 @@ pub fn export_ledger_csv(ledger: &crate::ledger::NormLedger) -> Result<String> {
     );
     for s in ledger.payload.samples.values() {
         let era = s.era.as_deref().or(s.campaign.as_deref()).unwrap_or("");
-        let sum_w2 = s.sum_gen_weights_sq.map(format_csv_f64).unwrap_or_default();
-        let mc_stat_yield = s.mc_stat_yield.map(format_csv_f64).unwrap_or_default();
-        let mc_stat_rel = s.mc_stat_rel.map(format_csv_f64).unwrap_or_default();
+        let sum_w2 = s.sum_gen_weights_sq.map(csv_f64).unwrap_or_default();
+        let mc_stat_yield = s.mc_stat_yield.map(csv_f64).unwrap_or_default();
+        let mc_stat_rel = s.mc_stat_rel.map(csv_f64).unwrap_or_default();
         let _ = writeln!(
             &mut out,
             "{},{},{},{},{},{},{},{},{},{},{}",
-            escape_csv_field(&s.name),
-            escape_csv_field(era),
-            format_csv_f64(s.xsec_pb),
-            format_csv_f64(s.lumi_inv_pb),
-            format_csv_f64(s.sum_gen_weights),
+            csv_field(&s.name),
+            csv_field(era),
+            csv_f64(s.xsec_pb),
+            csv_f64(s.lumi_inv_pb),
+            csv_f64(s.sum_gen_weights),
             s.n_events_raw,
-            format_csv_f64(s.lumi_weight.weight()),
-            format_csv_f64(s.expected_yield),
+            csv_f64(s.lumi_weight.weight()),
+            csv_f64(s.expected_yield),
             sum_w2,
             mc_stat_yield,
             mc_stat_rel,
         );
     }
     Ok(out)
-}
-
-/// Format an `f64` for CSV so it ALWAYS contains `.` or `e`/`E` (e.g. `1.0`, `125.0`, NEVER `1`
-/// or `125`), preventing ROOT `RDataFrame::FromCSV` from inferring `Long64_t` and truncating rows.
-fn format_csv_f64(v: f64) -> String {
-    let v = if v == 0.0 { 0.0 } else { v };
-    let mut s = format!("{v}");
-    if v.is_finite() && !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        s.push_str(".0");
-    }
-    s
 }
 
 fn format_csv(payload: &ExportPayload) -> String {
@@ -69,12 +58,12 @@ fn format_csv(payload: &ExportPayload) -> String {
         let camp = r.campaign.as_deref().unwrap_or("");
         let (sigma_pb, br, filter_eff, mult, k_fac, k_ew) = match &r.factors {
             Some(f) => (
-                format_csv_f64(f.sigma_pb),
-                format_csv_f64(f.br),
-                format_csv_f64(f.filter_eff),
-                format_csv_f64(f.multiplicity),
-                format_csv_f64(f.k_factor),
-                format_csv_f64(f.k_ew),
+                csv_f64(f.sigma_pb),
+                csv_f64(f.br),
+                csv_f64(f.filter_eff),
+                csv_f64(f.multiplicity),
+                csv_f64(f.k_factor),
+                csv_f64(f.k_ew),
             ),
             None => (
                 String::new(),
@@ -85,22 +74,22 @@ fn format_csv(payload: &ExportPayload) -> String {
                 String::new(),
             ),
         };
-        let dn = r.unc_down_rel.map(format_csv_f64).unwrap_or_default();
-        let up = r.unc_up_rel.map(format_csv_f64).unwrap_or_default();
+        let dn = r.unc_down_rel.map(csv_f64).unwrap_or_default();
+        let up = r.unc_up_rel.map(csv_f64).unwrap_or_default();
         let proc = r.process.as_deref().unwrap_or("");
         let ord = r.order.as_deref().unwrap_or("");
-        let ik = r.implied_k.map(format_csv_f64).unwrap_or_default();
+        let ik = r.implied_k.map(csv_f64).unwrap_or_default();
         let ov = if r.overridden { "true" } else { "false" };
         let refs = r.refs.join(";");
 
         let _ = writeln!(
             &mut out,
             "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            escape_csv_field(&r.name),
-            escape_csv_field(ds),
-            format_csv_f64(r.sqrt_s_tev),
-            format_csv_f64(r.xsec_pb),
-            escape_csv_field(camp),
+            csv_field(&r.name),
+            csv_field(ds),
+            csv_f64(r.sqrt_s_tev),
+            csv_f64(r.xsec_pb),
+            csv_field(camp),
             sigma_pb,
             br,
             filter_eff,
@@ -109,32 +98,14 @@ fn format_csv(payload: &ExportPayload) -> String {
             k_ew,
             dn,
             up,
-            escape_csv_field(proc),
-            escape_csv_field(ord),
+            csv_field(proc),
+            csv_field(ord),
             ik,
             ov,
-            escape_csv_field(&refs),
+            csv_field(&refs),
         );
     }
     out
-}
-
-fn escape_csv_field(field: &str) -> Cow<'_, str> {
-    if field.contains([',', '"', '\n', '\r']) || field.starts_with('#') {
-        let mut escaped = String::with_capacity(field.len() + 2);
-        escaped.push('"');
-        for ch in field.chars() {
-            if ch == '"' {
-                escaped.push_str("\"\"");
-            } else {
-                escaped.push(ch);
-            }
-        }
-        escaped.push('"');
-        Cow::Owned(escaped)
-    } else {
-        Cow::Borrowed(field)
-    }
 }
 
 #[cfg(test)]

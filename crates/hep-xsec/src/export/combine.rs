@@ -15,7 +15,7 @@ use crate::export::json::resolve_off_node_sample;
 use crate::ledger::NormLedger;
 use crate::lock::{LockFile, PackRegistry};
 use crate::unc::{
-    effective_nuisance_components, nuisance_name_from_correlation_key, sanitize_nuisance_token,
+    effective_nuisance_components, nuisance_name_from_correlation_key, sample_nuisance_name,
     AsymRel, PyhfNormSys, TheoryUnc, TotalRule,
 };
 
@@ -181,14 +181,6 @@ fn sanitize_combine_ident(raw: &str) -> String {
     } else {
         out
     }
-}
-
-fn sample_nuisance_name(sample: &str, comp: &str) -> String {
-    format!(
-        "xsec_{}_{}",
-        sanitize_nuisance_token(sample),
-        sanitize_nuisance_token(comp)
-    )
 }
 
 fn group_name_for_component(component_kind: &str) -> String {

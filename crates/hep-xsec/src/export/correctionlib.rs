@@ -21,8 +21,9 @@ use crate::export::json::resolve_off_node_sample;
 use crate::ledger::NormLedger;
 use crate::lock::{LockFile, LockedPackRef, PackRegistry};
 use crate::reweight::{ReweightKind, ReweightPlan, ReweightStatus};
+use crate::text::normalize_zero;
 use crate::unc::{
-    effective_nuisance_components, nuisance_name_from_correlation_key, sanitize_nuisance_token,
+    effective_nuisance_components, nuisance_name_from_correlation_key, sample_nuisance_name,
     TheoryUnc,
 };
 
@@ -80,23 +81,6 @@ fn format_packs_provenance(packs: &BTreeMap<String, LockedPackRef>) -> String {
         .map(|(pack_ed, pref)| format!("{pack_ed}={}", pref.sha256))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-#[inline]
-fn normalize_zero(v: f64) -> f64 {
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
-}
-
-fn sample_nuisance_name(sample: &str, comp: &str) -> String {
-    format!(
-        "xsec_{}_{}",
-        sanitize_nuisance_token(sample),
-        sanitize_nuisance_token(comp)
-    )
 }
 
 fn allocate_unique_name(base_name: String, used_names: &mut BTreeSet<String>) -> String {
