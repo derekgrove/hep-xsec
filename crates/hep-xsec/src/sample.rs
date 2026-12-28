@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
 use crate::lint::LintRule;
@@ -340,37 +341,56 @@ pub struct AnalysisManifest {
     pub extensions: BTreeMap<String, serde_json::Value>,
 }
 
-/// Walk a parsed [`toml::Value`] tree before `serde_json::to_value` conversion and return the
-/// dotted key path and value of the first non-finite float (`NaN`, `inf`, `-inf`), if any.
+/// Dotted key path and value of the first non-finite float (`NaN`, `inf`, `-inf`) in a TOML
+/// document, which callers reject before converting the document to JSON.
 ///
 /// `serde_json::to_value` silently maps non-finite floats to JSON `null`, which would turn an
 /// invalid optional TOML float (e.g. `filter_eff = nan`) into `None` and apply defaults.
-pub(crate) fn find_non_finite_toml_float(val: &toml::Value, path: &str) -> Option<(String, f64)> {
-    match val {
-        toml::Value::Float(f) if !f.is_finite() => {
-            let path = if path.is_empty() { "<root>" } else { path };
-            Some((path.to_string(), *f))
-        }
-        toml::Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .find_map(|(idx, item)| find_non_finite_toml_float(item, &format!("{path}[{idx}]"))),
-        toml::Value::Table(table) => table.iter().find_map(|(key, item)| {
-            if path.is_empty() {
-                find_non_finite_toml_float(item, key)
-            } else {
-                find_non_finite_toml_float(item, &format!("{path}.{key}"))
-            }
-        }),
-        _ => None,
+pub(crate) fn find_non_finite_toml_float(document: &toml::Value) -> Option<(String, f64)> {
+    let mut path = String::new();
+    let bad = descend_to_non_finite(document, &mut path)?;
+    if path.is_empty() {
+        path.push_str("<root>");
     }
+    Some((path, bad))
+}
+
+/// Leave `path` at the first non-finite float below `value`, or as it was if there is none.
+fn descend_to_non_finite(value: &toml::Value, path: &mut String) -> Option<f64> {
+    let parent = path.len();
+    match value {
+        toml::Value::Float(float) => return (!float.is_finite()).then_some(*float),
+        toml::Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let _ = write!(path, "[{index}]");
+                if let Some(bad) = descend_to_non_finite(item, path) {
+                    return Some(bad);
+                }
+                path.truncate(parent);
+            }
+        }
+        toml::Value::Table(table) => {
+            for (key, item) in table {
+                if parent > 0 {
+                    path.push('.');
+                }
+                path.push_str(key);
+                if let Some(bad) = descend_to_non_finite(item, path) {
+                    return Some(bad);
+                }
+                path.truncate(parent);
+            }
+        }
+        _ => {}
+    }
+    None
 }
 
 impl AnalysisManifest {
     pub fn from_toml_str(input: &str) -> Result<Self> {
         let invalid = |reason: String| Err(XsecError::InvalidAnalysis(reason));
         let raw_val: toml::Value = toml::from_str(input)?;
-        if let Some((path, bad)) = find_non_finite_toml_float(&raw_val, "") {
+        if let Some((path, bad)) = find_non_finite_toml_float(&raw_val) {
             return invalid(format!(
                 "non-finite float ({bad}) at TOML key '{path}' is not allowed"
             ));

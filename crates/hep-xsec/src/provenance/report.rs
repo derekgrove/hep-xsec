@@ -1,6 +1,7 @@
 //! Self-verifying explanation reports, rendered as text, LaTeX, or JSON.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
@@ -129,7 +130,7 @@ impl ExplainReport {
     /// Render a human-readable plain-text audit explanation with equation, LaTeX line,
     /// aligned variable/value/origin table, uncertainty summary, recomputed check, and sources.
     pub fn render_text(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(1024);
         let _ = self.write_text(&mut out);
         out
     }
@@ -155,12 +156,12 @@ impl ExplainReport {
 
         let rows = self.derivation.variables();
         if !rows.is_empty() {
-            let width = |header: &str, cell: fn(&Variable) -> &String| {
-                let widest = rows.iter().map(|row| cell(row).len()).max();
+            let width = |header: &str, cell: fn(&Variable<'_>) -> usize| {
+                let widest = rows.iter().map(cell).max();
                 widest.unwrap_or(0).max(header.len())
             };
-            let name_width = width("variable", |row| &row.name);
-            let value_width = width("value", |row| &row.quantity);
+            let name_width = width("variable", |row| row.name.len());
+            let value_width = width("value", |row| row.quantity.len());
             writeln!(
                 out,
                 "\n{:<name_width$}  {:<value_width$}  origin",
@@ -352,25 +353,25 @@ impl ExplainReport {
 #[doc(hidden)]
 #[non_exhaustive]
 #[derive(Debug, Clone)]
-pub struct Variable {
+pub struct Variable<'a> {
     pub name: String,
     pub value: f64,
-    pub unit: Option<String>,
+    pub unit: Option<Cow<'a, str>>,
     pub origin: String,
-    pub source: Option<String>,
-    pub locator: Option<String>,
-    pub printed: Option<String>,
+    pub source: Option<Cow<'a, str>>,
+    pub locator: Option<&'a str>,
+    pub printed: Option<&'a str>,
     /// The value and its unit, as shown in reports.
     quantity: String,
 }
 
-impl Variable {
+impl Variable<'_> {
     /// A row for the value of `node`, without a reference to where that value was published.
     fn new(name: String, node: &Derivation, origin: String) -> Self {
         Self {
             name,
             value: node.value(),
-            unit: node.unit().map(|unit| unit.to_string()),
+            unit: node.unit().map(|unit| unit.as_str().into()),
             origin,
             source: None,
             locator: None,
@@ -383,13 +384,13 @@ impl Variable {
 impl Derivation {
     /// Key of the source that the value was taken from; for a product, that of its anchor.
     #[doc(hidden)]
-    pub fn primary_source(&self) -> Option<String> {
+    pub fn primary_source(&self) -> Option<Cow<'_, str>> {
         match self {
             Self::Transcribed { source_key, .. } => non_empty(source_key),
             Self::GeneratorAnchor { source, .. } | Self::Override { source, .. } => {
                 non_empty(source)
             }
-            Self::Imported { importer, file, .. } => Some(format!("{importer}:{file}")),
+            Self::Imported { importer, file, .. } => Some(format!("{importer}:{file}").into()),
             Self::Literal { .. } => None,
             _ => self.first_of_children(Self::primary_source),
         }
@@ -397,29 +398,29 @@ impl Derivation {
 
     /// Where the value stands in its source; for a product, that of its anchor.
     #[doc(hidden)]
-    pub fn primary_locator(&self) -> Option<String> {
+    pub fn primary_locator(&self) -> Option<&str> {
         match self {
-            Self::Transcribed { locator, .. } => locator.clone(),
-            Self::Imported { location, .. } => Some(location.clone()),
+            Self::Transcribed { locator, .. } => locator.as_deref(),
+            Self::Imported { location, .. } => Some(location),
             Self::GeneratorAnchor { .. } | Self::Literal { .. } => None,
             Self::Derived { note, .. } => self
                 .first_of_children(Self::primary_locator)
-                .or_else(|| note.clone()),
+                .or(note.as_deref()),
             _ => self.first_of_children(Self::primary_locator),
         }
     }
 
     /// The value as printed in its source, if it is a single published number.
     #[doc(hidden)]
-    pub fn primary_printed(&self) -> Option<String> {
+    pub fn primary_printed(&self) -> Option<&str> {
         match self {
-            Self::Transcribed { printed, .. } => printed.clone(),
+            Self::Transcribed { printed, .. } => printed.as_deref(),
             Self::UnitConversion { inner, .. } => inner.primary_printed(),
             _ => None,
         }
     }
 
-    fn first_of_children(&self, find: fn(&Self) -> Option<String>) -> Option<String> {
+    fn first_of_children<'a, T>(&'a self, find: fn(&'a Self) -> Option<T>) -> Option<T> {
         let anchor = match self {
             Self::Product { factors, .. } => factors.iter().find(|f| f.role == "anchor"),
             _ => None,
@@ -431,13 +432,13 @@ impl Derivation {
 
     /// The numbers this derivation starts from, in the order they appear.
     #[doc(hidden)]
-    pub fn variables(&self) -> Vec<Variable> {
+    pub fn variables(&self) -> Vec<Variable<'_>> {
         let mut rows = Vec::new();
         self.collect_variables(&mut rows);
         rows
     }
 
-    fn collect_variables(&self, rows: &mut Vec<Variable>) {
+    fn collect_variables<'a>(&'a self, rows: &mut Vec<Variable<'a>>) {
         let row = match self {
             Self::Transcribed {
                 pack_id,
@@ -463,8 +464,8 @@ impl Derivation {
                 };
                 Variable {
                     source: non_empty(source_key),
-                    locator: locator.clone(),
-                    printed: printed.clone(),
+                    locator: locator.as_deref(),
+                    printed: printed.as_deref(),
                     ..Variable::new(name, self, origin)
                 }
             }
@@ -487,7 +488,7 @@ impl Derivation {
                 }
                 let name = format_entry_label(pack_id, edition, entry_id);
                 Variable {
-                    locator: note.clone(),
+                    locator: note.as_deref(),
                     ..Variable::new(name, self, origin)
                 }
             }
@@ -514,7 +515,7 @@ impl Derivation {
                 let origin = format!("exact SI unit conversion (1 {from} = {factor} {to})");
                 Variable {
                     value: *factor,
-                    unit: Some(format!("{to}/{from}")),
+                    unit: Some(format!("{to}/{from}").into()),
                     quantity: factor.to_string(),
                     ..Variable::new(format!("conv({from}->{to})"), self, origin)
                 }
@@ -534,7 +535,7 @@ impl Derivation {
                 }
                 origin.push(')');
                 Variable {
-                    source: Some(source.clone()),
+                    source: Some(source.into()),
                     ..Variable::new(format!("sigma_gen({sample})"), self, origin)
                 }
             }
@@ -558,7 +559,7 @@ impl Derivation {
                 let name = format_entry_label(pack_id, edition, entry_id);
                 Variable {
                     source: self.primary_source(),
-                    locator: Some(location.clone()),
+                    locator: Some(location),
                     ..Variable::new(name, self, origin)
                 }
             }
@@ -571,8 +572,8 @@ impl Derivation {
             } => {
                 let origin = format!("override ({source}): {reason}");
                 rows.push(Variable {
-                    source: Some(source.clone()),
-                    locator: Some(reason.clone()),
+                    source: Some(source.into()),
+                    locator: Some(reason),
                     ..Variable::new(format!("override({sample})"), self, origin)
                 });
                 let Some(base) = base else { return };
@@ -592,8 +593,8 @@ impl Derivation {
             } => {
                 let origin = note.as_deref().unwrap_or("declared numeric input").into();
                 Variable {
-                    unit: unit_label.clone(),
-                    locator: note.clone(),
+                    unit: unit_label.as_deref().map(Into::into),
+                    locator: note.as_deref(),
                     quantity: self.equation(Notation::Plain).1,
                     ..Variable::new(label.clone(), self, origin)
                 }
@@ -645,7 +646,7 @@ impl Derivation {
 }
 
 impl ProductFactor {
-    fn collect_variables(&self, rows: &mut Vec<Variable>) {
+    fn collect_variables<'a>(&'a self, rows: &mut Vec<Variable<'a>>) {
         match &self.node {
             // A factor written in the manifest rather than taken from a pack.
             Derivation::Transcribed {
@@ -661,8 +662,8 @@ impl ProductFactor {
                     (None, _) => format!("manifest factor ({})", self.role),
                 };
                 rows.push(Variable {
-                    locator: locator.clone(),
-                    printed: printed.clone(),
+                    locator: locator.as_deref(),
+                    printed: printed.as_deref(),
                     ..Variable::new(self.label.clone(), &self.node, origin)
                 });
             }
@@ -671,8 +672,8 @@ impl ProductFactor {
     }
 }
 
-fn non_empty(text: &str) -> Option<String> {
-    (!text.is_empty()).then(|| text.to_string())
+fn non_empty(text: &str) -> Option<Cow<'_, str>> {
+    (!text.is_empty()).then_some(Cow::Borrowed(text))
 }
 
 fn missing_locator_note(pack: &str) -> String {

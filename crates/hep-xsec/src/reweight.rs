@@ -430,6 +430,7 @@ impl ReweightPlan {
     /// Parse and validate a serialized `xsec-reweight/0` plan from JSON.
     pub fn from_json_str(input: &str) -> Result<Self> {
         let plan: Self = PLAN_FORMAT.parse(input)?;
+        PLAN_FORMAT.check_schemas(&plan.schema, &plan.payload.schema)?;
         plan.verify_hash()?;
         Ok(plan)
     }

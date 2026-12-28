@@ -1,5 +1,6 @@
 //! Provenance reports.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use hep_xsec::provenance::Variable;
@@ -84,18 +85,18 @@ fn invalid<T>(reason: String) -> Result<T> {
 
 /// One row of `Provenance.variables`, as a dict.
 #[derive(IntoPyObject)]
-struct VariableRow {
+struct VariableRow<'a> {
     variable: String,
     value: f64,
-    unit: Option<String>,
+    unit: Option<Cow<'a, str>>,
     origin: String,
-    source: Option<String>,
-    locator: Option<String>,
-    printed: Option<String>,
+    source: Option<Cow<'a, str>>,
+    locator: Option<&'a str>,
+    printed: Option<&'a str>,
 }
 
-impl From<Variable> for VariableRow {
-    fn from(variable: Variable) -> Self {
+impl<'a> From<Variable<'a>> for VariableRow<'a> {
+    fn from(variable: Variable<'a>) -> Self {
         Self {
             variable: variable.name,
             value: variable.value,
@@ -125,18 +126,18 @@ fn capitalize_matching(mut origin: String) -> String {
 #[pymethods]
 impl PyProvenance {
     #[getter]
-    fn source(&self) -> Option<String> {
-        let first_listed = || self.inner.sources.keys().next().cloned();
+    fn source(&self) -> Option<Cow<'_, str>> {
+        let first_listed = || self.inner.sources.keys().next().map(Into::into);
         self.inner.derivation.primary_source().or_else(first_listed)
     }
 
     #[getter]
-    fn locator(&self) -> Option<String> {
+    fn locator(&self) -> Option<&str> {
         self.inner.derivation.primary_locator()
     }
 
     #[getter]
-    fn printed(&self) -> Option<String> {
+    fn printed(&self) -> Option<&str> {
         self.inner.derivation.primary_printed()
     }
 
@@ -148,7 +149,7 @@ impl PyProvenance {
     }
 
     #[getter]
-    fn variables(&self) -> Vec<VariableRow> {
+    fn variables(&self) -> Vec<VariableRow<'_>> {
         let rows = self.inner.derivation.variables();
         rows.into_iter().map(Into::into).collect()
     }

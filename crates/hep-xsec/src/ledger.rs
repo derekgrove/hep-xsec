@@ -234,7 +234,7 @@ impl LedgerManifest {
     /// Parse and strictly validate an `xsec-ledger/0` manifest from TOML.
     pub fn from_toml_str(input: &str) -> Result<Self> {
         let document: toml::Value = toml::from_str(input)?;
-        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&document, "") {
+        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&document) {
             return invalid(format!(
                 "non-finite float ({bad}) at TOML key '{path}' is not allowed"
             ));

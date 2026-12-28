@@ -17,11 +17,15 @@ pub(crate) struct SealedFormat {
 }
 
 impl SealedFormat {
-    /// Parse a document strictly.
+    /// Parse a document strictly. The caller must still check its schemas and its digest.
     ///
-    /// Both schema fields are checked before unknown fields are rejected, so a document from a
-    /// newer version reports its unsupported schema rather than an unknown field.
+    /// A well-formed document is read in one pass. Any other is read again, step by step, to say
+    /// what is wrong with it: both schema fields are checked before unknown fields are rejected,
+    /// so a document from a newer version reports its unsupported schema.
     pub(crate) fn parse<T: DeserializeOwned>(&self, input: &str) -> Result<T> {
+        if let Ok(document) = serde_json::from_str(input) {
+            return Ok(document);
+        }
         let noun = self.noun;
         let document: Value = serde_json::from_str(input)
             .map_err(|e| (self.invalid)(format!("invalid {noun} JSON: {e}")))?;

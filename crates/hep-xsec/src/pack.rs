@@ -119,7 +119,7 @@ impl Pack {
         F: Fn(&str) -> Option<&'a str>,
     {
         let raw_val: toml::Value = toml::from_str(toml_str)?;
-        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&raw_val, "") {
+        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&raw_val) {
             let pack_label = raw_val.get("id").and_then(toml::Value::as_str);
             return Err(XsecError::pack(
                 pack_label.unwrap_or("<unknown>"),

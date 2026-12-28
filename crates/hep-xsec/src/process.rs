@@ -640,19 +640,24 @@ impl BranchingRatio {
                 nodes_unc,
             } => {
                 let x = required_param(params, &axis.name, &entry_id)?;
-                // Reuse Grid1D interpolation over positive BRs stored as temporary CrossSection(pb).
-                let data: Vec<GridDatum> = nodes_val
-                    .iter()
-                    .zip(nodes_unc.iter())
-                    .map(|(&v, u)| {
-                        Ok(GridDatum {
-                            xsec: CrossSection::from_pb(v)?,
-                            unc: u.clone(),
-                        })
+                // Interpolated like a cross section in pb. Only the nodes on either side of `x`
+                // contribute an uncertainty, so the others do without a copy of theirs.
+                let next = nodes_x.partition_point(|&node| node < x);
+                let datum = |(idx, (&value, unc)): (usize, (&f64, &TheoryUnc))| {
+                    let is_adjacent = idx == next || idx + 1 == next;
+                    Ok(GridDatum {
+                        xsec: CrossSection::from_pb(value)?,
+                        unc: if is_adjacent {
+                            unc.clone()
+                        } else {
+                            TheoryUnc::zero()
+                        },
                     })
-                    .collect::<Result<_>>()?;
-                let g = Grid1D::new(axis.clone(), *interp, nodes_x.clone(), data)?;
-                let res = g.eval_with_context(&ctx, x)?;
+                };
+                let data = nodes_val.iter().zip(nodes_unc).enumerate().map(datum);
+                let data = data.collect::<Result<Vec<_>>>()?;
+                let grid = Grid1D::new(axis.clone(), *interp, nodes_x.clone(), data)?;
+                let res = grid.eval_with_context(&ctx, x)?;
                 Ok((res.xsec.pb(), res.unc, res.exact_node, res.provenance))
             }
         }

@@ -2509,7 +2509,7 @@ fn load_pack_from_path(path: &Path) -> CliResult<Pack> {
         serde_json::from_str(&raw)?
     } else {
         let doc: toml::Value = toml::from_str(&raw)?;
-        if let Some((key_path, bad)) = crate::sample::find_non_finite_toml_float(&doc, "") {
+        if let Some((key_path, bad)) = crate::sample::find_non_finite_toml_float(&doc) {
             return Err(format!(
                 "pack '{}' contains non-finite float ({bad}) at TOML key '{key_path}'",
                 path.display()
