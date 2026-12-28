@@ -243,6 +243,21 @@ pub enum IncludeKind {
     Subprocess,
 }
 
+impl IncludeKind {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Br => "br",
+            Self::FilterEff => "filter_eff",
+            Self::Matching => "matching",
+            Self::KFactor => "k_factor",
+            Self::Ew => "ew",
+            Self::Multiplicity => "multiplicity",
+            Self::Subprocess => "subprocess",
+        }
+    }
+}
+
 /// Structured declaration of what is already baked into a cross section
 /// (e.g. `"br:t->bW"`, `"filter_eff"`, `"subprocess:lhc-higgs-wg:ggzh"`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -290,15 +305,7 @@ impl IncludeTag {
 
 impl fmt::Display for IncludeTag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let head = match self.kind {
-            IncludeKind::Br => "br",
-            IncludeKind::FilterEff => "filter_eff",
-            IncludeKind::Matching => "matching",
-            IncludeKind::KFactor => "k_factor",
-            IncludeKind::Ew => "ew",
-            IncludeKind::Multiplicity => "multiplicity",
-            IncludeKind::Subprocess => "subprocess",
-        };
+        let head = self.kind.as_str();
         match &self.detail {
             Some(d) => write!(f, "{head}:{d}"),
             None => f.write_str(head),
@@ -394,6 +401,14 @@ pub enum AxisScale {
 }
 
 impl AxisScale {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Log => "log",
+            Self::Linear => "linear",
+        }
+    }
+
     /// Map a coordinate to the space interpolation is linear in; log axes need `x > 0`.
     pub(crate) fn transform(self, x: f64) -> f64 {
         match self {

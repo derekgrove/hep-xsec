@@ -1,15 +1,15 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+use std::collections::btree_map::Entry;
+use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
-use crate::import::{
-    format_toml_f64, sanitize_slug, toml_quote, validate_import_meta, write_imported_origin_toml,
-    ImportMeta,
-};
-use crate::process::{validate_slug, IncludeKind, IncludeTag, SqrtSGeV};
+use crate::import::pack_writer::{ImportSource, PackWriter};
+use crate::import::{label_only_order, sanitize_slug, ImportMeta};
+use crate::process::{validate_slug, IncludeKind};
+use crate::provenance::SourceKind;
 use crate::sample::{GeneratorWitness, MatchingScheme};
+use crate::unc::{TotalRule, UncKind};
 use crate::units::{CrossSection, XsecUnit};
-use crate::util::sha256_hex;
+use crate::util::{normalize_zero, sha256_hex};
 
 /// Composite primary key for ATLAS `PMGxsecDB_mc{15,16,21,23}.txt` rows.
 ///
@@ -56,16 +56,13 @@ impl PmgRow {
             .then_some((self.rel_uncert_down, self.rel_uncert_up))
     }
 
+    /// Whether two rows agree in everything but their position in the file.
     fn same_data_as(&self, other: &Self) -> bool {
-        self.key == other.key
-            && self.physics_short == other.physics_short
-            && self.cross_section == other.cross_section
-            && self.gen_filt_eff == other.gen_filt_eff
-            && self.k_factor == other.k_factor
-            && self.rel_uncert_up == other.rel_uncert_up
-            && self.rel_uncert_down == other.rel_uncert_down
-            && self.unc_present == other.unc_present
-            && self.generator_name == other.generator_name
+        let moved = Self {
+            line: self.line,
+            ..other.clone()
+        };
+        *self == moved
     }
 
     /// Convert this PMG row into a [`GeneratorWitness`] carrying the effective sample cross section
@@ -79,33 +76,84 @@ impl PmgRow {
                 "generator witness source cannot be empty",
             ));
         }
-        let eff = self.sample_xsec()?;
+        let xsec_pb = self.sample_xsec()?.pb();
         let matching = infer_pmg_matching(&self.generator_name, &self.physics_short);
-        let mut includes = BTreeSet::new();
-        if (self.gen_filt_eff - 1.0).abs() > 1e-12 {
-            includes.insert(IncludeTag::new(IncludeKind::FilterEff, None));
-        }
-        if (self.k_factor - 1.0).abs() > 1e-12 {
-            includes.insert(IncludeTag::new(IncludeKind::KFactor, None));
-        }
-        if !matches!(matching, MatchingScheme::None | MatchingScheme::Unknown) {
-            includes.insert(IncludeTag::new(IncludeKind::Matching, None));
-        }
+        let baked_in = [
+            (IncludeKind::FilterEff, differs_from_one(self.gen_filt_eff)),
+            (IncludeKind::KFactor, differs_from_one(self.k_factor)),
+            (IncludeKind::Matching, matching.needs_matching()),
+        ];
+        let includes = baked_in.into_iter().filter(|(_, present)| *present);
 
-        Ok(GeneratorWitness {
-            xsec_pb: Some(eff.pb()),
-            xsec_fb: None,
-            xsec_nb: None,
-            xsec_mb: None,
-            // Only strictly negative interference rows are marked signed; unfilled 0.0 pb
-            // placeholders stay unsigned so XS001 catches them in build_lock.
-            signed: eff.pb() < 0.0,
-            source: source.to_string(),
+        // Only strictly negative interference rows are marked signed; unfilled 0.0 pb
+        // placeholders stay unsigned so XS001 catches them in build_lock.
+        Ok(GeneratorWitness::from_pb(
+            xsec_pb,
+            source,
             matching,
-            lhe_level: false,
-            includes,
+            false,
+            includes.map(|(kind, _)| kind),
+        ))
+    }
+
+    /// Parse one whitespace-separated data line.
+    fn parse(text: &str, line: usize) -> Result<Self> {
+        let columns: Vec<&str> = text.split_whitespace().collect();
+        let [dsid, physics_short, xsec, gen_filt_eff, k_factor, unc_up, unc_down, generator, etag, ..] =
+            columns[..]
+        else {
+            return Err(invalid_line(
+                line,
+                format!(
+                    "expected at least 9 whitespace columns, got {}",
+                    columns.len()
+                ),
+            ));
+        };
+
+        let dsid = dsid
+            .parse()
+            .map_err(|_| invalid_line(line, format!("invalid DSID '{dsid}'")))?;
+        let xsec_pb = normalize_zero(parse_finite(xsec, line, "crossSection", "float")?);
+        let gen_filt_eff = parse_finite(gen_filt_eff, line, "genFiltEff", "float")?;
+        let k_factor = parse_finite(k_factor, line, "kFactor", "float")?;
+        for (column, factor) in [("genFiltEff", gen_filt_eff), ("kFactor", k_factor)] {
+            // A zero factor is tolerated only on an unfilled 0 pb placeholder row.
+            if factor < 0.0 || (factor == 0.0 && xsec_pb != 0.0) {
+                return Err(invalid_line(
+                    line,
+                    format!("invalid non-positive {column} '{factor}' for crossSection={xsec_pb}"),
+                ));
+            }
+        }
+        let unc_up = parse_uncertainty(unc_up, line, "relUncertUP")?;
+        let unc_down = parse_uncertainty(unc_down, line, "relUncertDOWN")?;
+
+        Ok(Self {
+            key: PmgKey {
+                dsid,
+                etag: etag.to_string(),
+            },
+            physics_short: physics_short.to_string(),
+            // PMGxsecDB occasionally carries zero or negative (interference) cross sections.
+            cross_section: CrossSection::from_unit_with_sign(
+                xsec_pb,
+                XsecUnit::Pb,
+                xsec_pb <= 0.0,
+            )?,
+            gen_filt_eff,
+            k_factor,
+            rel_uncert_up: unc_up.unwrap_or(0.0),
+            rel_uncert_down: unc_down.unwrap_or(0.0),
+            unc_present: unc_up.is_some() || unc_down.is_some(),
+            generator_name: generator.to_string(),
+            line,
         })
     }
+}
+
+fn differs_from_one(factor: f64) -> bool {
+    (factor - 1.0).abs() > 1e-12
 }
 
 /// Parsed ATLAS `PMGxsecDB` keyed strictly by `(dsid, etag)` without collapsing duplicate DSIDs.
@@ -123,104 +171,37 @@ impl PmgDatabase {
     /// releases) are cleanly deduplicated and counted via [`Self::duplicate_identical_rows`], while
     /// conflicting duplicate `(dsid, etag)` rows with differing physics values are rejected loudly.
     pub fn parse_str(input: &str) -> Result<Self> {
-        let mut rows: BTreeMap<PmgKey, PmgRow> = BTreeMap::new();
-        let mut duplicate_identical_rows = 0usize;
-        let input_sha256 = Some(sha256_hex(input.as_bytes()));
-
-        for (zero_idx, raw_line) in input.lines().enumerate() {
-            let line_no = zero_idx + 1;
-            let trimmed = raw_line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+        let mut database = Self {
+            input_sha256: Some(sha256_hex(input.as_bytes())),
+            ..Self::default()
+        };
+        for (idx, raw_line) in input.lines().enumerate() {
+            let line = idx + 1;
+            let text = raw_line.trim();
+            let is_header = text.starts_with("dataset_number");
+            if text.is_empty() || text.starts_with('#') || is_header {
                 continue;
             }
-            // Skip header row if present (`dataset_number physics_short ...`).
-            if trimmed.starts_with("dataset_number") {
-                continue;
-            }
-
-            let cols: Vec<&str> = trimmed.split_whitespace().collect();
-            if cols.len() < 9 {
-                return Err(XsecError::InvalidPmg {
-                    line: line_no,
-                    reason: format!("expected at least 9 whitespace columns, got {}", cols.len()),
-                });
-            }
-
-            let dsid: u64 = cols[0].parse().map_err(|_| XsecError::InvalidPmg {
-                line: line_no,
-                reason: format!("invalid DSID '{}'", cols[0]),
-            })?;
-            let physics_short = cols[1].to_string();
-            let raw_xsec_pb: f64 = parse_pmg_required_f64(cols[2], line_no, "crossSection")?;
-            let xsec_pb_val = if raw_xsec_pb == 0.0 { 0.0 } else { raw_xsec_pb };
-            let gen_filt_eff = parse_pmg_required_f64(cols[3], line_no, "genFiltEff")?;
-            let k_factor = parse_pmg_required_f64(cols[4], line_no, "kFactor")?;
-            if gen_filt_eff < 0.0 || (xsec_pb_val != 0.0 && gen_filt_eff <= 0.0) {
-                return Err(XsecError::InvalidPmg {
-                    line: line_no,
-                    reason: format!(
-                        "invalid non-positive genFiltEff '{gen_filt_eff}' for crossSection={xsec_pb_val}"
-                    ),
-                });
-            }
-            if k_factor < 0.0 || (xsec_pb_val != 0.0 && k_factor <= 0.0) {
-                return Err(XsecError::InvalidPmg {
-                    line: line_no,
-                    reason: format!(
-                        "invalid non-positive kFactor '{k_factor}' for crossSection={xsec_pb_val}"
-                    ),
-                });
-            }
-            let unc_up_opt = parse_pmg_unc_opt(cols[5], line_no, "relUncertUP")?;
-            let unc_dn_opt = parse_pmg_unc_opt(cols[6], line_no, "relUncertDOWN")?;
-            let unc_present = unc_up_opt.is_some() || unc_dn_opt.is_some();
-            let rel_uncert_up = unc_up_opt.unwrap_or(0.0);
-            let rel_uncert_down = unc_dn_opt.unwrap_or(0.0);
-            let generator_name = cols[7].to_string();
-            let etag = cols[8].to_string();
-
-            // PMGxsecDB occasionally carries 0.0 or negative interference cross sections; preserve sign cleanly.
-            let cross_section = if xsec_pb_val > 0.0 {
-                CrossSection::from_unit(xsec_pb_val, XsecUnit::Pb)?
-            } else {
-                CrossSection::from_unit_signed(xsec_pb_val, XsecUnit::Pb)?
-            };
-
-            let key = PmgKey { dsid, etag };
-            let row = PmgRow {
-                key: key.clone(),
-                physics_short,
-                cross_section,
-                gen_filt_eff,
-                k_factor,
-                rel_uncert_up,
-                rel_uncert_down,
-                unc_present,
-                generator_name,
-                line: line_no,
-            };
-
-            if let Some(existing) = rows.get(&key) {
-                if existing.same_data_as(&row) {
-                    duplicate_identical_rows += 1;
-                    continue;
+            let row = PmgRow::parse(text, line)?;
+            match database.rows.entry(row.key.clone()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(row);
                 }
-                return Err(XsecError::InvalidPmg {
-                    line: line_no,
-                    reason: format!(
-                        "conflicting duplicate (dsid, etag) key ({}, '{}')",
-                        key.dsid, key.etag
-                    ),
-                });
+                Entry::Occupied(existing) if existing.get().same_data_as(&row) => {
+                    database.duplicate_identical_rows += 1;
+                }
+                Entry::Occupied(_) => {
+                    return Err(invalid_line(
+                        line,
+                        format!(
+                            "conflicting duplicate (dsid, etag) key ({}, '{}')",
+                            row.key.dsid, row.key.etag
+                        ),
+                    ))
+                }
             }
-            rows.insert(key, row);
         }
-
-        Ok(Self {
-            rows,
-            duplicate_identical_rows,
-            input_sha256,
-        })
+        Ok(database)
     }
 
     pub fn len(&self) -> usize {
@@ -280,37 +261,21 @@ impl PmgDatabase {
         source_key: &str,
         meta: &ImportMeta,
     ) -> Result<String> {
-        validate_slug(pack_id)?;
-        SqrtSGeV::from_tev(sqrt_s_tev)?;
-        validate_import_meta(meta, "pmg")?;
-        if edition.trim().is_empty() {
-            return Err(XsecError::import("pmg", "edition cannot be empty"));
-        }
-        if source_key.trim().is_empty() {
-            return Err(XsecError::import("pmg", "source_key cannot be empty"));
-        }
-
-        let mut out = String::new();
-        let _ = writeln!(&mut out, "schema = \"xsec-pack/0\"");
-        let _ = writeln!(&mut out, "id = {}", toml_quote(pack_id));
-        let _ = writeln!(&mut out, "edition = {}", toml_quote(edition));
-        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
-        out.push('\n');
-        let _ = writeln!(&mut out, "[[source]]");
-        let _ = writeln!(&mut out, "key = {}", toml_quote(source_key));
-        let _ = writeln!(&mut out, "kind = \"database\"");
-        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
-        let _ = writeln!(
-            &mut out,
-            "see_also = \"https://atlas-groupdata.web.cern.ch/atlas-groupdata/dev/PMGTools/\""
-        );
+        let source = ImportSource {
+            importer: "pmg",
+            key: source_key,
+            kind: SourceKind::Database,
+            see_also: "https://atlas-groupdata.web.cern.ch/atlas-groupdata/dev/PMGTools/",
+        };
+        let mut pack = PackWriter::new(pack_id, edition, sqrt_s_tev, source, meta)?;
+        let order = label_only_order("ATLAS PMG effective cross section");
 
         let mut seen_slugs: BTreeMap<String, String> = BTreeMap::new();
         for row in self.rows.values() {
-            let etag_slug = sanitize_slug(&row.key.etag, "etag");
-            let slug = format!("dsid_{}_{}", row.key.dsid, etag_slug);
+            let PmgKey { dsid, etag } = &row.key;
+            let slug = format!("dsid_{dsid}_{}", sanitize_slug(etag, "etag"));
             validate_slug(&slug)?;
-            let label = format!("{}:{}", row.key.dsid, row.key.etag);
+            let label = format!("{dsid}:{etag}");
             if let Some(prev) = seen_slugs.insert(slug.clone(), label.clone()) {
                 return Err(XsecError::AmbiguousMatch {
                     target: slug,
@@ -318,147 +283,82 @@ impl PmgDatabase {
                 });
             }
 
-            let eff = row.sample_xsec()?;
-            let eff_pb = eff.pb();
-            out.push('\n');
-            let _ = writeln!(&mut out, "[[process]]");
-            let _ = writeln!(&mut out, "id = {}", toml_quote(&slug));
-            let _ = writeln!(&mut out, "sqrt_s_tev = {}", format_toml_f64(sqrt_s_tev));
-            let _ = writeln!(&mut out, "cc = \"self\"");
-            let _ = writeln!(
-                &mut out,
-                "order = {{ label = \"ATLAS PMG effective cross section\" }}"
-            );
-            let _ = writeln!(&mut out, "ew = \"none\"");
-            let _ = writeln!(&mut out, "includes = [\"filter_eff\", \"k_factor\"]");
-            let _ = writeln!(&mut out, "source = {}", toml_quote(source_key));
-            let _ = writeln!(&mut out, "unit = \"pb\"");
-            if eff.is_signed() || eff_pb <= 0.0 {
-                let _ = writeln!(&mut out, "signed = true");
+            let effective = row.sample_xsec()?;
+            let includes = ["filter_eff", "k_factor"];
+            pack.process(&slug, sqrt_s_tev, &order, &includes, XsecUnit::Pb);
+            if effective.is_signed() || effective.pb() <= 0.0 {
+                pack.raw("signed", true);
             }
-            let _ = writeln!(&mut out, "value = {}", format_toml_f64(eff_pb));
-            let _ = writeln!(&mut out, "x-dsid = {}", row.key.dsid);
-            let _ = writeln!(&mut out, "x-etag = {}", toml_quote(&row.key.etag));
-            let _ = writeln!(
-                &mut out,
-                "x-physics-short = {}",
-                toml_quote(&row.physics_short)
-            );
-            let _ = writeln!(
-                &mut out,
-                "x-cross-section-pb = {}",
-                format_toml_f64(row.cross_section.pb())
-            );
-            let _ = writeln!(
-                &mut out,
-                "x-gen-filt-eff = {}",
-                format_toml_f64(row.gen_filt_eff)
-            );
-            let _ = writeln!(&mut out, "x-k-factor = {}", format_toml_f64(row.k_factor));
-            let _ = writeln!(
-                &mut out,
-                "x-generator = {}",
-                toml_quote(&row.generator_name)
-            );
+            pack.number("value", effective.pb());
+            pack.raw("x-dsid", dsid);
+            pack.string("x-etag", etag);
+            pack.string("x-physics-short", &row.physics_short);
+            pack.number("x-cross-section-pb", row.cross_section.pb());
+            pack.number("x-gen-filt-eff", row.gen_filt_eff);
+            pack.number("x-k-factor", row.k_factor);
+            pack.string("x-generator", &row.generator_name);
 
-            let location = if row.line > 0 {
-                format!(
-                    "line {}, DSID {}, etag {}",
-                    row.line, row.key.dsid, row.key.etag
-                )
-            } else {
-                format!("DSID {}, etag {}", row.key.dsid, row.key.etag)
-            };
-            write_imported_origin_toml(
-                &mut out,
-                meta,
-                &location,
-                "pmg",
-                Some("sigma * kFactor * genFiltEff"),
-            );
-
-            if row.unc_present {
-                let _ = writeln!(&mut out, "[process.unc]");
-                let _ = writeln!(&mut out, "kind = \"rel\"");
-                let _ = writeln!(&mut out, "total_rule = \"given\"");
-                let _ = writeln!(
-                    &mut out,
-                    "total = {{ down = {}, up = {} }}",
-                    format_toml_f64(row.rel_uncert_down),
-                    format_toml_f64(row.rel_uncert_up)
-                );
+            let mut location = format!("DSID {dsid}, etag {etag}");
+            if row.line > 0 {
+                location = format!("line {}, {location}", row.line);
+            }
+            pack.origin(&location, Some("sigma * kFactor * genFiltEff"));
+            if let Some(rel_uncert) = row.rel_uncert() {
+                pack.uncertainty(UncKind::Rel, TotalRule::Given, "total", rel_uncert);
             }
         }
-
-        Ok(out)
+        Ok(pack.finish())
     }
 }
 
 fn infer_pmg_matching(generator_name: &str, physics_short: &str) -> MatchingScheme {
     let combined = format!("{generator_name} {physics_short}").to_ascii_lowercase();
-    if combined.contains("fxfx") {
+    let mentions = |names: &[&str]| names.iter().any(|name| combined.contains(name));
+    if mentions(&["fxfx"]) {
         MatchingScheme::Fxfx
-    } else if combined.contains("mlm") {
+    } else if mentions(&["mlm"]) {
         MatchingScheme::Mlm
-    } else if combined.contains("ckkw") || combined.contains("sherpa") {
+    } else if mentions(&["ckkw", "sherpa"]) {
         MatchingScheme::Ckkw
-    } else if combined.contains("madgraph")
-        || combined.contains("amcatnlo")
-        || combined.contains("mg5")
-    {
+    } else if mentions(&["madgraph", "amcatnlo", "mg5"]) {
         // MadGraph+Pythia8 without explicit "mlm"/"fxfx" tag cannot be assumed unmatched!
         MatchingScheme::Unknown
-    } else if combined.contains("powheg")
-        || combined.contains("pythia")
-        || combined.contains("herwig")
-    {
+    } else if mentions(&["powheg", "pythia", "herwig"]) {
         MatchingScheme::None
     } else {
         MatchingScheme::Unknown
     }
 }
 
-fn parse_pmg_required_f64(tok: &str, line: usize, col: &str) -> Result<f64> {
-    let val = tok.parse::<f64>().map_err(|_| XsecError::InvalidPmg {
-        line,
-        reason: format!("invalid float '{tok}' in column '{col}'"),
-    })?;
-    if !val.is_finite() {
-        return Err(XsecError::InvalidPmg {
-            line,
-            reason: format!("non-finite float '{tok}' in column '{col}'"),
-        });
-    }
-    Ok(val)
+fn invalid_line(line: usize, reason: String) -> XsecError {
+    XsecError::InvalidPmg { line, reason }
 }
 
-fn parse_pmg_unc_opt(tok: &str, line: usize, col: &str) -> Result<Option<f64>> {
-    let trimmed = tok.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("nan")
-        || trimmed.eq_ignore_ascii_case("none")
-        || trimmed.eq_ignore_ascii_case("na")
-        || trimmed.eq_ignore_ascii_case("n/a")
-        || trimmed == "-"
-    {
+/// Parse a finite float; `what` names the quantity in the non-finite message.
+fn parse_finite(token: &str, line: usize, column: &str, what: &str) -> Result<f64> {
+    let value: f64 = token.parse().map_err(|_| {
+        invalid_line(
+            line,
+            format!("invalid float '{token}' in column '{column}'"),
+        )
+    })?;
+    if !value.is_finite() {
+        return Err(invalid_line(
+            line,
+            format!("non-finite {what} '{token}' in column '{column}'"),
+        ));
+    }
+    Ok(value)
+}
+
+/// Parse an uncertainty magnitude; `None` when the column is unfilled (zero or a placeholder).
+fn parse_uncertainty(token: &str, line: usize, column: &str) -> Result<Option<f64>> {
+    const UNFILLED: [&str; 5] = ["nan", "none", "na", "n/a", "-"];
+    if UNFILLED.iter().any(|word| token.eq_ignore_ascii_case(word)) {
         return Ok(None);
     }
-    let val = trimmed.parse::<f64>().map_err(|_| XsecError::InvalidPmg {
-        line,
-        reason: format!("invalid float '{tok}' in column '{col}'"),
-    })?;
-    if !val.is_finite() {
-        return Err(XsecError::InvalidPmg {
-            line,
-            reason: format!("non-finite uncertainty '{tok}' in column '{col}'"),
-        });
-    }
-    let mag = val.abs();
-    if mag == 0.0 {
-        Ok(None)
-    } else {
-        Ok(Some(mag))
-    }
+    let magnitude = parse_finite(token, line, column, "uncertainty")?.abs();
+    Ok((magnitude != 0.0).then_some(magnitude))
 }
 
 #[cfg(test)]
@@ -467,6 +367,7 @@ mod tests {
     use crate::lint::LintRule;
     use crate::lock::{build_lock, LockOptions, PackRegistry};
     use crate::pack::Pack;
+    use crate::process::{IncludeTag, SqrtSGeV};
     use crate::provenance::{EntryOrigin, SourceKind};
     use crate::sample::{AnalysisDefaults, AnalysisManifest, SampleSpec};
 

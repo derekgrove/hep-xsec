@@ -1,10 +1,9 @@
-use std::fmt::Write as _;
-
 use crate::error::{Result, XsecError};
 use crate::process::{EwOrder, Order, QcdOrder, ResumOrder};
 use crate::util::sha256_hex;
 
 pub mod genxsec;
+mod pack_writer;
 pub mod pmg;
 pub mod susy_wg;
 pub mod table;
@@ -21,6 +20,8 @@ pub use table::{
     TableFinding, TableFormat, TableRow,
 };
 pub use xsdb::{campaign_matches, parse_xsdb_json, XsdbIssue, XsdbRecord, XsdbSanitizeReport};
+
+type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 /// Default SPDX license identifier emitted by importers when the caller does not specify one.
 ///
@@ -62,221 +63,115 @@ impl ImportMeta {
     }
 
     /// Construct fallback in-memory metadata from an already-computed SHA-256 digest.
-    pub(crate) fn in_memory_from_sha256(sha256: Option<&str>) -> Self {
+    fn in_memory_from_sha256(sha256: Option<&str>) -> Self {
         Self {
             license: DEFAULT_IMPORT_LICENSE.to_string(),
             input_file: "<in-memory>".to_string(),
-            input_sha256: sha256
-                .map(str::to_string)
-                .unwrap_or_else(|| sha256_hex(b"")),
+            input_sha256: sha256.map_or_else(|| sha256_hex(b""), str::to_string),
         }
     }
 }
 
-/// Validate `ImportMeta` fields before emitting an `xsec-pack/0` document.
-pub(crate) fn validate_import_meta(meta: &ImportMeta, format: &'static str) -> Result<()> {
-    if meta.license.trim().is_empty() {
-        return Err(XsecError::import(
-            format,
-            "import metadata license cannot be empty",
-        ));
-    }
-    if meta.input_file.trim().is_empty() {
-        return Err(XsecError::import(
-            format,
-            "import metadata input_file cannot be empty",
-        ));
-    }
-    if meta.input_sha256.trim().is_empty() {
-        return Err(XsecError::import(
-            format,
-            "import metadata input_sha256 cannot be empty",
-        ));
+/// Reject import metadata that would leave a generated pack without provenance.
+fn validate_import_meta(meta: &ImportMeta, format: &'static str) -> Result<()> {
+    for (field, text) in [
+        ("license", &meta.license),
+        ("input_file", &meta.input_file),
+        ("input_sha256", &meta.input_sha256),
+    ] {
+        if text.trim().is_empty() {
+            return Err(XsecError::import(
+                format,
+                format!("import metadata {field} cannot be empty"),
+            ));
+        }
     }
     Ok(())
 }
 
-/// Append a `[process.origin]` subtable (`EntryOrigin::Imported`) to an `xsec-pack/0` TOML buffer.
-pub(crate) fn write_imported_origin_toml(
-    out: &mut String,
-    meta: &ImportMeta,
-    location: &str,
-    importer: &str,
-    transform: Option<&str>,
-) {
-    let _ = writeln!(out, "[process.origin]");
-    let _ = writeln!(out, "kind = \"imported\"");
-    let _ = writeln!(out, "file = {}", toml_quote(&meta.input_file));
-    let _ = writeln!(out, "sha256 = {}", toml_quote(&meta.input_sha256));
-    let _ = writeln!(out, "location = {}", toml_quote(location));
-    let _ = writeln!(out, "importer = {}", toml_quote(importer));
-    if let Some(tr) = transform {
-        let _ = writeln!(out, "transform = {}", toml_quote(tr));
-    }
-}
-
-/// Format a string as a TOML basic string literal with complete escaping.
-pub(crate) fn toml_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\u{7f}' => {
-                let _ = write!(&mut out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// Format a finite `f64` as a valid TOML floating-point literal with full round-trip precision.
-pub(crate) fn format_toml_f64(v: f64) -> String {
-    debug_assert!(v.is_finite(), "format_toml_f64 requires finite input");
-    if v == 0.0 {
-        return "0.0".to_string();
-    }
-    let abs = v.abs();
-    if !(1.0e-4..1.0e12).contains(&abs) {
-        format!("{v:e}")
-    } else {
-        let s = format!("{v}");
-        if s.contains('.') || s.contains('e') || s.contains('E') {
-            s
-        } else {
-            format!("{s}.0")
-        }
-    }
-}
-
 /// Convert an arbitrary token into a valid lowercase `xsec-pack/0` slug (`[a-z0-9][a-z0-9_.-]*`).
-pub(crate) fn sanitize_slug(raw: &str, fallback_prefix: &str) -> String {
+fn sanitize_slug(raw: &str, fallback_prefix: &str) -> String {
     let mut slug = String::with_capacity(raw.len());
-    let mut prev_underscore = false;
     for ch in raw.chars() {
-        let lc = ch.to_ascii_lowercase();
-        if lc.is_ascii_lowercase() || lc.is_ascii_digit() || matches!(lc, '_' | '-' | '.') {
-            if lc == '_' {
-                if !prev_underscore {
-                    slug.push('_');
-                    prev_underscore = true;
-                }
-            } else {
-                slug.push(lc);
-                prev_underscore = false;
-            }
-        } else if !prev_underscore && !slug.is_empty() {
-            slug.push('_');
-            prev_underscore = true;
+        match ch.to_ascii_lowercase() {
+            ch @ ('a'..='z' | '0'..='9' | '-' | '.') => slug.push(ch),
+            // Every other character separates words; a run of separators becomes one underscore.
+            _ if slug.ends_with('_') => {}
+            _ => slug.push('_'),
         }
     }
-    let trimmed = slug.trim_matches('_');
-    if trimmed.is_empty() {
-        return fallback_prefix.to_string();
-    }
-    if !trimmed.as_bytes()[0].is_ascii_alphanumeric() {
-        format!("{fallback_prefix}_{trimmed}")
-    } else {
-        trimmed.to_string()
+    let slug = slug.trim_matches('_');
+    match slug.as_bytes().first() {
+        None => fallback_prefix.to_string(),
+        Some(first) if first.is_ascii_alphanumeric() => slug.to_string(),
+        Some(_) => format!("{fallback_prefix}_{slug}"),
     }
 }
 
 /// Parse a human perturbative order label (e.g. `"NNLO+NNLL"`, `"aNNLO+NNLL"`, `"NLO+NLL"`) into `Order`.
-pub(crate) fn parse_order_label(label: &str) -> Order {
+fn parse_order_label(label: &str) -> Order {
     let trimmed = label.trim();
     let lower = trimmed.to_ascii_lowercase();
+    let has_any = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
 
-    let approx = lower.starts_with('a')
-        && !lower.starts_with("all")
-        && (lower.contains("lo") || lower.contains("approx"))
-        || lower.contains("approx");
+    let approx = has_any(&["approx"])
+        || (lower.starts_with('a') && !lower.starts_with("all") && has_any(&["lo"]));
 
-    let qcd = if lower.contains("n3lo") || lower.contains("nnnlo") {
+    let qcd = if has_any(&["n3lo", "nnnlo"]) {
         Some(QcdOrder::N3lo)
-    } else if lower.contains("nnlo") {
+    } else if has_any(&["nnlo"]) {
         Some(QcdOrder::Nnlo)
-    } else if lower.contains("nlo") {
+    } else if has_any(&["nlo"]) {
         Some(QcdOrder::Nlo)
-    } else if lower.contains("lo") {
+    } else if has_any(&["lo"]) {
         Some(QcdOrder::Lo)
     } else {
         None
     };
 
-    let resum = if lower.contains("n3ll") || lower.contains("nnnll") {
+    let resum = if has_any(&["n3ll", "nnnll"]) {
         Some(ResumOrder::N3ll)
-    } else if lower.contains("nnll") {
+    } else if has_any(&["nnll"]) {
         Some(ResumOrder::Nnll)
-    } else if lower.contains("nll") {
+    } else if has_any(&["nll"]) {
         Some(ResumOrder::Nll)
-    } else if lower.contains("+ll") || lower.ends_with(" ll") || lower == "ll" {
+    } else if has_any(&["+ll"]) || lower.ends_with(" ll") || lower == "ll" {
         Some(ResumOrder::Ll)
     } else {
         None
     };
 
-    let ew = if lower.contains("nlo ew") || lower.contains("nlo_ew") || lower.contains("nloew") {
+    let ew = if has_any(&["nlo ew", "nlo_ew", "nloew"]) {
         Some(EwOrder::Nlo)
-    } else if lower.contains("lo ew") || lower.contains("lo_ew") || lower.contains("loew") {
+    } else if has_any(&["lo ew", "lo_ew", "loew"]) {
         Some(EwOrder::Lo)
     } else {
         None
     };
 
+    let label = if trimmed.is_empty() {
+        "unknown"
+    } else {
+        trimmed
+    };
     Order {
         qcd,
         resum,
         ew,
         approx,
-        label: if trimmed.is_empty() {
-            "unknown".to_string()
-        } else {
-            trimmed.to_string()
-        },
+        label: label.to_string(),
     }
 }
 
-/// Format an `Order` struct as a TOML inline table.
-pub(crate) fn format_order_inline_toml(order: &Order) -> String {
-    let mut parts = Vec::new();
-    if let Some(qcd) = order.qcd {
-        let s = match qcd {
-            QcdOrder::Lo => "lo",
-            QcdOrder::Nlo => "nlo",
-            QcdOrder::Nnlo => "nnlo",
-            QcdOrder::N3lo => "n3lo",
-        };
-        parts.push(format!("qcd = \"{s}\""));
+/// An `Order` that records only a label, for sources that name no perturbative order.
+fn label_only_order(label: impl Into<String>) -> Order {
+    Order {
+        qcd: None,
+        resum: None,
+        ew: None,
+        approx: false,
+        label: label.into(),
     }
-    if let Some(resum) = order.resum {
-        let s = match resum {
-            ResumOrder::Ll => "ll",
-            ResumOrder::Nll => "nll",
-            ResumOrder::Nnll => "nnll",
-            ResumOrder::N3ll => "n3ll",
-        };
-        parts.push(format!("resum = \"{s}\""));
-    }
-    if let Some(ew) = order.ew {
-        let s = match ew {
-            EwOrder::Lo => "lo",
-            EwOrder::Nlo => "nlo",
-        };
-        parts.push(format!("ew = \"{s}\""));
-    }
-    if order.approx {
-        parts.push("approx = true".to_string());
-    }
-    parts.push(format!("label = {}", toml_quote(&order.label)));
-    format!("{{ {} }}", parts.join(", "))
 }
 
 #[cfg(test)]

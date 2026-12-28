@@ -32,6 +32,12 @@ pub(crate) fn short_hash(sha: &str) -> &str {
     digest_prefix(sha, 8)
 }
 
+/// Strip an ASCII `prefix` from `text`, ignoring case.
+pub(crate) fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
 /// Map `-0.0` to `0.0` so no output ever prints a negative zero.
 pub(crate) fn normalize_zero(value: f64) -> f64 {
     if value == 0.0 {

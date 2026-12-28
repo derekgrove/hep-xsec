@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::error::{Result, XsecError};
 use crate::lint::LintRule;
 use crate::pack::strip_x_extensions;
-use crate::process::{ChargeConjugate, IncludeTag, SqrtSGeV};
+use crate::process::{ChargeConjugate, IncludeKind, IncludeTag, SqrtSGeV};
 use crate::units::{CrossSection, XsecUnit};
 
 /// Parton-shower / matrix-element matching scheme declared on a generator sample.
@@ -35,6 +35,11 @@ impl MatchingScheme {
             Self::Ckkw => "ckkw",
             Self::Unknown => "unknown",
         }
+    }
+
+    /// Whether the generator cross section is only valid after matching or merging.
+    pub(crate) fn needs_matching(self) -> bool {
+        matches!(self, Self::Mlm | Self::Fxfx | Self::Ckkw)
     }
 }
 
@@ -82,6 +87,30 @@ fn values_with_units(
 }
 
 impl GeneratorWitness {
+    /// A witness given in picobarns, marked signed only when the value is negative.
+    pub(crate) fn from_pb(
+        xsec_pb: f64,
+        source: impl Into<String>,
+        matching: MatchingScheme,
+        lhe_level: bool,
+        includes: impl IntoIterator<Item = IncludeKind>,
+    ) -> Self {
+        Self {
+            xsec_pb: Some(xsec_pb),
+            xsec_fb: None,
+            xsec_nb: None,
+            xsec_mb: None,
+            signed: xsec_pb < 0.0,
+            source: source.into(),
+            matching,
+            lhe_level,
+            includes: includes
+                .into_iter()
+                .map(|kind| IncludeTag::new(kind, None))
+                .collect(),
+        }
+    }
+
     pub fn cross_section(&self) -> Result<CrossSection> {
         let present = values_with_units(self.xsec_pb, self.xsec_fb, self.xsec_nb, self.xsec_mb);
         let [(value, unit)] = present[..] else {

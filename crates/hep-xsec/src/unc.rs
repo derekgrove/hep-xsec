@@ -89,6 +89,15 @@ pub enum UncKind {
 }
 
 impl UncKind {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rel => "rel",
+            Self::RelPercent => "rel_percent",
+            Self::Abs => "abs",
+        }
+    }
+
     /// Convert a raw `(down, up)` pair into fractional relative `AsymRel`.
     pub fn to_asym_rel(self, down: f64, up: f64, central_in_same_unit: f64) -> Result<AsymRel> {
         if !down.is_finite() || down < 0.0 || !up.is_finite() || up < 0.0 {

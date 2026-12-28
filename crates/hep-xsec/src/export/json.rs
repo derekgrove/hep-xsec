@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
 use crate::lock::{
-    resolve_pinned_process_strict, LockFile, LockedFactors, LockedSample, PackRegistry,
+    check_br_literal, check_scalar_factor, resolve_pinned_process_strict, LockFile, LockedFactors,
+    LockedSample, PackRegistry,
 };
 use crate::sample::BrTerm;
-use crate::unc::TheoryUnc;
+use crate::unc::{combine_repeated_brs, TheoryUnc};
+use crate::util::short_hash;
 
 /// Exact multiplicative factor decomposition recorded for an exported sample.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17,6 +19,19 @@ pub struct ExportFactors {
     pub multiplicity: f64,
     pub k_factor: f64,
     pub k_ew: f64,
+}
+
+impl From<&LockedFactors> for ExportFactors {
+    fn from(locked: &LockedFactors) -> Self {
+        Self {
+            sigma_pb: locked.anchor_pb,
+            br: locked.br,
+            filter_eff: locked.filter_eff,
+            multiplicity: locked.multiplicity,
+            k_factor: locked.k_factor,
+            k_ew: locked.k_ew,
+        }
+    }
 }
 
 /// One fully resolved sample row inside an `xsec-export/0` payload.
@@ -68,49 +83,25 @@ pub fn build_export(lock: &LockFile, registry: Option<&PackRegistry>) -> Result<
 
     let mut samples = Vec::new();
     for s in lock.payload.samples.values() {
-        let (xsec_pb, factors, implied_k, eval_unc) = if let Some(xs) = s.xsec_pb {
-            // For overridden rows, ALWAYS omit `factors` so factors never disagree with `xsec_pb`.
-            let factors = if s.overridden {
-                None
-            } else {
-                s.factors.as_ref().map(|f| ExportFactors {
-                    sigma_pb: f.anchor_pb,
-                    br: f.br,
-                    filter_eff: f.filter_eff,
-                    multiplicity: f.multiplicity,
-                    k_factor: f.k_factor,
-                    k_ew: f.k_ew,
-                })
-            };
-            (xs, factors, s.implied_k, None)
-        } else if !s.overridden {
-            let Some(reg) = registry else {
-                continue;
-            };
-            let Some(resolved) = resolve_off_node_sample(s, reg)? else {
-                continue;
-            };
-            let factors = Some(ExportFactors {
-                sigma_pb: resolved.factors.anchor_pb,
-                br: resolved.factors.br,
-                filter_eff: resolved.factors.filter_eff,
-                multiplicity: resolved.factors.multiplicity,
-                k_factor: resolved.factors.k_factor,
-                k_ew: resolved.factors.k_ew,
-            });
-            (resolved.xsec_pb, factors, resolved.implied_k, resolved.unc)
-        } else {
-            continue;
+        let resolved = match registry {
+            Some(reg) if s.xsec_pb.is_none() && !s.overridden => resolve_off_node_sample(s, reg)?,
+            _ => None,
         };
-
-        let effective_unc = s.unc.as_ref().or(eval_unc.as_ref());
-        let (unc_down_rel, unc_up_rel) = match effective_unc {
-            Some(u) => {
-                let t = u.total()?;
-                (Some(t.down), Some(t.up))
+        let (xsec_pb, factors, implied_k) = match (&resolved, s.xsec_pb) {
+            (Some(r), _) => (r.xsec_pb, Some(&r.factors), r.implied_k),
+            // An override replaces the product, so its factors would disagree with `xsec_pb`.
+            (None, Some(xsec_pb)) => {
+                let factors = s.factors.as_ref().filter(|_| !s.overridden);
+                (xsec_pb, factors, s.implied_k)
             }
-            None => (None, None),
+            (None, None) => continue,
         };
+        let unc = s
+            .unc
+            .as_ref()
+            .or(resolved.as_ref().and_then(|r| r.unc.as_ref()))
+            .map(TheoryUnc::total)
+            .transpose()?;
 
         samples.push(ExportRow {
             name: s.name.clone(),
@@ -118,9 +109,9 @@ pub fn build_export(lock: &LockFile, registry: Option<&PackRegistry>) -> Result<
             campaign: s.campaign.clone(),
             sqrt_s_tev: f64::from(s.sqrt_s_gev) / 1000.0,
             xsec_pb,
-            factors,
-            unc_down_rel,
-            unc_up_rel,
+            factors: factors.map(ExportFactors::from),
+            unc_down_rel: unc.map(|total| total.down),
+            unc_up_rel: unc.map(|total| total.up),
             process: s.process.clone(),
             order: s.order.as_ref().map(|o| o.label.clone()),
             implied_k,
@@ -151,101 +142,55 @@ pub(crate) fn resolve_off_node_sample(
     sample: &LockedSample,
     registry: &PackRegistry,
 ) -> Result<Option<ResolvedOffNode>> {
-    let (anchor_pb, anchor_unc) = if let Some(proc_ref) = &sample.process {
-        let (_, proc) = resolve_pinned_process_strict(proc_ref, sample.sqrt_s_gev, registry)?;
-        let mut proc_params = BTreeMap::new();
-        for axis_name in proc.axis_names() {
-            if let Some(&v) = sample.params.get(axis_name) {
-                proc_params.insert(axis_name.to_string(), v);
-            }
-        }
-        let eval = proc.evaluate(&proc_params)?;
+    let (anchor_pb, anchor_unc) = if let Some(reference) = &sample.process {
+        let (_, process) = resolve_pinned_process_strict(reference, sample.sqrt_s_gev, registry)?;
+        let eval = process.evaluate(&process.select_params(&sample.params))?;
         (eval.xsec.pb(), Some(eval.unc))
-    } else if let Some(gen_pb) = sample.generator_xsec_pb {
-        (gen_pb, None)
+    } else if let Some(generator_pb) = sample.generator_xsec_pb {
+        (generator_pb, None)
     } else {
         return Ok(None);
     };
 
-    let mut br_product = 1.0f64;
-    let mut br_ref_uncs: BTreeMap<String, (TheoryUnc, usize)> = BTreeMap::new();
-    let (filter_eff, multiplicity, k_factor, k_ew) = match &sample.deferred_recipe {
-        Some(recipe) => {
-            for term in &recipe.br {
-                match term {
-                    BrTerm::Ref(br_id) => {
-                        let (br_pack, br_rec) = registry.resolve_br(br_id)?;
-                        let (v, u) = br_rec.evaluate(&sample.params)?;
-                        br_product *= v;
-                        let key = format!("{}@{}", br_rec.id, br_pack.edition);
-                        br_ref_uncs
-                            .entry(key)
-                            .and_modify(|(_, count)| *count += 1)
-                            .or_insert((u, 1));
-                    }
-                    BrTerm::Literal(lit) => {
-                        if !lit.value.is_finite() || lit.value <= 0.0 || lit.value > 1.0 {
-                            return Err(XsecError::value(
-                                "br",
-                                lit.value,
-                                "branching ratio must be in (0, 1]",
-                            ));
-                        }
-                        br_product *= lit.value;
-                    }
-                }
-            }
-            if !recipe.filter_eff.is_finite() || recipe.filter_eff <= 0.0 || recipe.filter_eff > 1.0
-            {
-                return Err(XsecError::value(
-                    "filter_eff",
-                    recipe.filter_eff,
-                    "must be finite and in (0, 1]",
-                ));
-            }
-            if !recipe.multiplicity.is_finite() || recipe.multiplicity <= 0.0 {
-                return Err(XsecError::value(
-                    "multiplicity",
-                    recipe.multiplicity,
-                    "must be finite and > 0",
-                ));
-            }
-            if !recipe.k_factor.is_finite() || recipe.k_factor <= 0.0 {
-                return Err(XsecError::value(
-                    "k_factor",
-                    recipe.k_factor,
-                    "must be finite and > 0",
-                ));
-            }
-            if !recipe.k_ew.is_finite() || recipe.k_ew <= 0.0 {
-                return Err(XsecError::value(
-                    "k_ew",
-                    recipe.k_ew,
-                    "must be finite and > 0",
-                ));
-            }
-            (
-                recipe.filter_eff,
-                recipe.multiplicity,
-                recipe.k_factor,
-                recipe.k_ew,
-            )
-        }
-        None => (1.0, 1.0, 1.0, 1.0),
+    let mut factors = LockedFactors {
+        anchor_pb,
+        br: 1.0,
+        filter_eff: 1.0,
+        multiplicity: 1.0,
+        k_factor: 1.0,
+        k_ew: 1.0,
     };
-
-    let mut br_scaled: Vec<(String, TheoryUnc)> = Vec::with_capacity(br_ref_uncs.len());
-    for (key, (u, count)) in br_ref_uncs {
-        if count > 1 {
-            br_scaled.push((key, u.scale_linear(count as f64)?));
-        } else {
-            br_scaled.push((key, u));
+    let mut br_uncs: BTreeMap<String, (TheoryUnc, usize)> = BTreeMap::new();
+    if let Some(recipe) = &sample.deferred_recipe {
+        for term in &recipe.br {
+            match term {
+                BrTerm::Ref(reference) => {
+                    let (pack, br) = registry.resolve_br(reference)?;
+                    let (value, unc) = br.evaluate(&sample.params)?;
+                    factors.br *= value;
+                    br_uncs
+                        .entry(format!("{}@{}", br.id, pack.edition))
+                        .and_modify(|(_, count)| *count += 1)
+                        .or_insert((unc, 1));
+                }
+                BrTerm::Literal(literal) => factors.br *= check_br_literal(literal.value)?,
+            }
         }
+        for (field, value) in recipe.scalars() {
+            check_scalar_factor(field, value)?;
+        }
+        factors.filter_eff = recipe.filter_eff;
+        factors.multiplicity = recipe.multiplicity;
+        factors.k_factor = recipe.k_factor;
+        factors.k_ew = recipe.k_ew;
     }
-    let br_factors: Vec<(&str, &TheoryUnc)> =
-        br_scaled.iter().map(|(k, u)| (k.as_str(), u)).collect();
 
-    let xsec_pb = anchor_pb * br_product * filter_eff * multiplicity * k_factor * k_ew;
+    let xsec_pb = anchor_pb
+        * factors.br
+        * factors.filter_eff
+        * factors.multiplicity
+        * factors.k_factor
+        * factors.k_ew;
     if !xsec_pb.is_finite() {
         return Err(XsecError::value(
             "xsec_pb",
@@ -253,28 +198,14 @@ pub(crate) fn resolve_off_node_sample(
             "resolved effective cross section must be finite",
         ));
     }
-    let unc = crate::unc::combine_labelled_sample_uncs(
-        sample.process.as_deref(),
-        anchor_unc.as_ref(),
-        &br_factors,
-    )?;
+    let unc = combine_repeated_brs(sample.process.as_deref(), anchor_unc.as_ref(), br_uncs)?;
     let implied_k = sample.implied_k.or_else(|| {
-        sample
-            .generator_xsec_pb
-            .filter(|&g| g.is_finite() && g != 0.0)
-            .map(|g| xsec_pb / g)
+        let generator_pb = sample.generator_xsec_pb?;
+        (generator_pb.is_finite() && generator_pb != 0.0).then(|| xsec_pb / generator_pb)
     });
-
     Ok(Some(ResolvedOffNode {
         xsec_pb,
-        factors: LockedFactors {
-            anchor_pb,
-            br: br_product,
-            filter_eff,
-            multiplicity,
-            k_factor,
-            k_ew,
-        },
+        factors,
         unc,
         implied_k,
     }))
@@ -282,14 +213,15 @@ pub(crate) fn resolve_off_node_sample(
 
 /// Export fully resolved exact samples from a [`LockFile`] to `xsec-export/0` JSON.
 pub fn export_json(lock: &LockFile) -> Result<String> {
-    let payload = build_export(lock, None)?;
-    Ok(serde_json::to_string_pretty(&payload)?)
+    Ok(serde_json::to_string_pretty(&build_export(lock, None)?)?)
 }
 
 /// Export all samples (including off-node grid samples resolved via `registry`) to `xsec-export/0` JSON.
 pub fn export_json_resolved(lock: &LockFile, registry: &PackRegistry) -> Result<String> {
-    let payload = build_export(lock, Some(registry))?;
-    Ok(serde_json::to_string_pretty(&payload)?)
+    Ok(serde_json::to_string_pretty(&build_export(
+        lock,
+        Some(registry),
+    )?)?)
 }
 
 /// Export a verified [`crate::ledger::NormLedger`] as pretty-printed canonical JSON.
@@ -300,9 +232,9 @@ pub fn export_ledger_json(ledger: &crate::ledger::NormLedger) -> Result<String> 
 
 /// Construct a deterministic short-hash filename `<prefix>-<short8>.<ext>` from `lock.lock_sha256`.
 pub fn export_short_hash_filename(prefix: &str, ext: &str, lock: &LockFile) -> String {
-    let short8: String = lock.lock_sha256.chars().take(8).collect();
-    let clean_ext = ext.trim_start_matches('.');
-    format!("{prefix}-{short8}.{clean_ext}")
+    let hash = short_hash(&lock.lock_sha256);
+    let ext = ext.trim_start_matches('.');
+    format!("{prefix}-{hash}.{ext}")
 }
 
 #[cfg(test)]

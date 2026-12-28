@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::registry::is_edition_allowed;
 use super::{
-    parse_pinned_ref, parse_process_edition_ref, DeferredBracket1D, DeferredBrackets,
-    DeferredRecipe, LockFile, LockPayload, LockedFactors, LockedPackRef, LockedSample, LockedTerm,
-    PackRegistry, LOCK_SCHEMA,
+    check_br_literal, check_scalar_factor, parse_pinned_ref, parse_process_edition_ref,
+    DeferredBracket1D, DeferredBrackets, DeferredRecipe, LockFile, LockPayload, LockedFactors,
+    LockedPackRef, LockedSample, LockedTerm, PackRegistry, LOCK_SCHEMA,
 };
 use crate::error::{Result, XsecError};
 use crate::glob::{CapturePattern, GlobPattern};
@@ -188,26 +188,12 @@ struct Scalars {
 
 impl Scalars {
     fn new(sample: &SampleSpec) -> Result<Self> {
-        let filter_eff = sample.filter_eff.unwrap_or(1.0);
-        if !filter_eff.is_finite() || filter_eff <= 0.0 || filter_eff > 1.0 {
-            return Err(XsecError::value(
-                "filter_eff",
-                filter_eff,
-                "must be finite and in (0, 1]",
-            ));
-        }
-        let positive = |field, value: Option<f64>| {
-            let value = value.unwrap_or(1.0);
-            if !value.is_finite() || value <= 0.0 {
-                return Err(XsecError::value(field, value, "must be finite and > 0"));
-            }
-            Ok(value)
-        };
+        let factor = |field, value: Option<f64>| check_scalar_factor(field, value.unwrap_or(1.0));
         Ok(Self {
-            filter_eff,
-            multiplicity: positive("multiplicity", sample.multiplicity)?,
-            k_factor: positive("k_factor", sample.k_factor)?,
-            k_ew: positive("k_ew", sample.k_ew)?,
+            filter_eff: factor("filter_eff", sample.filter_eff)?,
+            multiplicity: factor("multiplicity", sample.multiplicity)?,
+            k_factor: factor("k_factor", sample.k_factor)?,
+            k_ew: factor("k_ew", sample.k_ew)?,
         })
     }
 }
@@ -625,16 +611,9 @@ impl<'a> LockBuilder<'a> {
             let (query, (pack, br, superseded)) = match term {
                 BoundTerm::Pack(query, bound) => (query, bound),
                 BoundTerm::Literal(literal) => {
-                    if !literal.value.is_finite() || literal.value <= 0.0 || literal.value > 1.0 {
-                        return Err(XsecError::value(
-                            "br",
-                            literal.value,
-                            "branching ratio must be in (0, 1]",
-                        ));
-                    }
                     let source = literal.source.clone();
                     refs.insert(source.clone());
-                    factors.product *= literal.value;
+                    factors.product *= check_br_literal(literal.value)?;
                     factors.pinned.push(BrTerm::Literal(literal.clone()));
                     factors
                         .literals

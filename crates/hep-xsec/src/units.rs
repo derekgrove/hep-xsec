@@ -37,6 +37,32 @@ impl XsecUnit {
             Self::Fb => "fb",
         }
     }
+
+    /// Look up a unit by its symbol (`"pb"`), ignoring ASCII case.
+    pub(crate) fn from_symbol(symbol: &str) -> Option<Self> {
+        [Self::Mb, Self::Nb, Self::Pb, Self::Fb]
+            .into_iter()
+            .find(|unit| unit.as_str().eq_ignore_ascii_case(symbol))
+    }
+}
+
+/// Split `"12.3 fb"` into its number and unit. Text that does not end in a digit or decimal point
+/// followed by a unit symbol is returned whole.
+pub(crate) fn split_unit_suffix(text: &str) -> (&str, Option<XsecUnit>) {
+    let trimmed = text.trim();
+    let split = trimmed
+        .len()
+        .checked_sub(2)
+        .and_then(|at| trimmed.split_at_checked(at));
+    if let Some((number, symbol)) = split {
+        let number = number.trim_end();
+        if number.ends_with(|c: char| c.is_ascii_digit() || c == '.') {
+            if let Some(unit) = XsecUnit::from_symbol(symbol) {
+                return (number, Some(unit));
+            }
+        }
+    }
+    (trimmed, None)
 }
 
 impl fmt::Display for XsecUnit {

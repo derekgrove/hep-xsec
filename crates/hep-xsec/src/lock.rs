@@ -172,7 +172,7 @@ pub struct DeferredRecipe {
 }
 
 impl DeferredRecipe {
-    fn scalars(&self) -> [(&'static str, f64); 4] {
+    pub(crate) fn scalars(&self) -> [(&'static str, f64); 4] {
         [
             ("filter_eff", self.filter_eff),
             ("multiplicity", self.multiplicity),
@@ -180,6 +180,32 @@ impl DeferredRecipe {
             ("k_ew", self.k_ew),
         ]
     }
+}
+
+/// Check a scalar sample factor: all are positive, and a filter efficiency is at most 1.
+pub(crate) fn check_scalar_factor(field: &'static str, value: f64) -> Result<f64> {
+    let is_positive = value.is_finite() && value > 0.0;
+    match field {
+        "filter_eff" if !is_positive || value > 1.0 => Err(XsecError::value(
+            field,
+            value,
+            "must be finite and in (0, 1]",
+        )),
+        _ if !is_positive => Err(XsecError::value(field, value, "must be finite and > 0")),
+        _ => Ok(value),
+    }
+}
+
+/// Check a branching ratio given as a literal number.
+pub(crate) fn check_br_literal(value: f64) -> Result<f64> {
+    if !value.is_finite() || value <= 0.0 || value > 1.0 {
+        return Err(XsecError::value(
+            "br",
+            value,
+            "branching ratio must be in (0, 1]",
+        ));
+    }
+    Ok(value)
 }
 
 /// Exact tabulated bracketing interval for one off-node 1D grid (zero transcendentals).

@@ -1,15 +1,15 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use crate::error::{Result, XsecError};
-use crate::import::{
-    format_order_inline_toml, format_toml_f64, parse_order_label, sanitize_slug, toml_quote,
-    validate_import_meta, write_imported_origin_toml, ImportMeta,
-};
+use crate::import::pack_writer::{ImportSource, PackWriter};
+use crate::import::{parse_order_label, sanitize_slug, ImportMeta, JsonObject};
 use crate::process::{validate_slug, SqrtSGeV};
-use crate::units::XsecUnit;
-use crate::util::sha256_hex;
+use crate::provenance::SourceKind;
+use crate::unc::{TotalRule, UncKind};
+use crate::units::{split_unit_suffix, XsecUnit};
+use crate::util::{sha256_hex, strip_prefix_ignore_case};
 
 /// One sanitized, strictly positive record parsed from an offline CMS XSDB JSON dump.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,38 +70,31 @@ pub struct XsdbSanitizeReport {
 pub fn campaign_matches(haystack: &str, campaign: &str) -> bool {
     const SUB_ERA_TOKENS: &[&str] = &["ee", "bpix", "apv", "prevfp", "postvfp"];
 
-    let needle = campaign.trim();
-    if needle.is_empty() || haystack.is_empty() {
+    let haystack = haystack.to_ascii_lowercase();
+    let needle = campaign.trim().to_ascii_lowercase();
+    if needle.is_empty() {
         return false;
     }
-    let hay_lc = haystack.to_ascii_lowercase();
-    let needle_lc = needle.to_ascii_lowercase();
-    let mut offset = 0usize;
+    let starts_sub_era = |tail: &str| {
+        tail.strip_prefix(['_', '-']).is_some_and(|rest| {
+            SUB_ERA_TOKENS.iter().any(|era| {
+                rest.strip_prefix(era)
+                    .is_some_and(|after| !after.starts_with(char::is_alphanumeric))
+                    && !needle.ends_with(era)
+            })
+        })
+    };
 
-    while let Some(rel_idx) = hay_lc[offset..].find(&needle_lc) {
-        let start = offset + rel_idx;
-        let end = start + needle_lc.len();
-        let tail = &hay_lc[end..];
-        let next_is_alnum = tail.chars().next().is_some_and(char::is_alphanumeric);
-        let followed_by_sub_era = tail
-            .strip_prefix('_')
-            .or_else(|| tail.strip_prefix('-'))
-            .is_some_and(|rest| {
-                SUB_ERA_TOKENS.iter().any(|&tok| {
-                    rest.starts_with(tok)
-                        && rest[tok.len()..]
-                            .chars()
-                            .next()
-                            .is_none_or(|c| !c.is_alphanumeric())
-                        && !needle_lc.ends_with(tok)
-                })
-            });
-        if !next_is_alnum && !followed_by_sub_era {
+    let mut rest = haystack.as_str();
+    while let Some(start) = rest.find(&needle) {
+        let tail = &rest[start + needle.len()..];
+        if !tail.starts_with(char::is_alphanumeric) && !starts_sub_era(tail) {
             return true;
         }
-        // Advance by one UTF-8 char to continue searching for later occurrences.
-        let step = hay_lc[start..].chars().next().map_or(1, char::len_utf8);
-        offset = start + step;
+        // Search again from the character after this occurrence began.
+        let mut remaining = rest[start..].chars();
+        remaining.next();
+        rest = remaining.as_str();
     }
     false
 }
@@ -109,26 +102,23 @@ pub fn campaign_matches(haystack: &str, campaign: &str) -> bool {
 /// Parse and sanitize an offline CMS XSDB JSON payload (`[ {...}, ... ]`, `{ "records": [...] }`,
 /// or `{ "data": [...] }`) without touching the filesystem or network.
 pub fn parse_xsdb_json(input: &str) -> Result<XsdbSanitizeReport> {
-    let root: serde_json::Value = serde_json::from_str(input)?;
-    let raw_items: &[serde_json::Value] = match &root {
-        serde_json::Value::Array(arr) => arr.as_slice(),
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::Array(arr)) = map.get("records") {
-                arr.as_slice()
-            } else if let Some(serde_json::Value::Array(arr)) = map.get("data") {
-                arr.as_slice()
-            } else {
-                return Err(XsecError::import(
+    let root: Value = serde_json::from_str(input)?;
+    let entries = match &root {
+        Value::Array(entries) => entries,
+        Value::Object(map) => ["records", "data"]
+            .iter()
+            .find_map(|key| map.get(*key)?.as_array())
+            .ok_or_else(|| {
+                XsecError::import(
                     "xsdb",
                     "expected JSON array or object containing a 'records' or 'data' array",
-                ));
-            }
-        }
+                )
+            })?,
         _ => {
             return Err(XsecError::import(
                 "xsdb",
                 "expected top-level JSON array or object",
-            ));
+            ))
         }
     };
 
@@ -136,172 +126,178 @@ pub fn parse_xsdb_json(input: &str) -> Result<XsdbSanitizeReport> {
         input_sha256: Some(sha256_hex(input.as_bytes())),
         ..XsdbSanitizeReport::default()
     };
-
-    for (idx, item) in raw_items.iter().enumerate() {
-        let Some(obj) = item.as_object() else {
-            report.quarantined.push(XsdbIssue {
-                index: idx,
-                process_name: format!("<row:{idx}>"),
-                code: "XSDB_NON_OBJECT_ROW".to_string(),
-                message: "XSDB entry is not a JSON object".to_string(),
-            });
-            continue;
-        };
-
-        let process_name = first_non_empty_str(obj, &["process_name", "process", "name", "DAS"])
-            .unwrap_or_default();
-        if process_name.is_empty() {
-            report.quarantined.push(XsdbIssue {
-                index: idx,
-                process_name: format!("<row:{idx}>"),
-                code: "XSDB_MISSING_PROCESS_NAME".to_string(),
-                message: "XSDB entry has empty or missing process_name".to_string(),
-            });
-            continue;
+    for (index, entry) in entries.iter().enumerate() {
+        match parse_record(index, entry, &mut report.warnings) {
+            Ok(record) => report.records.push(record),
+            Err(issue) => report.quarantined.push(issue),
         }
+    }
+    Ok(report)
+}
 
-        let xsec_val = first_field(obj, &["cross_section", "crossSection", "xsec"]);
-        let xsec_pb = match xsec_val.map(parse_xsec_pb_value) {
-            Some(Ok(v)) if v.is_finite() && v > 0.0 => v,
-            Some(Ok(v)) => {
-                report.quarantined.push(XsdbIssue {
-                    index: idx,
-                    process_name,
-                    code: "XSDB_ZERO_OR_NONPOSITIVE_XSEC".to_string(),
-                    message: format!("quarantined non-positive or non-finite cross_section={v}"),
-                });
-                continue;
-            }
-            Some(Err(reason)) => {
-                report.quarantined.push(XsdbIssue {
-                    index: idx,
-                    process_name,
-                    code: "XSDB_INVALID_XSEC".to_string(),
-                    message: format!("quarantined invalid cross_section: {reason}"),
-                });
-                continue;
-            }
-            None => {
-                report.quarantined.push(XsdbIssue {
-                    index: idx,
-                    process_name,
-                    code: "XSDB_MISSING_XSEC".to_string(),
-                    message: "quarantined record missing cross_section field".to_string(),
-                });
-                continue;
-            }
-        };
+/// Read one XSDB entry. Returns the reason to quarantine it when it has no usable name or cross
+/// section; problems with optional fields only add `warnings`.
+fn parse_record(
+    index: usize,
+    entry: &Value,
+    warnings: &mut Vec<XsdbIssue>,
+) -> std::result::Result<XsdbRecord, XsdbIssue> {
+    let issue = |process_name: &str, code: &str, message: String| XsdbIssue {
+        index,
+        process_name: process_name.to_string(),
+        code: code.to_string(),
+        message,
+    };
+    let unnamed = format!("<row:{index}>");
 
-        // Parse uncertainty (handles mixed absolute pb and percent strings like "2%" / "+-1.5%").
-        let unc_val = first_field(
-            obj,
-            &["total_uncertainty", "totalUncertainty", "uncertainty"],
-        );
-        let (total_uncertainty_rel, total_uncertainty_pb) = match unc_val {
-            Some(v) => match parse_xsdb_uncertainty(v, xsec_pb) {
-                Ok(Some((rel, abs_pb))) => (Some(rel), Some(abs_pb)),
-                Ok(None) => (None, None),
-                Err(reason) => {
-                    report.warnings.push(XsdbIssue {
-                        index: idx,
-                        process_name: process_name.clone(),
-                        code: "XSDB_INVALID_UNCERTAINTY".to_string(),
-                        message: format!("ignoring invalid total_uncertainty: {reason}"),
-                    });
-                    (None, None)
-                }
-            },
-            None => (None, None),
-        };
+    let fields = entry.as_object().ok_or_else(|| {
+        issue(
+            &unnamed,
+            "XSDB_NON_OBJECT_ROW",
+            "XSDB entry is not a JSON object".to_string(),
+        )
+    })?;
+    let process_name =
+        first_text(fields, &["process_name", "process", "name", "DAS"]).ok_or_else(|| {
+            issue(
+                &unnamed,
+                "XSDB_MISSING_PROCESS_NAME",
+                "XSDB entry has empty or missing process_name".to_string(),
+            )
+        })?;
 
-        // Parse kFactor (flag missing / empty / "none" in warnings).
-        let k_val = first_field(obj, &["kFactor", "k_factor", "kfactor"]);
-        let k_factor = match k_val.map(parse_opt_f64_value) {
-            None | Some(OptFloat::MissingOrEmpty) => {
-                report.warnings.push(XsdbIssue {
-                    index: idx,
-                    process_name: process_name.clone(),
-                    code: "XSDB_MISSING_KFACTOR".to_string(),
-                    message: "empty or missing kFactor in XSDB record".to_string(),
-                });
-                None
-            }
-            Some(OptFloat::Valid(k)) if k > 0.0 => Some(k),
-            Some(OptFloat::Valid(k)) => {
-                report.warnings.push(XsdbIssue {
-                    index: idx,
-                    process_name: process_name.clone(),
-                    code: "XSDB_INVALID_KFACTOR".to_string(),
-                    message: format!("non-positive kFactor={k} in XSDB record"),
-                });
-                None
-            }
-            Some(OptFloat::Invalid(raw)) => {
-                report.warnings.push(XsdbIssue {
-                    index: idx,
-                    process_name: process_name.clone(),
-                    code: "XSDB_INVALID_KFACTOR".to_string(),
-                    message: format!("unparseable kFactor '{raw}' in XSDB record"),
-                });
-                None
-            }
-        };
-
-        // Parse optional filter_efficiency.
-        let fe_val = first_field(
-            obj,
-            &["filter_efficiency", "filterEfficiency", "genFiltEff"],
-        );
-        let filter_efficiency = match fe_val.map(parse_opt_f64_value) {
-            None | Some(OptFloat::MissingOrEmpty) => None,
-            Some(OptFloat::Valid(fe)) if fe > 0.0 && fe <= 1.0 + 1e-9 => Some(fe),
-            Some(OptFloat::Valid(fe)) => {
-                report.warnings.push(XsdbIssue {
-                    index: idx,
-                    process_name: process_name.clone(),
-                    code: "XSDB_INVALID_FILTER_EFF".to_string(),
-                    message: format!("out-of-range filter_efficiency={fe}"),
-                });
-                None
-            }
-            Some(OptFloat::Invalid(raw)) => {
-                report.warnings.push(XsdbIssue {
-                    index: idx,
-                    process_name: process_name.clone(),
-                    code: "XSDB_INVALID_FILTER_EFF".to_string(),
-                    message: format!("unparseable filter_efficiency '{raw}'"),
-                });
-                None
-            }
-        };
-
-        // Parse optional energy (accepts numeric or unit-suffixed strings like "13.6 TeV" / "13600 GeV").
-        let energy_tev = first_field(obj, &["energy", "sqrt_s_tev", "energy_tev"])
-            .and_then(parse_energy_tev_value);
-
-        let dataset = first_non_empty_str(obj, &["dataset", "dataset_name", "DAS", "das"]);
-        let mcm_prepid = first_non_empty_str(obj, &["MCM", "mcm", "prepid", "mcm_prepid"]);
-        let campaign = first_non_empty_str(obj, &["campaign", "era"])
-            .or_else(|| extract_campaign_from_metadata(dataset.as_deref(), mcm_prepid.as_deref()));
-        let accuracy = first_non_empty_str(obj, &["accuracy", "order"]);
-
-        report.records.push(XsdbRecord {
-            process_name,
-            dataset,
-            campaign,
-            cross_section_pb: xsec_pb,
-            total_uncertainty_rel,
-            total_uncertainty_pb,
-            k_factor,
-            filter_efficiency,
-            energy_tev,
-            accuracy,
-            mcm_prepid,
-            source_index: Some(idx),
-        });
+    let xsec =
+        first_field(fields, &["cross_section", "crossSection", "xsec"]).ok_or_else(|| {
+            issue(
+                &process_name,
+                "XSDB_MISSING_XSEC",
+                "quarantined record missing cross_section field".to_string(),
+            )
+        })?;
+    let cross_section_pb = parse_xsec_pb(xsec).map_err(|reason| {
+        issue(
+            &process_name,
+            "XSDB_INVALID_XSEC",
+            format!("quarantined invalid cross_section: {reason}"),
+        )
+    })?;
+    if !(cross_section_pb.is_finite() && cross_section_pb > 0.0) {
+        return Err(issue(
+            &process_name,
+            "XSDB_ZERO_OR_NONPOSITIVE_XSEC",
+            format!("quarantined non-positive or non-finite cross_section={cross_section_pb}"),
+        ));
     }
 
-    Ok(report)
+    let mut warn = |code: &str, message: String| warnings.push(issue(&process_name, code, message));
+
+    let unc = first_field(
+        fields,
+        &["total_uncertainty", "totalUncertainty", "uncertainty"],
+    )
+    .map_or(Ok(None), |value| parse_uncertainty(value, cross_section_pb))
+    .unwrap_or_else(|reason| {
+        warn(
+            "XSDB_INVALID_UNCERTAINTY",
+            format!("ignoring invalid total_uncertainty: {reason}"),
+        );
+        None
+    });
+
+    let k_factor = match optional_float(fields, &["kFactor", "k_factor", "kfactor"]) {
+        Ok(Some(k)) if k > 0.0 => Some(k),
+        Ok(Some(k)) => {
+            warn(
+                "XSDB_INVALID_KFACTOR",
+                format!("non-positive kFactor={k} in XSDB record"),
+            );
+            None
+        }
+        Ok(None) => {
+            warn(
+                "XSDB_MISSING_KFACTOR",
+                "empty or missing kFactor in XSDB record".to_string(),
+            );
+            None
+        }
+        Err(raw) => {
+            warn(
+                "XSDB_INVALID_KFACTOR",
+                format!("unparseable kFactor '{raw}' in XSDB record"),
+            );
+            None
+        }
+    };
+
+    let filter_eff_keys = ["filter_efficiency", "filterEfficiency", "genFiltEff"];
+    let filter_efficiency = match optional_float(fields, &filter_eff_keys) {
+        Ok(Some(eff)) if eff > 0.0 && eff <= 1.0 + 1e-9 => Some(eff),
+        Ok(Some(eff)) => {
+            warn(
+                "XSDB_INVALID_FILTER_EFF",
+                format!("out-of-range filter_efficiency={eff}"),
+            );
+            None
+        }
+        Ok(None) => None,
+        Err(raw) => {
+            warn(
+                "XSDB_INVALID_FILTER_EFF",
+                format!("unparseable filter_efficiency '{raw}'"),
+            );
+            None
+        }
+    };
+
+    let dataset = first_text(fields, &["dataset", "dataset_name", "DAS", "das"]);
+    let mcm_prepid = first_text(fields, &["MCM", "mcm", "prepid", "mcm_prepid"]);
+    let campaign = first_text(fields, &["campaign", "era"])
+        .or_else(|| dataset.as_deref().and_then(campaign_from_das_path))
+        .or_else(|| mcm_prepid.as_deref().and_then(campaign_from_prepid));
+
+    Ok(XsdbRecord {
+        process_name,
+        dataset,
+        campaign,
+        cross_section_pb,
+        total_uncertainty_rel: unc.map(|(rel, _)| rel),
+        total_uncertainty_pb: unc.map(|(_, abs_pb)| abs_pb),
+        k_factor,
+        filter_efficiency,
+        energy_tev: first_field(fields, &["energy", "sqrt_s_tev", "energy_tev"])
+            .and_then(parse_energy_tev),
+        accuracy: first_text(fields, &["accuracy", "order"]),
+        mcm_prepid,
+        source_index: Some(index),
+    })
+}
+
+impl XsdbRecord {
+    fn matches_campaign(&self, campaign: &str) -> bool {
+        if let Some(own) = &self.campaign {
+            return campaign_matches(own, campaign);
+        }
+        [
+            self.dataset.as_deref(),
+            self.mcm_prepid.as_deref(),
+            Some(&self.process_name),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|text| campaign_matches(text, campaign))
+    }
+
+    /// The trimmed campaign tag, when there is one.
+    fn campaign_tag(&self) -> Option<&str> {
+        self.campaign
+            .as_deref()
+            .map(str::trim)
+            .filter(|campaign| !campaign.is_empty())
+    }
+
+    fn campaign_or(&self, placeholder: &'static str) -> &str {
+        self.campaign.as_deref().unwrap_or(placeholder)
+    }
 }
 
 impl XsdbSanitizeReport {
@@ -318,41 +314,36 @@ impl XsdbSanitizeReport {
             .records
             .iter()
             .filter(|r| r.process_name == process_name)
-            .filter(|r| match campaign {
-                None => true,
-                Some(camp) => record_matches_campaign(r, camp),
-            })
+            .filter(|r| campaign.is_none_or(|campaign| r.matches_campaign(campaign)))
             .collect();
 
-        match matches.len() {
-            0 => Err(XsecError::UnknownProcess {
+        match matches[..] {
+            [] => Err(XsecError::UnknownProcess {
                 query: match campaign {
                     Some(c) => format!("{process_name} (campaign={c})"),
                     None => process_name.to_string(),
                 },
                 sqrt_s_gev: 0,
             }),
-            1 => Ok(matches[0]),
-            _ => {
-                let candidates = matches
+            [record] => Ok(record),
+            _ => Err(XsecError::AmbiguousMatch {
+                target: match campaign {
+                    Some(c) => format!("{process_name}@{c}"),
+                    None => process_name.to_string(),
+                },
+                candidates: matches
                     .iter()
                     .map(|r| {
-                        let camp = r.campaign.as_deref().unwrap_or("<no-campaign>");
-                        let prep = r.mcm_prepid.as_deref().unwrap_or("<no-prepid>");
                         format!(
                             "{} [campaign={}, mcm={}, xsec_pb={}]",
-                            r.process_name, camp, prep, r.cross_section_pb
+                            r.process_name,
+                            r.campaign_or("<no-campaign>"),
+                            r.mcm_prepid.as_deref().unwrap_or("<no-prepid>"),
+                            r.cross_section_pb
                         )
                     })
-                    .collect();
-                Err(XsecError::AmbiguousMatch {
-                    target: match campaign {
-                        Some(c) => format!("{process_name}@{c}"),
-                        None => process_name.to_string(),
-                    },
-                    candidates,
-                })
-            }
+                    .collect(),
+            }),
         }
     }
 
@@ -374,607 +365,344 @@ impl XsdbSanitizeReport {
         sqrt_s_tev: f64,
         meta: &ImportMeta,
     ) -> Result<String> {
-        validate_slug(pack_id)?;
-        SqrtSGeV::from_tev(sqrt_s_tev)?;
-        validate_import_meta(meta, "xsdb")?;
-        if edition.trim().is_empty() {
-            return Err(XsecError::import("xsdb", "edition cannot be empty"));
-        }
+        let source = ImportSource {
+            importer: "xsdb",
+            key: "xsdb",
+            kind: SourceKind::Database,
+            see_also: "CMS XSDB offline export",
+        };
+        let mut pack = PackWriter::new(pack_id, edition, sqrt_s_tev, source, meta)?;
 
-        // Group records by process_name to verify uniqueness or strict campaign disambiguation.
+        for (slug, record) in self.records_by_slug()? {
+            let energy = record.energy_tev.unwrap_or(sqrt_s_tev);
+            SqrtSGeV::from_tev(energy)?;
+            let order = parse_order_label(record.accuracy.as_deref().unwrap_or("XSDB record"));
+            pack.process(&slug, energy, &order, &[], XsecUnit::Pb);
+            pack.number("value", record.cross_section_pb);
+            pack.string("x-process-name", &record.process_name);
+            pack.optional_string("x-campaign", record.campaign.as_deref());
+            pack.optional_string("x-dataset", record.dataset.as_deref());
+            pack.optional_number("x-k-factor", record.k_factor);
+            pack.optional_number("x-filter-efficiency", record.filter_efficiency);
+            pack.optional_string("x-mcm-prepid", record.mcm_prepid.as_deref());
+
+            let mut location = format!("process_name={}", record.process_name);
+            if let Some(index) = record.source_index {
+                location = format!("record[{index}] ({location})");
+            }
+            pack.origin(&location, None);
+            if let Some(rel) = record.total_uncertainty_rel {
+                pack.uncertainty(UncKind::Rel, TotalRule::Given, "total", (rel, rel));
+            }
+        }
+        Ok(pack.finish())
+    }
+
+    /// Give every record a unique pack slug, adding the campaign where a process name repeats.
+    fn records_by_slug(&self) -> Result<BTreeMap<String, &XsdbRecord>> {
         let mut by_name: BTreeMap<&str, Vec<&XsdbRecord>> = BTreeMap::new();
-        for rec in &self.records {
+        for record in &self.records {
             by_name
-                .entry(rec.process_name.as_str())
+                .entry(&record.process_name)
                 .or_default()
-                .push(rec);
+                .push(record);
         }
 
-        // Resolve final deterministic (slug, record) pairs, failing loudly on any tie.
-        let mut resolved: BTreeMap<String, &XsdbRecord> = BTreeMap::new();
-        for (proc_name, group) in &by_name {
-            if group.len() == 1 {
-                let rec = group[0];
-                let slug = sanitize_slug(proc_name, "xsdb");
-                validate_slug(&slug)?;
-                if let Some(prev) = resolved.insert(slug.clone(), rec) {
+        let mut by_slug: BTreeMap<String, &XsdbRecord> = BTreeMap::new();
+        for (name, group) in by_name {
+            let name_slug = sanitize_slug(name, "xsdb");
+            if let [record] = group[..] {
+                validate_slug(&name_slug)?;
+                if let Some(prev) = by_slug.insert(name_slug.clone(), record) {
                     return Err(XsecError::AmbiguousMatch {
-                        target: slug,
-                        candidates: vec![prev.process_name.clone(), rec.process_name.clone()],
+                        target: name_slug,
+                        candidates: vec![prev.process_name.clone(), record.process_name.clone()],
                     });
                 }
-            } else {
-                // Multiple records share process_name: EVERY record must carry a unique non-empty campaign!
-                let mut seen_camps: BTreeSet<String> = BTreeSet::new();
-                let mut disambiguated = true;
-                for rec in group {
-                    let Some(camp) = rec
-                        .campaign
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|c| !c.is_empty())
-                    else {
-                        disambiguated = false;
-                        break;
-                    };
-                    if !seen_camps.insert(camp.to_ascii_lowercase()) {
-                        disambiguated = false;
-                        break;
-                    }
-                }
-                if !disambiguated {
-                    let candidates = group
+                continue;
+            }
+
+            // Records sharing a process name must each carry their own campaign.
+            let mut seen = BTreeSet::new();
+            let campaigns: Option<Vec<&str>> = group
+                .iter()
+                .map(|record| {
+                    record
+                        .campaign_tag()
+                        .filter(|campaign| seen.insert(campaign.to_ascii_lowercase()))
+                })
+                .collect();
+            let Some(campaigns) = campaigns else {
+                return Err(XsecError::AmbiguousMatch {
+                    target: name.to_string(),
+                    candidates: group
                         .iter()
                         .map(|r| {
                             format!(
                                 "{} [campaign={}, xsec_pb={}]",
                                 r.process_name,
-                                r.campaign.as_deref().unwrap_or("<none>"),
+                                r.campaign_or("<none>"),
                                 r.cross_section_pb
                             )
                         })
-                        .collect();
+                        .collect(),
+                });
+            };
+            for (record, campaign) in group.into_iter().zip(campaigns) {
+                let slug = format!("{name_slug}_{}", sanitize_slug(campaign, "camp"));
+                validate_slug(&slug)?;
+                if let Some(prev) = by_slug.insert(slug.clone(), record) {
                     return Err(XsecError::AmbiguousMatch {
-                        target: (*proc_name).to_string(),
-                        candidates,
+                        target: slug,
+                        candidates: vec![
+                            format!("{} ({})", prev.process_name, prev.campaign_or("<none>")),
+                            format!("{} ({campaign})", record.process_name),
+                        ],
                     });
                 }
-
-                for rec in group {
-                    let camp = rec.campaign.as_deref().unwrap().trim();
-                    let slug = format!(
-                        "{}_{}",
-                        sanitize_slug(proc_name, "xsdb"),
-                        sanitize_slug(camp, "camp")
-                    );
-                    validate_slug(&slug)?;
-                    if let Some(prev) = resolved.insert(slug.clone(), rec) {
-                        return Err(XsecError::AmbiguousMatch {
-                            target: slug,
-                            candidates: vec![
-                                format!(
-                                    "{} ({})",
-                                    prev.process_name,
-                                    prev.campaign.as_deref().unwrap_or("<none>")
-                                ),
-                                format!("{} ({camp})", rec.process_name),
-                            ],
-                        });
-                    }
-                }
             }
         }
-
-        let mut out = String::new();
-        let _ = writeln!(&mut out, "schema = \"xsec-pack/0\"");
-        let _ = writeln!(&mut out, "id = {}", toml_quote(pack_id));
-        let _ = writeln!(&mut out, "edition = {}", toml_quote(edition));
-        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
-        out.push('\n');
-        let _ = writeln!(&mut out, "[[source]]");
-        let _ = writeln!(&mut out, "key = \"xsdb\"");
-        let _ = writeln!(&mut out, "kind = \"database\"");
-        let _ = writeln!(&mut out, "license = {}", toml_quote(&meta.license));
-        let _ = writeln!(&mut out, "see_also = \"CMS XSDB offline export\"");
-
-        for (slug, rec) in resolved {
-            let energy = rec.energy_tev.unwrap_or(sqrt_s_tev);
-            SqrtSGeV::from_tev(energy)?;
-            let order = rec
-                .accuracy
-                .as_deref()
-                .map(parse_order_label)
-                .unwrap_or_else(|| parse_order_label("XSDB record"));
-
-            out.push('\n');
-            let _ = writeln!(&mut out, "[[process]]");
-            let _ = writeln!(&mut out, "id = {}", toml_quote(&slug));
-            let _ = writeln!(&mut out, "sqrt_s_tev = {}", format_toml_f64(energy));
-            let _ = writeln!(&mut out, "cc = \"self\"");
-            let _ = writeln!(&mut out, "order = {}", format_order_inline_toml(&order));
-            let _ = writeln!(&mut out, "ew = \"none\"");
-            let _ = writeln!(&mut out, "includes = []");
-            let _ = writeln!(&mut out, "source = \"xsdb\"");
-            let _ = writeln!(&mut out, "unit = \"pb\"");
-            let _ = writeln!(
-                &mut out,
-                "value = {}",
-                format_toml_f64(rec.cross_section_pb)
-            );
-            let _ = writeln!(
-                &mut out,
-                "x-process-name = {}",
-                toml_quote(&rec.process_name)
-            );
-            if let Some(camp) = &rec.campaign {
-                let _ = writeln!(&mut out, "x-campaign = {}", toml_quote(camp));
-            }
-            if let Some(ds) = &rec.dataset {
-                let _ = writeln!(&mut out, "x-dataset = {}", toml_quote(ds));
-            }
-            if let Some(k) = rec.k_factor {
-                let _ = writeln!(&mut out, "x-k-factor = {}", format_toml_f64(k));
-            }
-            if let Some(fe) = rec.filter_efficiency {
-                let _ = writeln!(&mut out, "x-filter-efficiency = {}", format_toml_f64(fe));
-            }
-            if let Some(mcm) = &rec.mcm_prepid {
-                let _ = writeln!(&mut out, "x-mcm-prepid = {}", toml_quote(mcm));
-            }
-            let location = match rec.source_index {
-                Some(idx) => format!("record[{idx}] (process_name={})", rec.process_name),
-                None => format!("process_name={}", rec.process_name),
-            };
-            write_imported_origin_toml(&mut out, meta, &location, "xsdb", None);
-            if let Some(rel) = rec.total_uncertainty_rel {
-                let _ = writeln!(&mut out, "[process.unc]");
-                let _ = writeln!(&mut out, "kind = \"rel\"");
-                let _ = writeln!(&mut out, "total_rule = \"given\"");
-                let _ = writeln!(
-                    &mut out,
-                    "total = {{ down = {}, up = {} }}",
-                    format_toml_f64(rel),
-                    format_toml_f64(rel)
-                );
-            }
-        }
-
-        Ok(out)
+        Ok(by_slug)
     }
 }
 
-fn record_matches_campaign(rec: &XsdbRecord, camp: &str) -> bool {
-    if let Some(rec_camp) = rec.campaign.as_deref() {
-        return campaign_matches(rec_camp, camp);
-    }
-    rec.dataset
-        .as_deref()
-        .is_some_and(|d| campaign_matches(d, camp))
-        || rec
-            .mcm_prepid
-            .as_deref()
-            .is_some_and(|m| campaign_matches(m, camp))
-        || campaign_matches(&rec.process_name, camp)
+/// Find a campaign tag (e.g. `Run3Summer22EE`) in a DAS path, preferring its processed-dataset part.
+fn campaign_from_das_path(path: &str) -> Option<String> {
+    let processed = path.split('/').filter(|part| !part.is_empty()).nth(1);
+    processed
+        .and_then(|processed| {
+            let acquisition_era = processed.split('-').next().unwrap_or(processed);
+            find_campaign(acquisition_era, processed)
+        })
+        .or_else(|| find_campaign(path, path))
 }
 
-/// Extract a CMS campaign/era tag (e.g. `Run3Summer22EE`, `RunIISummer20UL18`, `RunIISummer20UL16APV`)
-/// from a DAS path / `dataset_name` or McM `prepid` when an XSDB export omits a top-level `campaign`.
-fn extract_campaign_from_metadata(
-    dataset: Option<&str>,
-    mcm_prepid: Option<&str>,
-) -> Option<String> {
-    if let Some(ds) = dataset {
-        if let Some(camp) = extract_campaign_from_das(ds) {
-            return Some(camp);
-        }
-    }
-    if let Some(prep) = mcm_prepid {
-        if let Some(camp) = extract_campaign_from_prepid(prep) {
-            return Some(camp);
-        }
-    }
-    None
+/// Find a campaign tag in a McM prepid such as `HIG-RunIISummer20UL16wmLHEGSAPV-00012`.
+fn campaign_from_prepid(prepid: &str) -> Option<String> {
+    let parts: Vec<&str> = prepid.split('-').filter(|part| !part.is_empty()).collect();
+    let middle = (parts.len() >= 3).then(|| parts[1]);
+    middle
+        .and_then(|part| find_campaign(part, prepid))
+        .or_else(|| find_campaign(prepid, prepid))
 }
 
-fn extract_campaign_from_das(ds: &str) -> Option<String> {
-    let parts: Vec<&str> = ds.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() >= 2 {
-        let processed = parts[1];
-        let first_seg = processed.split('-').next().unwrap_or(processed);
-        if let Some(camp) = extract_cms_campaign_token(first_seg, Some(processed)) {
-            return Some(camp);
-        }
-    }
-    extract_cms_campaign_token(ds, Some(ds))
+/// Find the first CMS campaign tag in `text` that starts at a word boundary: a
+/// `[Run]Season<yy>[UL<yy>][sub-era]` tag, or failing that a bare `UL<yy>[sub-era]` tag.
+/// `context` is the full name `text` was cut from.
+fn find_campaign(text: &str, context: &str) -> Option<String> {
+    let word_starts = || {
+        text.char_indices()
+            .map(|(at, _)| at)
+            .filter(|&at| at == 0 || !text.as_bytes()[at - 1].is_ascii_alphanumeric())
+            .map(|at| &text[at..])
+    };
+    word_starts()
+        .find_map(|rest| season_campaign(rest, context))
+        .or_else(|| word_starts().find_map(ultra_legacy_era))
 }
 
-fn extract_campaign_from_prepid(prep: &str) -> Option<String> {
-    let parts: Vec<&str> = prep.split('-').filter(|s| !s.is_empty()).collect();
-    if parts.len() >= 3 {
-        if let Some(camp) = extract_cms_campaign_token(parts[1], Some(prep)) {
-            return Some(camp);
-        }
-    }
-    extract_cms_campaign_token(prep, Some(prep))
-}
-
-fn extract_cms_campaign_token(tok: &str, full_context: Option<&str>) -> Option<String> {
-    const RUN_PREFIXES: &[&str] = &["Phase2", "RunII", "Run3", "Run2", "RunI", ""];
+/// Read a season campaign such as `RunIISummer20UL16APV` from the start of `text`.
+fn season_campaign(text: &str, context: &str) -> Option<String> {
+    const RUNS: &[&str] = &["Phase2", "RunII", "Run3", "Run2", "RunI", ""];
     const SEASONS: &[&str] = &["Summer", "Winter", "Spring", "Autumn", "Fall"];
     const SUB_ERAS: &[&str] = &["BPix", "preVFP", "postVFP", "APV", "EE"];
 
-    let bytes = tok.as_bytes();
-    for i in 0..bytes.len() {
-        if !tok.is_char_boundary(i) {
-            continue;
-        }
-        // Require start-of-token or non-alphanumeric boundary before the campaign prefix.
-        if i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
-            continue;
-        }
-        for &prefix in RUN_PREFIXES {
-            let Some(after_prefix) = strip_ascii_prefix_len(tok, i, prefix) else {
-                continue;
-            };
-            for &season in SEASONS {
-                let Some(after_season) = strip_ascii_prefix_len(tok, after_prefix, season) else {
-                    continue;
-                };
-                if after_season + 2 > bytes.len()
-                    || !bytes[after_season].is_ascii_digit()
-                    || !bytes[after_season + 1].is_ascii_digit()
-                {
-                    continue;
-                }
-                let mut end = after_season + 2;
-                // Optional `UL\d\d` suffix (e.g. `RunIISummer20UL18`, `RunIISummer20UL16`).
-                if end + 4 <= bytes.len()
-                    && bytes[end..end + 2].eq_ignore_ascii_case(b"ul")
-                    && bytes[end + 2].is_ascii_digit()
-                    && bytes[end + 3].is_ascii_digit()
-                {
-                    end += 4;
-                }
-                // Optional immediately attached (or `_`/`-`-delimited) sub-era tag.
-                let mut has_sub_era = false;
-                let sub_start = if end < bytes.len() && matches!(bytes[end], b'_' | b'-') {
-                    end + 1
-                } else {
-                    end
-                };
-                for &sub in SUB_ERAS {
-                    if let Some(after_sub) = strip_ascii_prefix_len(tok, sub_start, sub) {
-                        if sub.eq_ignore_ascii_case("ee")
-                            && after_sub < bytes.len()
-                            && bytes[after_sub].eq_ignore_ascii_case(&b'e')
-                        {
-                            continue;
-                        }
-                        end = after_sub;
-                        has_sub_era = true;
-                        break;
-                    }
-                }
-                if !tok.is_char_boundary(end) {
-                    continue;
-                }
-                let mut camp = tok[i..end].to_string();
-                // Handle CMS UL16 APV naming where `APV` appears after the data tier
-                // (e.g. `RunIISummer20UL16MiniAODAPVv2` or `RunIISummer20UL16wmLHEGSAPV`)
-                // or `preVFP` appears in the Global Tag.
-                if !has_sub_era && camp.to_ascii_lowercase().ends_with("ul16") {
-                    let tail = &tok[end..];
-                    if tail_indicates_apv(tail)
-                        || full_context.is_some_and(context_indicates_prevfp)
-                    {
-                        camp.push_str("APV");
-                    }
-                }
-                return Some(camp);
-            }
-        }
-    }
+    let after_season = RUNS.iter().find_map(|run| {
+        let rest = strip_prefix_ignore_case(text, run)?;
+        let rest = SEASONS
+            .iter()
+            .find_map(|season| strip_prefix_ignore_case(rest, season))?;
+        strip_two_digits(rest)
+    })?;
+    let after_year = strip_ultra_legacy(after_season).unwrap_or(after_season);
 
-    // Fallback: standalone `UL\d\d` era token (e.g. `UL16APV`, `UL18`).
-    for i in 0..bytes.len() {
-        if !tok.is_char_boundary(i) || (i > 0 && bytes[i - 1].is_ascii_alphanumeric()) {
-            continue;
+    let sub_era_text = after_year.strip_prefix(['_', '-']).unwrap_or(after_year);
+    let after_sub_era = SUB_ERAS.iter().find_map(|&era| {
+        let rest = strip_prefix_ignore_case(sub_era_text, era)?;
+        // `EE` must not swallow the start of a longer word.
+        let longer_word = era == "EE" && rest.starts_with(['e', 'E']);
+        (!longer_word).then_some(rest)
+    });
+
+    let rest = after_sub_era.unwrap_or(after_year);
+    let mut campaign = text[..text.len() - rest.len()].to_string();
+    // UL16 samples may name the APV (pre-VFP) era only after the data tier, as in
+    // `RunIISummer20UL16MiniAODAPVv2`, or in the global tag.
+    if after_sub_era.is_none()
+        && campaign.to_ascii_lowercase().ends_with("ul16")
+        && (names_apv(rest) || names_prevfp(context))
+    {
+        campaign.push_str("APV");
+    }
+    Some(campaign)
+}
+
+/// Read a bare Ultra-Legacy era such as `UL16_preVFP` from the start of `text`.
+fn ultra_legacy_era(text: &str) -> Option<String> {
+    let after_year = strip_ultra_legacy(text)?;
+    let sub_era_text = after_year.strip_prefix(['_', '-']).unwrap_or(after_year);
+    let rest = ["preVFP", "postVFP", "APV"]
+        .iter()
+        .find_map(|era| strip_prefix_ignore_case(sub_era_text, era))
+        .unwrap_or(after_year);
+    let ends_word = !rest.starts_with(|c: char| c.is_ascii_alphanumeric());
+    ends_word.then(|| text[..text.len() - rest.len()].to_string())
+}
+
+fn strip_ultra_legacy(text: &str) -> Option<&str> {
+    strip_prefix_ignore_case(text, "UL").and_then(strip_two_digits)
+}
+
+fn strip_two_digits(text: &str) -> Option<&str> {
+    let (digits, rest) = text.split_at_checked(2)?;
+    digits.bytes().all(|b| b.is_ascii_digit()).then_some(rest)
+}
+
+/// Whether `text` contains `APV` ending a word or followed by a version (`APVv2`).
+fn names_apv(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let found = lower.match_indices("apv").any(|(at, word)| {
+        let rest = &lower[at + word.len()..];
+        let version = rest
+            .strip_prefix('v')
+            .is_some_and(|number| number.starts_with(|c: char| c.is_ascii_digit()));
+        version || !rest.starts_with(|c: char| c.is_ascii_alphabetic())
+    });
+    found
+}
+
+/// Whether `context` contains `preVFP` as a whole word.
+fn names_prevfp(context: &str) -> bool {
+    context
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("prevfp"))
+}
+
+/// Read a collision energy in TeV; bare numbers from 1000 up are taken as GeV.
+fn parse_energy_tev(value: &Value) -> Option<f64> {
+    let as_tev = |e: f64| (1.0..=200.0).contains(&e).then_some(e);
+    let as_gev = |e: f64| (1000.0..=200_000.0).contains(&e).then_some(e / 1000.0);
+    match value {
+        Value::Number(n) => {
+            let energy = n.as_f64()?;
+            as_tev(energy).or_else(|| as_gev(energy))
         }
-        if i + 4 <= bytes.len()
-            && bytes[i..i + 2].eq_ignore_ascii_case(b"ul")
-            && bytes[i + 2].is_ascii_digit()
-            && bytes[i + 3].is_ascii_digit()
-        {
-            let mut end = i + 4;
-            let sub_start = if end < bytes.len() && matches!(bytes[end], b'_' | b'-') {
-                end + 1
-            } else {
-                end
-            };
-            for &sub in &["preVFP", "postVFP", "APV"] {
-                if let Some(after_sub) = strip_ascii_prefix_len(tok, sub_start, sub) {
-                    end = after_sub;
-                    break;
-                }
-            }
-            if (end == bytes.len() || !bytes[end].is_ascii_alphanumeric())
-                && tok.is_char_boundary(end)
+        Value::String(text) => {
+            let text = text.trim();
+            if let Some((number, unit)) = text
+                .len()
+                .checked_sub(3)
+                .and_then(|at| text.split_at_checked(at))
             {
-                return Some(tok[i..end].to_string());
-            }
-        }
-    }
-
-    None
-}
-
-fn strip_ascii_prefix_len(s: &str, start: usize, prefix: &str) -> Option<usize> {
-    let end = start + prefix.len();
-    let bytes = s.as_bytes();
-    if end <= bytes.len() && bytes[start..end].eq_ignore_ascii_case(prefix.as_bytes()) {
-        Some(end)
-    } else {
-        None
-    }
-}
-
-fn tail_indicates_apv(tail: &str) -> bool {
-    let bytes = tail.as_bytes();
-    let mut offset = 0usize;
-    while offset + 3 <= bytes.len() {
-        if bytes[offset..offset + 3].eq_ignore_ascii_case(b"apv") {
-            let after = offset + 3;
-            let boundary_ok = after == bytes.len()
-                || !bytes[after].is_ascii_alphabetic()
-                || (bytes[after].eq_ignore_ascii_case(&b'v')
-                    && after + 1 < bytes.len()
-                    && bytes[after + 1].is_ascii_digit());
-            if boundary_ok {
-                return true;
-            }
-        }
-        offset += 1;
-    }
-    false
-}
-
-fn context_indicates_prevfp(ctx: &str) -> bool {
-    let lower = ctx.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let needle = b"prevfp";
-    let mut offset = 0usize;
-    while offset + needle.len() <= bytes.len() {
-        if &bytes[offset..offset + needle.len()] == needle {
-            let before_ok = offset == 0 || !bytes[offset - 1].is_ascii_alphanumeric();
-            let after = offset + needle.len();
-            let after_ok = after == bytes.len() || !bytes[after].is_ascii_alphanumeric();
-            if before_ok && after_ok {
-                return true;
-            }
-        }
-        offset += 1;
-    }
-    false
-}
-
-fn parse_energy_tev_value(val: &serde_json::Value) -> Option<f64> {
-    match val {
-        serde_json::Value::Number(n) => {
-            let e = n.as_f64()?;
-            if !e.is_finite() {
-                None
-            } else if (1.0..=200.0).contains(&e) {
-                Some(e)
-            } else if (1000.0..=200_000.0).contains(&e) {
-                Some(e / 1000.0)
-            } else {
-                None
-            }
-        }
-        serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            if is_sentinel_missing(trimmed) {
-                return None;
-            }
-            if trimmed.len() > 3 {
-                let split = trimmed.len() - 3;
-                if trimmed.is_char_boundary(split) {
-                    let suffix = &trimmed[split..];
-                    let head = trimmed[..split].trim();
-                    if suffix.eq_ignore_ascii_case("tev") {
-                        let e = head.parse::<f64>().ok()?;
-                        return (e.is_finite() && (1.0..=200.0).contains(&e)).then_some(e);
-                    }
-                    if suffix.eq_ignore_ascii_case("gev") {
-                        let e = head.parse::<f64>().ok()?;
-                        return (e.is_finite() && (1000.0..=200_000.0).contains(&e))
-                            .then_some(e / 1000.0);
-                    }
+                if unit.eq_ignore_ascii_case("tev") {
+                    return as_tev(number.trim().parse().ok()?);
+                }
+                if unit.eq_ignore_ascii_case("gev") {
+                    return as_gev(number.trim().parse().ok()?);
                 }
             }
-            let e = trimmed.parse::<f64>().ok()?;
-            if !e.is_finite() {
-                None
-            } else if (1.0..=200.0).contains(&e) {
-                Some(e)
-            } else if (1000.0..=200_000.0).contains(&e) {
-                Some(e / 1000.0)
-            } else {
-                None
-            }
+            let energy = text.parse().ok()?;
+            as_tev(energy).or_else(|| as_gev(energy))
         }
         _ => None,
     }
 }
 
-fn first_field<'a>(
-    obj: &'a serde_json::Map<String, serde_json::Value>,
-    keys: &[&str],
-) -> Option<&'a serde_json::Value> {
-    for &k in keys {
-        if let Some(v) = obj.get(k) {
-            return Some(v);
-        }
-    }
-    None
+fn first_field<'a>(fields: &'a JsonObject, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| fields.get(*key))
 }
 
-fn first_non_empty_str(
-    obj: &serde_json::Map<String, serde_json::Value>,
-    keys: &[&str],
-) -> Option<String> {
-    for &k in keys {
-        if let Some(serde_json::Value::String(s)) = obj.get(k) {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() && !is_sentinel_missing(trimmed) {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
+/// First of `keys` that holds a string other than a missing-value placeholder.
+fn first_text(fields: &JsonObject, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .filter_map(|key| fields.get(*key)?.as_str().map(str::trim))
+        .find(|text| !is_missing(text))
+        .map(str::to_string)
 }
 
-fn is_sentinel_missing(s: &str) -> bool {
-    let lc = s.to_ascii_lowercase();
-    matches!(lc.as_str(), "" | "none" | "null" | "n/a" | "na" | "-")
+fn is_missing(text: &str) -> bool {
+    ["", "none", "null", "n/a", "na", "-"]
+        .iter()
+        .any(|word| text.eq_ignore_ascii_case(word))
 }
 
-enum OptFloat {
-    MissingOrEmpty,
-    Valid(f64),
-    Invalid(String),
+/// Read an optional finite number; the error is the offending text.
+fn optional_float(fields: &JsonObject, keys: &[&str]) -> std::result::Result<Option<f64>, String> {
+    let (number, raw) = match first_field(fields, keys) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) if is_missing(text.trim()) => return Ok(None),
+        Some(Value::String(text)) => (text.trim().parse().ok(), text.trim().to_string()),
+        Some(other) => (other.as_f64(), other.to_string()),
+    };
+    number.filter(|v: &f64| v.is_finite()).map(Some).ok_or(raw)
 }
 
-fn parse_opt_f64_value(val: &serde_json::Value) -> OptFloat {
-    match val {
-        serde_json::Value::Null => OptFloat::MissingOrEmpty,
-        serde_json::Value::Number(n) => match n.as_f64() {
-            Some(v) if v.is_finite() => OptFloat::Valid(v),
-            _ => OptFloat::Invalid(n.to_string()),
-        },
-        serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            if is_sentinel_missing(trimmed) {
-                return OptFloat::MissingOrEmpty;
-            }
-            match trimmed.parse::<f64>() {
-                Ok(v) if v.is_finite() => OptFloat::Valid(v),
-                _ => OptFloat::Invalid(trimmed.to_string()),
-            }
-        }
-        other => OptFloat::Invalid(other.to_string()),
-    }
-}
-
-fn parse_xsec_pb_value(val: &serde_json::Value) -> std::result::Result<f64, String> {
-    match val {
-        serde_json::Value::Number(n) => n
+fn parse_xsec_pb(value: &Value) -> std::result::Result<f64, String> {
+    match value {
+        Value::Number(n) => n
             .as_f64()
             .filter(|v| v.is_finite())
             .ok_or_else(|| format!("non-finite numeric value '{n}'")),
-        serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            if is_sentinel_missing(trimmed) {
-                return Err(format!("empty or missing string '{trimmed}'"));
+        Value::String(text) => {
+            let text = text.trim();
+            if is_missing(text) {
+                return Err(format!("empty or missing string '{text}'"));
             }
-            let (num_str, unit) = split_optional_unit(trimmed);
-            let v: f64 = num_str
+            let (number, unit) = split_unit_suffix(text);
+            let xsec: f64 = number
                 .parse()
-                .map_err(|_| format!("cannot parse '{trimmed}' as float"))?;
-            if !v.is_finite() {
-                return Err(format!("non-finite cross section '{trimmed}'"));
+                .map_err(|_| format!("cannot parse '{text}' as float"))?;
+            if !xsec.is_finite() {
+                return Err(format!("non-finite cross section '{text}'"));
             }
-            Ok(v * unit.unwrap_or(XsecUnit::Pb).to_pb_factor())
+            Ok(xsec * unit.unwrap_or(XsecUnit::Pb).to_pb_factor())
         }
         other => Err(format!("unexpected JSON type for cross_section: {other}")),
     }
 }
 
-fn parse_xsdb_uncertainty(
-    val: &serde_json::Value,
+/// Read an uncertainty as `(relative, absolute pb)`, from a number in pb or text such as `"2%"`,
+/// `"+-1.5 fb"`. Zero and negative values (XSDB writes `-1`) mean the uncertainty is unknown.
+fn parse_uncertainty(
+    value: &Value,
     xsec_pb: f64,
 ) -> std::result::Result<Option<(f64, f64)>, String> {
-    match val {
-        serde_json::Value::Null => Ok(None),
-        serde_json::Value::Number(n) => {
-            let v = n
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(n) => {
+            let abs_pb = n
                 .as_f64()
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| format!("non-finite uncertainty '{n}'"))?;
-            // Negative (e.g. -1, -1.0) or zero (0, 0.0) XSDB values are unknown/absent sentinels.
-            if v <= 0.0 {
-                return Ok(None);
-            }
-            Ok(Some((v / xsec_pb, v)))
+            Ok((abs_pb > 0.0).then(|| (abs_pb / xsec_pb, abs_pb)))
         }
-        serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            if is_sentinel_missing(trimmed) {
+        Value::String(text) => {
+            let text = text.trim();
+            if is_missing(text) {
                 return Ok(None);
             }
-            let stripped = trimmed
-                .strip_prefix("+/-")
-                .or_else(|| trimmed.strip_prefix("+-"))
-                .or_else(|| trimmed.strip_prefix('±'))
-                .unwrap_or(trimmed)
+            let magnitude = ["+/-", "+-", "±"]
+                .iter()
+                .find_map(|sign| text.strip_prefix(sign))
+                .unwrap_or(text)
                 .trim();
-            if let Some(pct_body) = stripped.strip_suffix('%') {
-                let pct: f64 = pct_body
-                    .trim()
-                    .parse()
-                    .map_err(|_| format!("invalid percent uncertainty '{trimmed}'"))?;
-                if !pct.is_finite() {
-                    return Err(format!("non-finite percent uncertainty '{trimmed}'"));
-                }
-                if pct <= 0.0 {
-                    return Ok(None);
-                }
-                let rel = pct * 0.01;
-                Ok(Some((rel, rel * xsec_pb)))
-            } else {
-                let (num_str, unit) = split_optional_unit(stripped);
-                let v: f64 = num_str
-                    .parse()
-                    .map_err(|_| format!("invalid uncertainty '{trimmed}'"))?;
-                if !v.is_finite() {
-                    return Err(format!("non-finite uncertainty '{trimmed}'"));
-                }
-                if v <= 0.0 {
-                    return Ok(None);
-                }
-                let abs_pb = v * unit.unwrap_or(XsecUnit::Pb).to_pb_factor();
-                Ok(Some((abs_pb / xsec_pb, abs_pb)))
+            let positive = |number: &str, kind: &str| match number.parse::<f64>() {
+                Ok(v) if v.is_finite() => Ok((v > 0.0).then_some(v)),
+                Ok(_) => Err(format!("non-finite {kind} '{text}'")),
+                Err(_) => Err(format!("invalid {kind} '{text}'")),
+            };
+            if let Some(percent) = magnitude.strip_suffix('%') {
+                let percent = positive(percent.trim(), "percent uncertainty")?;
+                let rel = percent.map(|percent| percent * 0.01);
+                return Ok(rel.map(|rel| (rel, rel * xsec_pb)));
             }
+            let (number, unit) = split_unit_suffix(magnitude);
+            let factor = unit.unwrap_or(XsecUnit::Pb).to_pb_factor();
+            let abs_pb = positive(number, "uncertainty")?.map(|magnitude| magnitude * factor);
+            Ok(abs_pb.map(|abs_pb| (abs_pb / xsec_pb, abs_pb)))
         }
         other => Err(format!("unexpected JSON type for uncertainty: {other}")),
     }
-}
-
-fn split_optional_unit(s: &str) -> (&str, Option<XsecUnit>) {
-    let trimmed = s.trim();
-    for (suffix, unit) in [
-        ("pb", XsecUnit::Pb),
-        ("fb", XsecUnit::Fb),
-        ("nb", XsecUnit::Nb),
-        ("mb", XsecUnit::Mb),
-    ] {
-        if trimmed.len() > suffix.len() {
-            let split_at = trimmed.len() - suffix.len();
-            if trimmed.is_char_boundary(split_at)
-                && trimmed[split_at..].eq_ignore_ascii_case(suffix)
-            {
-                let head = trimmed[..split_at].trim_end();
-                if head
-                    .chars()
-                    .last()
-                    .is_some_and(|c| c.is_ascii_digit() || c == '.')
-                {
-                    return (head, Some(unit));
-                }
-            }
-        }
-    }
-    (trimmed, None)
 }
 
 #[cfg(test)]
