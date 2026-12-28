@@ -13,7 +13,6 @@ use crate::lock::{
 };
 use crate::pairing::{pair_samples, DatasetSample, Pairing};
 use crate::provenance::{Derivation, ProductFactor};
-use crate::units::SignedNormPolicy;
 use crate::util::{agrees_within, short_hash};
 
 /// Ratios this close to one count as unchanged.
@@ -682,10 +681,7 @@ fn weight_derivation(side: &str, sample: &LedgerSample, ledger_sha256: &str) -> 
         sample.xsec_pb,
         ledger_note.clone(),
     )];
-    if sample.signed
-        && sample.signed_norm_policy == Some(SignedNormPolicy::AbsoluteMagnitude)
-        && sample.xsec_pb < 0.0
-    {
+    if sample.uses_absolute_magnitude() && sample.xsec_pb < 0.0 {
         factors.push(ProductFactor::literal(
             "sign_policy",
             format!("sgn_abs_{side}"),

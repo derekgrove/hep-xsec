@@ -66,6 +66,19 @@ impl LockedPackRef {
             sha256: sha256.into(),
         }
     }
+
+    pub(crate) fn validate(&self, key: &str) -> std::result::Result<(), String> {
+        if self.license.trim().is_empty() {
+            return Err(format!("pinned pack '{key}' has empty license"));
+        }
+        if !is_valid_sha256(&self.sha256) {
+            return Err(format!(
+                "pinned pack '{key}' has invalid sha256 '{}'",
+                self.sha256
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn default_power_one() -> i32 {
@@ -410,15 +423,7 @@ const RECORDED_REL_TOL: f64 = 1e-12;
 impl LockPayload {
     fn validate(&self) -> Result<()> {
         for (pack_ed, pinned) in &self.packs {
-            if pinned.license.trim().is_empty() {
-                return invalid(format!("pinned pack '{pack_ed}' has empty license"));
-            }
-            if !is_valid_sha256(&pinned.sha256) {
-                return invalid(format!(
-                    "pinned pack '{pack_ed}' has invalid sha256 '{}'",
-                    pinned.sha256
-                ));
-            }
+            pinned.validate(pack_ed).map_err(XsecError::InvalidLock)?;
         }
         for (key, sample) in &self.samples {
             if sample.name.trim().is_empty() || sample.name != *key {

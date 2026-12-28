@@ -204,6 +204,42 @@ impl LintReport {
             .count()
     }
 
+    /// Record a diagnostic, unless its level is `allow`.
+    pub(crate) fn push(
+        &mut self,
+        rule: LintRule,
+        level: LintLevel,
+        sample: Option<&str>,
+        message: String,
+    ) {
+        if level != LintLevel::Allow {
+            self.diagnostics.push(LintDiagnostic {
+                code: rule.code().to_string(),
+                rule: rule.name().to_string(),
+                level,
+                sample: sample.map(str::to_string),
+                message,
+            });
+        }
+    }
+
+    pub(crate) fn suppress(&mut self, rule: LintRule, sample: &str, reason: &str) {
+        self.suppressed.push(SuppressedLint {
+            code: rule.code().to_string(),
+            rule: rule.name().to_string(),
+            sample: sample.to_string(),
+            reason: reason.to_string(),
+        });
+    }
+
+    /// Put suppressed lints in an order that does not depend on the order of the manifest, which
+    /// keeps the digests of locks and ledgers independent of it too.
+    pub(crate) fn sort_suppressed(&mut self) {
+        self.suppressed.sort_by(|a, b| {
+            (&a.sample, &a.code, &a.rule, &a.reason).cmp(&(&b.sample, &b.code, &b.rule, &b.reason))
+        });
+    }
+
     pub fn has_rule(&self, rule: LintRule) -> bool {
         self.diagnostics.iter().any(|d| d.code == rule.code())
     }

@@ -3,20 +3,26 @@
 //! (`sum_gen_weights` strictly separated from `n_events_raw`) into cryptographically pinned
 //! event weights, expected yields, correlated systematic shifts, and full provenance.
 
+mod build;
+mod explain;
+mod verify;
+
+pub use build::{build_ledger, build_ledger_checked};
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use crate::error::{Result, XsecError};
-use crate::lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
-use crate::lock::{LockFile, LockedPackRef, PackRegistry};
+use crate::lint::{LintReport, LintRule, SuppressedLint};
+use crate::lock::{LockFile, LockedPackRef};
 use crate::process::SqrtSGeV;
-use crate::provenance::{Derivation, ExplainReport, ProductFactor};
 use crate::sample::{LintLevel, LintSuppression};
 use crate::sealed::{is_valid_sha256, payload_digest, SealedFormat};
-use crate::unc::{effective_nuisance_components, TheoryUnc};
-use crate::units::{CrossSection, LumiUnit, Luminosity, SignedNormPolicy, XsecUnit};
-use crate::util::{hex, normalize_zero};
+use crate::unc::TheoryUnc;
+use crate::units::{LumiUnit, Luminosity, SignedNormPolicy};
+use crate::util::hex;
 
 const LEDGER_SCHEMA: &str = "xsec-ledger/0";
 
@@ -26,6 +32,19 @@ const LEDGER_FORMAT: SealedFormat = SealedFormat {
     digest_field: "ledger_sha256",
     invalid: XsecError::InvalidLedger,
 };
+
+fn invalid<T>(reason: impl Into<String>) -> Result<T> {
+    Err(XsecError::InvalidLedger(reason.into()))
+}
+
+fn invalid_sample<T>(name: &str, reason: impl fmt::Display) -> Result<T> {
+    invalid(format!("sample '{name}' {reason}"))
+}
+
+/// Effective number of events, `(sum w)^2 / sum w^2`.
+fn effective_events(sum_gen_weights: f64, sum_gen_weights_sq: f64) -> f64 {
+    (sum_gen_weights * sum_gen_weights) / sum_gen_weights_sq
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -214,34 +233,26 @@ pub struct LedgerManifest {
 impl LedgerManifest {
     /// Parse and strictly validate an `xsec-ledger/0` manifest from TOML.
     pub fn from_toml_str(input: &str) -> Result<Self> {
-        let raw_val: toml::Value = toml::from_str(input)?;
-        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&raw_val, "") {
-            return Err(XsecError::InvalidLedger(format!(
+        let document: toml::Value = toml::from_str(input)?;
+        if let Some((path, bad)) = crate::sample::find_non_finite_toml_float(&document, "") {
+            return invalid(format!(
                 "non-finite float ({bad}) at TOML key '{path}' is not allowed"
-            )));
+            ));
         }
-        let json_val = serde_json::to_value(raw_val)?;
-        Self::from_json_value(json_val)
+        Self::from_json_value(serde_json::to_value(document)?)
     }
 
     /// Parse and strictly validate an `xsec-ledger/0` manifest from JSON.
     pub fn from_json_str(input: &str) -> Result<Self> {
-        let json_val: serde_json::Value = serde_json::from_str(input)?;
-        Self::from_json_value(json_val)
+        Self::from_json_value(serde_json::from_str(input)?)
     }
 
-    fn from_json_value(json_val: serde_json::Value) -> Result<Self> {
-        // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`
-        // schemas always report "unsupported ledger schema" rather than "unknown field".
-        if let Some(schema_str) = json_val.get("schema").and_then(serde_json::Value::as_str) {
-            if schema_str != LEDGER_SCHEMA {
-                return Err(XsecError::InvalidLedger(format!(
-                    "unsupported ledger schema '{schema_str}', expected '{LEDGER_SCHEMA}'"
-                )));
-            }
+    fn from_json_value(document: serde_json::Value) -> Result<Self> {
+        // Checked before unknown fields, so a newer manifest reports its unsupported schema.
+        if let Some(schema) = document.get("schema").and_then(serde_json::Value::as_str) {
+            LEDGER_FORMAT.check_schema("", schema)?;
         }
-
-        let manifest: Self = serde_json::from_value(json_val).map_err(|e| {
+        let manifest: Self = serde_json::from_value(document).map_err(|e| {
             XsecError::InvalidLedger(format!("strict ledger schema validation failed: {e}"))
         })?;
         manifest.validate()?;
@@ -250,188 +261,160 @@ impl LedgerManifest {
 
     /// Validate all schema, luminosity, bookkeeping, lint-rule, and Cauchy-Schwarz invariants.
     pub fn validate(&self) -> Result<()> {
-        if self.schema != LEDGER_SCHEMA {
-            return Err(XsecError::InvalidLedger(format!(
-                "unsupported ledger schema '{}', expected '{LEDGER_SCHEMA}'",
-                self.schema
-            )));
+        LEDGER_FORMAT.check_schema("", &self.schema)?;
+        if let Some(pin) = self
+            .lock_sha256
+            .as_ref()
+            .filter(|pin| !is_valid_sha256(pin))
+        {
+            return invalid(format!(
+                "lock_sha256 pin '{pin}' must be a 64-character lowercase hex SHA-256 digest"
+            ));
         }
-
-        if let Some(pin) = &self.lock_sha256 {
-            if !is_valid_sha256(pin) {
-                return Err(XsecError::InvalidLedger(format!(
-                    "lock_sha256 pin '{pin}' must be a 64-character lowercase hex SHA-256 digest"
-                )));
-            }
-        }
-
         if let Some(lumi) = self.lumi {
-            let _ = Luminosity::from_unit(lumi, self.lumi_unit)?;
+            Luminosity::from_unit(lumi, self.lumi_unit)?;
         }
-
-        for (era_name, spec) in &self.eras {
-            if era_name.trim().is_empty() {
-                return Err(XsecError::InvalidLedger(
-                    "era key in [eras] must be non-empty".to_string(),
+        for (era, spec) in &self.eras {
+            if era.trim().is_empty() {
+                return invalid("era key in [eras] must be non-empty");
+            }
+            spec.to_luminosity()?;
+            spec.sqrt_s_tev.map(SqrtSGeV::from_tev).transpose()?;
+        }
+        for rule in self.lints.keys() {
+            if LintRule::from_token(rule).is_none() {
+                return invalid(format!("unknown lint rule '{rule}' in [lints] table"));
+            }
+        }
+        for LintSuppression {
+            rule,
+            reason,
+            sample,
+        } in &self.suppressions
+        {
+            if rule.trim().is_empty() {
+                return invalid("[[suppress]] entry must specify a non-empty 'rule'");
+            }
+            if LintRule::from_token(rule).is_none() {
+                return invalid(format!("unknown lint rule '{rule}' in [[suppress]] entry"));
+            }
+            if reason.trim().is_empty() {
+                return invalid(format!(
+                    "[[suppress]] for rule '{rule}' must provide a non-empty physics 'reason'"
                 ));
             }
-            let _ = spec.to_luminosity()?;
-            if let Some(tev) = spec.sqrt_s_tev {
-                let _ = SqrtSGeV::from_tev(tev)?;
-            }
-        }
-
-        for key in self.lints.keys() {
-            if LintRule::from_token(key).is_none() {
-                return Err(XsecError::InvalidLedger(format!(
-                    "unknown lint rule '{key}' in [lints] table"
-                )));
-            }
-        }
-
-        for sup in &self.suppressions {
-            if sup.rule.trim().is_empty() {
-                return Err(XsecError::InvalidLedger(
-                    "[[suppress]] entry must specify a non-empty 'rule'".to_string(),
+            if sample.as_ref().is_some_and(|name| name.trim().is_empty()) {
+                return invalid(format!(
+                    "[[suppress]] for rule '{rule}' has an empty 'sample' selector"
                 ));
-            }
-            if LintRule::from_token(&sup.rule).is_none() {
-                return Err(XsecError::InvalidLedger(format!(
-                    "unknown lint rule '{}' in [[suppress]] entry",
-                    sup.rule
-                )));
-            }
-            if sup.reason.trim().is_empty() {
-                return Err(XsecError::InvalidLedger(format!(
-                    "[[suppress]] for rule '{}' must provide a non-empty physics 'reason'",
-                    sup.rule
-                )));
-            }
-            if let Some(sname) = &sup.sample {
-                if sname.trim().is_empty() {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "[[suppress]] for rule '{}' has an empty 'sample' selector",
-                        sup.rule
-                    )));
-                }
             }
         }
 
         if self.samples.is_empty() {
-            return Err(XsecError::InvalidLedger(
-                "ledger manifest must declare at least one [[sample]] entry".to_string(),
-            ));
+            return invalid("ledger manifest must declare at least one [[sample]] entry");
         }
-
-        let mut seen_names: BTreeSet<&str> = BTreeSet::new();
-        for s in &self.samples {
-            if s.name.trim().is_empty() {
-                return Err(XsecError::InvalidLedger(
-                    "ledger sample 'name' must be non-empty".to_string(),
+        let mut names = BTreeSet::new();
+        for sample in &self.samples {
+            if sample.name.trim().is_empty() {
+                return invalid("ledger sample 'name' must be non-empty");
+            }
+            if !names.insert(&sample.name) {
+                return invalid(format!(
+                    "duplicate sample name '{}' in ledger manifest",
+                    sample.name
                 ));
             }
-            if !seen_names.insert(s.name.as_str()) {
-                return Err(XsecError::InvalidLedger(format!(
-                    "duplicate sample name '{}' in ledger manifest",
-                    s.name
-                )));
+            sample.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl LedgerSampleInput {
+    fn invalid(&self, reason: impl fmt::Display) -> Result<()> {
+        invalid_sample(&self.name, reason)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let sum_w = self.sum_gen_weights;
+        let n_raw = self.n_events_raw;
+        if self.era.as_ref().is_some_and(|era| era.trim().is_empty()) {
+            return self.invalid("has empty 'era' field");
+        }
+        if n_raw == 0 {
+            return self.invalid("has n_events_raw=0 (must be > 0)");
+        }
+        if !sum_w.is_finite() || sum_w == 0.0 {
+            return self.invalid(format_args!(
+                "has invalid sum_gen_weights={sum_w} (must be finite and non-zero)"
+            ));
+        }
+        if sum_w < 0.0 && self.signed_norm_policy.is_none() {
+            return self.invalid(format_args!(
+                "has negative sum_gen_weights={sum_w} without a signed_norm_policy"
+            ));
+        }
+        if let Some(f_neg) = self.f_neg {
+            if !(0.0..=1.0).contains(&f_neg) {
+                return self.invalid(format_args!(
+                    "has invalid f_neg={f_neg} (must be finite and in [0.0, 1.0])"
+                ));
             }
-            if let Some(era) = &s.era {
-                if era.trim().is_empty() {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has empty 'era' field",
-                        s.name
-                    )));
-                }
+            if f_neg == 1.0 && sum_w > 0.0 {
+                return self.invalid(format_args!(
+                    "has impossible f_neg=1.0 (all negative weights) with positive sum_gen_weights={sum_w}"
+                ));
             }
-            if s.n_events_raw == 0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has n_events_raw=0 (must be > 0)",
-                    s.name
-                )));
-            }
-            if !s.sum_gen_weights.is_finite() || s.sum_gen_weights == 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has invalid sum_gen_weights={} (must be finite and non-zero)",
-                    s.name, s.sum_gen_weights
-                )));
-            }
-            if s.sum_gen_weights < 0.0 && s.signed_norm_policy.is_none() {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has negative sum_gen_weights={} without a signed_norm_policy",
-                    s.name, s.sum_gen_weights
-                )));
-            }
-            if let Some(f_neg) = s.f_neg {
-                if !f_neg.is_finite() || !(0.0..=1.0).contains(&f_neg) {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has invalid f_neg={f_neg} (must be finite and in [0.0, 1.0])",
-                        s.name
-                    )));
-                }
-                if f_neg == 1.0 && s.sum_gen_weights > 0.0 {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has impossible f_neg=1.0 (all negative weights) with positive sum_gen_weights={}",
-                        s.name, s.sum_gen_weights
-                    )));
-                }
-                if f_neg == 0.0 && s.sum_gen_weights < 0.0 {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has impossible f_neg=0.0 (no negative weights) with negative sum_gen_weights={}",
-                        s.name, s.sum_gen_weights
-                    )));
-                }
-            }
-            if let Some(n_eff) = s.n_eff {
-                let n_raw_f = s.n_events_raw as f64;
-                if !n_eff.is_finite() || n_eff <= 0.0 || n_eff > n_raw_f {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' violates Cauchy-Schwarz bound: n_eff={n_eff} must satisfy 0 < n_eff <= n_events_raw ({})",
-                        s.name, s.n_events_raw
-                    )));
-                }
-            }
-            if let Some(s2) = s.sum_gen_weights_sq {
-                if !s2.is_finite() || s2 <= 0.0 {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has invalid sum_gen_weights_sq={s2} (must be finite and strictly positive)",
-                        s.name
-                    )));
-                }
-                let computed_n_eff = (s.sum_gen_weights * s.sum_gen_weights) / s2;
-                let n_raw_f = s.n_events_raw as f64;
-                if !computed_n_eff.is_finite() || computed_n_eff <= 0.0 {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' derived n_eff=(sum_gen_weights)^2/sum_gen_weights_sq={computed_n_eff} must be finite and strictly positive",
-                        s.name
-                    )));
-                }
-                if computed_n_eff > n_raw_f * (1.0 + 1e-9) {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' violates Cauchy-Schwarz bound: (sum_gen_weights)^2 / sum_gen_weights_sq = {computed_n_eff} > n_events_raw ({})",
-                        s.name, s.n_events_raw
-                    )));
-                }
-                if let Some(n_eff) = s.n_eff {
-                    let rel_diff = (n_eff - computed_n_eff).abs() / computed_n_eff.max(1e-30);
-                    if rel_diff > 1e-6 {
-                        return Err(XsecError::InvalidLedger(format!(
-                            "sample '{}' declared n_eff={n_eff} disagrees with (sum_gen_weights)^2 / sum_gen_weights_sq = {computed_n_eff} (rel_diff={rel_diff:.3e} > 1e-6)",
-                            s.name
-                        )));
-                    }
-                }
-            }
-            if let Some(d) = &s.input_digest {
-                if !is_valid_sha256(d) {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has invalid input_digest '{d}' (must be a 64-character lowercase hex SHA-256 digest)",
-                        s.name
-                    )));
-                }
+            if f_neg == 0.0 && sum_w < 0.0 {
+                return self.invalid(format_args!(
+                    "has impossible f_neg=0.0 (no negative weights) with negative sum_gen_weights={sum_w}"
+                ));
             }
         }
+        if let Some(n_eff) = self.n_eff {
+            if !(n_eff > 0.0 && n_eff <= n_raw as f64) {
+                return self.invalid(format_args!(
+                    "violates Cauchy-Schwarz bound: n_eff={n_eff} must satisfy 0 < n_eff <= n_events_raw ({n_raw})"
+                ));
+            }
+        }
+        if let Some(sum_w2) = self.sum_gen_weights_sq {
+            self.validate_sum_of_squares(sum_w2)?;
+        }
+        if let Some(digest) = self.input_digest.as_ref().filter(|d| !is_valid_sha256(d)) {
+            return self.invalid(format_args!(
+                "has invalid input_digest '{digest}' (must be a 64-character lowercase hex SHA-256 digest)"
+            ));
+        }
+        Ok(())
+    }
 
+    fn validate_sum_of_squares(&self, sum_w2: f64) -> Result<()> {
+        if !sum_w2.is_finite() || sum_w2 <= 0.0 {
+            return self.invalid(format_args!(
+                "has invalid sum_gen_weights_sq={sum_w2} (must be finite and strictly positive)"
+            ));
+        }
+        let derived = effective_events(self.sum_gen_weights, sum_w2);
+        if !derived.is_finite() || derived <= 0.0 {
+            return self.invalid(format_args!(
+                "derived n_eff=(sum_gen_weights)^2/sum_gen_weights_sq={derived} must be finite and strictly positive"
+            ));
+        }
+        let n_raw = self.n_events_raw;
+        if derived > n_raw as f64 * (1.0 + 1e-9) {
+            return self.invalid(format_args!(
+                "violates Cauchy-Schwarz bound: (sum_gen_weights)^2 / sum_gen_weights_sq = {derived} > n_events_raw ({n_raw})"
+            ));
+        }
+        if let Some(n_eff) = self.n_eff {
+            let rel_diff = (n_eff - derived).abs() / derived.max(1e-30);
+            if rel_diff > 1e-6 {
+                return self.invalid(format_args!(
+                    "declared n_eff={n_eff} disagrees with (sum_gen_weights)^2 / sum_gen_weights_sq = {derived} (rel_diff={rel_diff:.3e} > 1e-6)"
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -576,10 +559,10 @@ impl NormLedger {
     pub fn from_payload(payload: NormLedgerPayload) -> Result<Self> {
         LEDGER_FORMAT.check_schema(" payload", &payload.schema)?;
         if !is_valid_sha256(&payload.lock_sha256) {
-            return Err(XsecError::InvalidLedger(format!(
+            return invalid(format!(
                 "ledger payload lock_sha256 '{}' must be a 64-character lowercase hex SHA-256 digest",
                 payload.lock_sha256
-            )));
+            ));
         }
         Ok(Self {
             schema: LEDGER_SCHEMA.to_string(),
@@ -594,7 +577,7 @@ impl NormLedger {
     pub fn from_json_str(input: &str) -> Result<Self> {
         let ledger: Self = LEDGER_FORMAT.parse(input)?;
         ledger.verify_hash()?;
-        validate_ledger_semantics(&ledger)?;
+        ledger.payload.validate()?;
         Ok(ledger)
     }
 
@@ -617,1432 +600,18 @@ impl NormLedger {
     pub fn verify_against_lock(&self, lock: &LockFile) -> Result<()> {
         self.verify_hash()?;
         lock.verify_hash()?;
-        if self.payload.lock_sha256 != lock.lock_sha256 {
-            return Err(XsecError::LedgerLockMismatch {
-                expected: self.payload.lock_sha256.clone(),
-                actual: lock.lock_sha256.clone(),
-            });
-        }
-        Ok(())
-    }
-
-    /// Build a self-verifying [`ExplainReport`] tracing a sample's `LumiWeight = sigma_eff * L / sumW`
-    /// all the way back to the primary paper.
-    pub fn explain_sample(
-        &self,
-        sample_name: &str,
-        lock: &LockFile,
-        registry: Option<&PackRegistry>,
-    ) -> Result<ExplainReport> {
-        self.explain_inner(sample_name, lock, registry, true)
-    }
-
-    /// Build a self-verifying [`ExplainReport`] tracing a sample's expected yield `Y = sigma_eff * L`
-    /// all the way back to the primary paper.
-    pub fn explain_yield(
-        &self,
-        sample_name: &str,
-        lock: &LockFile,
-        registry: Option<&PackRegistry>,
-    ) -> Result<ExplainReport> {
-        self.explain_inner(sample_name, lock, registry, false)
-    }
-
-    /// Build a self-verifying [`ExplainReport`] tracing a sample's exact MC statistical uncertainty
-    /// `sigma_stat(Y) = |w_lumi| * sqrt(sum_gen_weights_sq)` (expanding `w_lumi` back to the
-    /// primary paper when `lock` is provided) and effective statistics
-    /// `N_eff = (sum_gen_weights)^2 / sum_gen_weights_sq`.
-    pub fn explain_mc_stat(
-        &self,
-        sample_name: &str,
-        lock: Option<&LockFile>,
-        registry: Option<&PackRegistry>,
-    ) -> Result<ExplainReport> {
-        self.verify_hash()?;
-        validate_ledger_semantics(self)?;
-        let sample = self.payload.samples.get(sample_name).ok_or_else(|| {
-            XsecError::InvalidLedger(format!(
-                "sample '{sample_name}' not found in normalization ledger"
-            ))
-        })?;
-        let Some(sum_w2) = sample.sum_gen_weights_sq else {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{sample_name}' has no sum_gen_weights_sq; MC statistical uncertainty derivation unavailable"
-            )));
-        };
-        let sqrt_s2 = libm::sqrt(sum_w2);
-        let computed_n_eff = (sample.sum_gen_weights * sample.sum_gen_weights) / sum_w2;
-        let mc_stat_yield = sample
-            .mc_stat_yield
-            .unwrap_or_else(|| normalize_zero(sample.lumi_weight.weight().abs() * sqrt_s2));
-        let mc_stat_rel = sample
-            .mc_stat_rel
-            .unwrap_or_else(|| normalize_zero(sqrt_s2 / sample.sum_gen_weights.abs()));
-
-        let sqrt_node = Derivation::Derived {
-            pack_id: "ledger".to_string(),
-            edition: "mc_stat".to_string(),
-            entry_id: format!("{sample_name}:sqrt_sum_w2"),
-            op: crate::provenance::DerivedOp::Sqrt,
-            factor: None,
-            inputs: vec![Derivation::Literal {
-                label: "sum_gen_weights_sq".to_string(),
-                unit_label: None,
-                value: sum_w2,
-                note: Some(format!(
-                    "sum(w_i^2) for {sample_name}; N_eff = (sum_w)^2 / sum_w2 = {computed_n_eff:.6} (N_raw={}, rel MC stat = {:.4}%)",
-                    sample.n_events_raw,
-                    mc_stat_rel * 100.0
-                )),
-            }],
-            note: Some(format!(
-                "sqrt(sum w_i^2); N_eff = (sum_w)^2 / sum_w2 = {computed_n_eff:.6}"
-            )),
-            unit: None,
-            value: sqrt_s2,
-            symbol: Some("\\sqrt{\\sum w_i^2}".to_string()),
-        };
-
-        let (factors, sources) = if let Some(lf) = lock {
-            let w_rep = self.explain_sample(sample_name, lf, registry)?;
-            let mut fs = vec![ProductFactor::new(
-                "lumi_weight",
-                format!("w_lumi({sample_name})"),
-                1,
-                w_rep.derivation,
-            )];
-            if sample.lumi_weight.weight() < 0.0 {
-                fs.push(ProductFactor::new(
-                    "abs_sign",
-                    "sgn(w_lumi)",
-                    1,
-                    Derivation::Literal {
-                        label: "sgn(w_lumi)".to_string(),
-                        unit_label: None,
-                        value: -1.0,
-                        note: Some(
-                            "|w_lumi| = -1 * w_lumi for signed negative luminosity weight"
-                                .to_string(),
-                        ),
-                    },
-                ));
-            }
-            fs.push(ProductFactor::new(
-                "sqrt_sum_w2",
-                "sqrt(sum_w2)",
-                1,
-                sqrt_node,
-            ));
-            (fs, w_rep.sources)
-        } else {
-            let fs = vec![
-                ProductFactor::new(
-                    "lumi_weight",
-                    "|w_lumi|",
-                    1,
-                    Derivation::Literal {
-                        label: "|w_lumi|".to_string(),
-                        unit_label: Some("events/weight".to_string()),
-                        value: sample.lumi_weight.weight().abs(),
-                        note: Some(format!(
-                            "|w_lumi| = |sigma_eff * L / sum_w| (sigma_eff={} pb, L={} pb^-1, sum_w={})",
-                            sample.xsec_pb, sample.lumi_inv_pb, sample.sum_gen_weights
-                        )),
-                    },
-                ),
-                ProductFactor::new("sqrt_sum_w2", "sqrt(sum_w2)", 1, sqrt_node),
-            ];
-            (fs, BTreeMap::new())
-        };
-
-        let deriv = Derivation::Product {
-            factors,
-            unit: None,
-            value: mc_stat_yield,
-        };
-        ExplainReport::from_derivation(
-            format!("{sample_name} (mc_stat_yield)"),
-            Some(f64::from(sample.sqrt_s_gev) / 1000.0),
-            deriv,
-            None,
-            sources,
-            Some(self.ledger_sha256.clone()),
-            self.payload.packs.clone(),
-        )
-    }
-
-    fn explain_inner(
-        &self,
-        sample_name: &str,
-        lock: &LockFile,
-        registry: Option<&PackRegistry>,
-        as_lumi_weight: bool,
-    ) -> Result<ExplainReport> {
-        self.verify_against_lock(lock)?;
-        let ledger_sample = self.payload.samples.get(sample_name).ok_or_else(|| {
-            XsecError::InvalidLedger(format!("sample '{sample_name}' not found in ledger"))
-        })?;
-        let locked_sample = lock.payload.samples.get(sample_name).ok_or_else(|| {
-            XsecError::InvalidLedger(format!("sample '{sample_name}' not found in lockfile"))
-        })?;
-
-        let sigma_report = locked_sample.explain(lock, registry)?;
-        let sigma_val = sigma_report.derivation.value();
-        let sigma_label = format!("sigma_eff({sample_name})");
-
-        let mut factors = vec![ProductFactor::new(
-            "xsec",
-            sigma_label,
-            1,
-            sigma_report.derivation,
-        )];
-
-        if ledger_sample.signed
-            && ledger_sample.signed_norm_policy == Some(SignedNormPolicy::AbsoluteMagnitude)
-            && sigma_val < 0.0
-        {
-            factors.push(ProductFactor::new(
-                "sign_policy",
-                "sgn_abs",
-                1,
-                Derivation::Literal {
-                    label: "sgn_abs".to_string(),
-                    unit_label: None,
-                    value: -1.0,
-                    note: Some(
-                        "SignedNormPolicy::AbsoluteMagnitude flips negative interference cross section to |sigma|"
-                            .to_string(),
-                    ),
-                },
-            ));
-        }
-
-        let lumi_note = match &ledger_sample.era {
-            Some(era) => format!(
-                "integrated luminosity for era '{era}' ({} fb^-1)",
-                ledger_sample.lumi_inv_pb / 1000.0
-            ),
-            None => format!(
-                "global integrated luminosity ({} fb^-1)",
-                ledger_sample.lumi_inv_pb / 1000.0
-            ),
-        };
-        factors.push(ProductFactor::new(
-            "lumi",
-            "L",
-            1,
-            Derivation::Literal {
-                label: "L".to_string(),
-                unit_label: Some("pb^-1".to_string()),
-                value: ledger_sample.lumi_inv_pb,
-                note: Some(lumi_note),
-            },
-        ));
-
-        let (title, value) = if as_lumi_weight {
-            factors.push(ProductFactor::new(
-                "sum_gen_weights",
-                "sumW",
-                -1,
-                Derivation::Literal {
-                    label: "sumW".to_string(),
-                    unit_label: None,
-                    value: ledger_sample.sum_gen_weights,
-                    note: Some(format!(
-                        "sum of generator event weights over N_raw={} MC events",
-                        ledger_sample.n_events_raw
-                    )),
-                },
-            ));
-            (
-                format!("w_lumi({sample_name})"),
-                ledger_sample.lumi_weight.weight(),
-            )
-        } else {
-            (
-                format!("expected_yield({sample_name})"),
-                ledger_sample.expected_yield,
-            )
-        };
-
-        let deriv = Derivation::Product {
-            factors,
-            unit: None,
-            value,
-        };
-
-        let sqrt_s_tev = Some(f64::from(ledger_sample.sqrt_s_gev) / 1000.0);
-        ExplainReport::from_derivation(
-            title,
-            sqrt_s_tev,
-            deriv,
-            sigma_report.unc,
-            sigma_report.sources,
-            Some(lock.lock_sha256.clone()),
-            self.payload.packs.clone(),
-        )
+        check_lock_pin(&self.payload.lock_sha256, lock)
     }
 }
 
-/// Build a normalization ledger and return `Err(XsecError::LintDenied)` if any `Deny` diagnostic fired.
-pub fn build_ledger_checked(
-    manifest: &LedgerManifest,
-    lock: &LockFile,
-    registry: Option<&PackRegistry>,
-    opts: LedgerOptions,
-) -> Result<LedgerBuildResult> {
-    let out = build_ledger(manifest, lock, registry, opts)?;
-    let denied = out.lint_report.denied_count();
-    if denied > 0 {
-        return Err(XsecError::LintDenied { denied });
+fn check_lock_pin(pinned: &str, lock: &LockFile) -> Result<()> {
+    if pinned == lock.lock_sha256 {
+        return Ok(());
     }
-    Ok(out)
-}
-
-/// Compile a [`LedgerManifest`] against a verified [`LockFile`] (and optional [`PackRegistry`] for
-/// deferred off-node samples), checking negative-weight traps and propagating correlated shifts.
-pub fn build_ledger(
-    manifest: &LedgerManifest,
-    lock: &LockFile,
-    registry: Option<&PackRegistry>,
-    opts: LedgerOptions,
-) -> Result<LedgerBuildResult> {
-    manifest.validate()?;
-    lock.verify_hash()?;
-    if let Some(reg) = registry {
-        lock.verify_lock_packs(reg)?;
-    }
-
-    if let Some(expected) = &manifest.lock_sha256 {
-        if expected != &lock.lock_sha256 {
-            return Err(XsecError::LedgerLockMismatch {
-                expected: expected.clone(),
-                actual: lock.lock_sha256.clone(),
-            });
-        }
-    }
-
-    let mut eras_inv_pb: BTreeMap<String, f64> = BTreeMap::new();
-    let mut eras_lumi: BTreeMap<String, Luminosity> = BTreeMap::new();
-    for (era_name, spec) in &manifest.eras {
-        let lumi = spec.to_luminosity()?;
-        eras_inv_pb.insert(era_name.clone(), lumi.inv_pb());
-        eras_lumi.insert(era_name.clone(), lumi);
-    }
-    let global_lumi = manifest
-        .lumi
-        .map(|v| Luminosity::from_unit(v, manifest.lumi_unit))
-        .transpose()?;
-
-    let mut lint_report = LintReport::default();
-    let mut used_suppressions: BTreeSet<usize> = BTreeSet::new();
-    let mut used_eras: BTreeSet<String> = BTreeSet::new();
-    let mut samples: BTreeMap<String, LedgerSample> = BTreeMap::new();
-
-    for input in &manifest.samples {
-        let ls = lock.payload.samples.get(&input.name).ok_or_else(|| {
-            XsecError::InvalidLedger(format!(
-                "sample '{}' not found in lockfile '{}'",
-                input.name, lock.lock_sha256
-            ))
-        })?;
-
-        let (xsec_pb, unc) = if let Some(xs) = ls.xsec_pb {
-            (xs, ls.unc.clone())
-        } else {
-            let Some(reg) = registry else {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' is an off-node deferred sample; a PackRegistry is required to resolve its cross section",
-                    input.name
-                )));
-            };
-            let resolved =
-                crate::export::json::resolve_off_node_sample(ls, reg)?.ok_or_else(|| {
-                    XsecError::InvalidLedger(format!(
-                        "sample '{}' has no resolvable cross section in lockfile or registry",
-                        input.name
-                    ))
-                })?;
-            (resolved.xsec_pb, ls.unc.clone().or(resolved.unc))
-        };
-
-        let xsec = CrossSection::from_unit_with_sign(xsec_pb, XsecUnit::Pb, ls.signed)?;
-
-        // Resolve luminosity: explicit `input.era` -> `ls.campaign` in `[eras]` -> global `lumi`.
-        let (lumi, resolved_era) = if let Some(era_name) = &input.era {
-            let &l = eras_lumi.get(era_name).ok_or_else(|| {
-                XsecError::InvalidLedger(format!(
-                    "sample '{}' references unknown era '{}' (not declared in [eras])",
-                    input.name, era_name
-                ))
-            })?;
-            (l, Some(era_name.clone()))
-        } else if let Some(camp) = &ls.campaign {
-            if let Some(&l) = eras_lumi.get(camp) {
-                (l, Some(camp.clone()))
-            } else if let Some(gl) = global_lumi {
-                if !manifest.eras.is_empty() {
-                    emit_ledger_lint(
-                        &mut lint_report,
-                        LintRule::EraFallbackToGlobalLumi,
-                        Some(&input.name),
-                        &manifest.lints,
-                        &manifest.suppressions,
-                        &mut used_suppressions,
-                        opts.strict,
-                        format!(
-                            "sample '{}' (campaign '{camp}') matched no entry in [eras] ({:?}) and fell back to global lumi; fix the era key or suppress XS022 if intentional",
-                            input.name,
-                            manifest.eras.keys().collect::<Vec<_>>()
-                        ),
-                    );
-                }
-                (gl, None)
-            } else {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' (campaign '{camp}') has no matching entry in [eras] and no global 'lumi' declared",
-                    input.name
-                )));
-            }
-        } else if let Some(gl) = global_lumi {
-            (gl, None)
-        } else {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' has no era specified and no global 'lumi' declared",
-                input.name
-            )));
-        };
-
-        if let Some(era_name) = &resolved_era {
-            used_eras.insert(era_name.clone());
-            if let Some(era_tev) = manifest.eras.get(era_name).and_then(|e| e.sqrt_s_tev) {
-                let era_gev = SqrtSGeV::from_tev(era_tev)?.gev();
-                if era_gev != ls.sqrt_s_gev {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has sqrt_s={} TeV ({} GeV), which disagrees with era '{}' sqrt_s_tev={} TeV ({} GeV)",
-                        input.name,
-                        f64::from(ls.sqrt_s_gev) / 1000.0,
-                        ls.sqrt_s_gev,
-                        era_name,
-                        era_tev,
-                        era_gev
-                    )));
-                }
-            }
-        }
-
-        let (expected_yield, lumi_weight, signed_norm_policy) = if ls.signed {
-            let Some(policy) = input.signed_norm_policy else {
-                return Err(XsecError::SignedNormalizationRequired);
-            };
-            let y = normalize_zero(lumi.expected_yield_signed(xsec, policy));
-            if !y.is_finite() {
-                return Err(XsecError::value(
-                    "expected_yield",
-                    y,
-                    "expected yield overflowed finite range",
-                ));
-            }
-            if !input.sum_gen_weights.is_finite() || input.sum_gen_weights == 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has invalid sum_gen_weights={}",
-                    input.name, input.sum_gen_weights
-                )));
-            }
-            let w = LumiWeight::from_signed(normalize_zero(y / input.sum_gen_weights))?;
-            (y, w, Some(policy))
-        } else {
-            if !input.sum_gen_weights.is_finite() || input.sum_gen_weights <= 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "non-signed sample '{}' requires strictly positive sum_gen_weights (got {})",
-                    input.name, input.sum_gen_weights
-                )));
-            }
-            let y = normalize_zero(lumi.expected_yield(xsec)?);
-            if !y.is_finite() {
-                return Err(XsecError::value(
-                    "expected_yield",
-                    y,
-                    "expected yield overflowed finite range",
-                ));
-            }
-            let w = LumiWeight::new(normalize_zero(y / input.sum_gen_weights))?;
-            (y, w, None)
-        };
-
-        // Derive effective statistics and exact MC statistical error when `sum_gen_weights_sq` is given.
-        let raw_f = input.n_events_raw as f64;
-        let (effective_n_eff, mc_stat_yield, mc_stat_rel) = if let Some(s2) =
-            input.sum_gen_weights_sq
-        {
-            let computed_n_eff = (input.sum_gen_weights * input.sum_gen_weights) / s2;
-            if !computed_n_eff.is_finite() || computed_n_eff <= 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' derived n_eff={computed_n_eff} is invalid",
-                    input.name
-                )));
-            }
-            let sqrt_s2 = libm::sqrt(s2);
-            let stat_y = normalize_zero(lumi_weight.weight().abs() * sqrt_s2);
-            let stat_rel = normalize_zero(sqrt_s2 / input.sum_gen_weights.abs());
-            if !stat_y.is_finite() || stat_y <= 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' computed mc_stat_yield={stat_y} must be finite and strictly positive",
-                        input.name
-                    )));
-            }
-            if !stat_rel.is_finite() || stat_rel <= 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' computed mc_stat_rel={stat_rel} must be finite and strictly positive",
-                        input.name
-                    )));
-            }
-            let alt_stat_y = expected_yield.abs() / libm::sqrt(computed_n_eff);
-            let stat_denom = stat_y.abs().max(alt_stat_y.abs()).max(1e-30);
-            if !alt_stat_y.is_finite() || (stat_y - alt_stat_y).abs() / stat_denom > 1e-9 {
-                return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' mc_stat_yield ({stat_y}) disagrees with |expected_yield|/sqrt(n_eff) ({alt_stat_y})",
-                        input.name
-                    )));
-            }
-            let n_eff_val = input
-                .n_eff
-                .unwrap_or_else(|| normalize_zero(computed_n_eff.min(raw_f)));
-            (Some(n_eff_val), Some(stat_y), Some(stat_rel))
-        } else {
-            (input.n_eff, None, None)
-        };
-
-        // Negative-weight trap lint checks (`XS020`, `XS021`, `XS024`).
-        let sum_equals_raw = (input.sum_gen_weights - raw_f).abs() <= 1e-9 * raw_f.max(1.0);
-        if let Some(f_neg) = input.f_neg.filter(|&f| f > 0.0) {
-            if sum_equals_raw {
-                emit_ledger_lint(
-                    &mut lint_report,
-                    LintRule::NegativeWeightSumTrap,
-                    Some(&input.name),
-                    &manifest.lints,
-                    &manifest.suppressions,
-                    &mut used_suppressions,
-                    opts.strict,
-                    format!(
-                        "sample '{}' has negative-weight fraction f_neg={f_neg:.4} > 0, yet sum_gen_weights={} equals n_events_raw={} (did you pass raw N_events instead of sum(w_i)?)",
-                        input.name, input.sum_gen_weights, input.n_events_raw
-                    ),
-                );
-            }
-        } else if let Some(n_eff) = effective_n_eff {
-            if n_eff < raw_f * (1.0 - 1e-6) && sum_equals_raw {
-                emit_ledger_lint(
-                    &mut lint_report,
-                    LintRule::NonUniformWeightSumEqualsRaw,
-                    Some(&input.name),
-                    &manifest.lints,
-                    &manifest.suppressions,
-                    &mut used_suppressions,
-                    opts.strict,
-                    format!(
-                        "sample '{}' has non-uniform event weights (n_eff={n_eff} < n_events_raw={}), yet sum_gen_weights={} equals n_events_raw={} (verify sum_gen_weights is sum(w_i))",
-                        input.name, input.n_events_raw, input.sum_gen_weights, input.n_events_raw
-                    ),
-                );
-            }
-        } else if sum_equals_raw && input.f_neg.is_none() && effective_n_eff.is_none() {
-            emit_ledger_lint(
-                &mut lint_report,
-                LintRule::RawSumWeightsFnegOmitted,
-                Some(&input.name),
-                &manifest.lints,
-                &manifest.suppressions,
-                &mut used_suppressions,
-                opts.strict,
-                format!(
-                    "sample '{}' has sum_gen_weights={} equal to n_events_raw={} with neither f_neg nor n_eff declared; declare f_neg = 0.0 if genuinely unweighted or verify negative-weight bookkeeping",
-                    input.name, input.sum_gen_weights, input.n_events_raw
-                ),
-            );
-        }
-
-        // Per-sample yield shifts (`total_yield_shift` and `component_yield_shifts`).
-        let (total_yield_shift, component_yield_shifts) = match &unc {
-            Some(u) => {
-                let tot = u.total()?;
-                let total_shift = yield_shift_from_rel(expected_yield, tot.down, tot.up);
-                let mut comp_shifts = BTreeMap::new();
-                for (cname, comp) in &u.components {
-                    comp_shifts.insert(
-                        cname.clone(),
-                        yield_shift_from_rel(expected_yield, comp.down, comp.up),
-                    );
-                }
-                (Some(total_shift), comp_shifts)
-            }
-            None => (None, BTreeMap::new()),
-        };
-
-        samples.insert(
-            input.name.clone(),
-            LedgerSample {
-                name: input.name.clone(),
-                dataset: ls.dataset.clone(),
-                era: resolved_era,
-                campaign: ls.campaign.clone(),
-                sqrt_s_gev: ls.sqrt_s_gev,
-                process: ls.process.clone(),
-                params: ls.params.clone(),
-                xsec_pb: normalize_zero(xsec_pb),
-                lumi_inv_pb: lumi.inv_pb(),
-                sum_gen_weights: normalize_zero(input.sum_gen_weights),
-                n_events_raw: input.n_events_raw,
-                f_neg: input.f_neg.map(normalize_zero),
-                n_eff: effective_n_eff,
-                sum_gen_weights_sq: input.sum_gen_weights_sq.map(normalize_zero),
-                mc_stat_yield,
-                mc_stat_rel,
-                input_digest: input.input_digest.clone(),
-                lumi_weight,
-                expected_yield,
-                signed: ls.signed,
-                signed_norm_policy,
-                unc,
-                total_yield_shift,
-                component_yield_shifts,
-                refs: ls.refs.clone(),
-            },
-        );
-    }
-
-    // Flag any declared `[eras.<name>]` that no sample resolved to (`XS023`).
-    for era_name in manifest.eras.keys() {
-        if !used_eras.contains(era_name) {
-            emit_ledger_lint(
-                &mut lint_report,
-                LintRule::UnusedEra,
-                None,
-                &manifest.lints,
-                &manifest.suppressions,
-                &mut used_suppressions,
-                opts.strict,
-                format!(
-                    "declared era '[eras.{era_name}]' is not resolved by any sample in the ledger"
-                ),
-            );
-        }
-    }
-
-    // Flag any unused suppressions (`XS018`).
-    for (idx, sup) in manifest.suppressions.iter().enumerate() {
-        if !used_suppressions.contains(&idx) {
-            emit_ledger_lint_unsuppressible(
-                &mut lint_report,
-                LintRule::UnusedSuppression,
-                None,
-                &manifest.lints,
-                opts.strict,
-                format!(
-                    "unused ledger lint suppression for rule '{}' (reason: {})",
-                    sup.rule, sup.reason
-                ),
-            );
-        }
-    }
-
-    // Sort suppressed lints deterministically so `ledger_sha256` is invariant under manifest order.
-    lint_report.suppressed.sort_by(|a, b| {
-        (&a.sample, &a.code, &a.rule, &a.reason).cmp(&(&b.sample, &b.code, &b.rule, &b.reason))
-    });
-
-    // Sum total expected yield in deterministic sorted `BTreeMap` order so `ledger_sha256`
-    // is bit-identical regardless of `[[sample]]` declaration order in the manifest.
-    let total_expected_yield =
-        normalize_zero(samples.values().map(|s| s.expected_yield).sum::<f64>());
-    if !total_expected_yield.is_finite() {
-        return Err(XsecError::value(
-            "total_expected_yield",
-            total_expected_yield,
-            "summed expected yield overflowed finite range",
-        ));
-    }
-
-    // Total MC statistical uncertainty in quadrature iff ALL samples provide `mc_stat_yield`.
-    let total_mc_stat_yield =
-        if !samples.is_empty() && samples.values().all(|s| s.mc_stat_yield.is_some()) {
-            let sum_sq: f64 = samples
-                .values()
-                .map(|s| {
-                    let sy = s.mc_stat_yield.unwrap();
-                    sy * sy
-                })
-                .sum();
-            let tot = normalize_zero(libm::sqrt(sum_sq));
-            if !tot.is_finite() || tot <= 0.0 {
-                return Err(XsecError::value(
-                    "total_mc_stat_yield",
-                    tot,
-                    "total MC statistical uncertainty must be finite and strictly positive",
-                ));
-            }
-            Some(tot)
-        } else {
-            None
-        };
-
-    // Propagate cross-sample correlated yield shifts grouped by explicit `correlation` tag.
-    let (correlated_yield_shifts, total_correlated_yield_shift) =
-        compute_correlated_yield_shifts(&samples, total_expected_yield)?;
-
-    let payload = NormLedgerPayload {
-        schema: LEDGER_SCHEMA.to_string(),
-        lock_sha256: lock.lock_sha256.clone(),
-        packs: lock.payload.packs.clone(),
-        eras_inv_pb,
-        samples,
-        total_expected_yield,
-        total_mc_stat_yield,
-        correlated_yield_shifts,
-        total_correlated_yield_shift,
-        suppressed_lints: lint_report.suppressed.clone(),
-    };
-    let ledger = NormLedger::from_payload(payload)?;
-
-    Ok(LedgerBuildResult {
-        ledger,
-        lint_report,
+    Err(XsecError::LedgerLockMismatch {
+        expected: pinned.to_string(),
+        actual: lock.lock_sha256.clone(),
     })
-}
-
-/// Compute per-key correlated yield shifts (signed linear sum within each canonical correlation
-/// key) and the combined total correlated shift across all samples using the unified
-/// [`effective_nuisance_components`] model shared identically with Combine/`pyhf` and `correctionlib`.
-///
-/// - Every resolved nuisance with `correlation_key: Some(key)` correlates linearly (with signed
-///   `expected_yield`) across all samples sharing `key` (and within a single sample when `key`
-///   appears on multiple components).
-/// - Untagged components on generator-only samples (`correlation_key: None`) remain independent
-///   and enter the total variance in quadrature.
-/// - Non-decomposable `TotalRule::Linear`, `Envelope`, and `Given` records fold cleanly into one
-///   nuisance equal to `unc.total()?` with key `<pack>:<slug>/total` (or independent when
-///   `process == None`), preserving exact single-sample and multi-era totals.
-fn compute_correlated_yield_shifts(
-    samples: &BTreeMap<String, LedgerSample>,
-    total_expected_yield: f64,
-) -> Result<(BTreeMap<String, CorrelatedYieldShift>, Option<YieldShift>)> {
-    let mut tag_samples: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut tag_signed: BTreeMap<String, (f64, f64)> = BTreeMap::new();
-    let mut uncorr_dn2 = 0.0_f64;
-    let mut uncorr_up2 = 0.0_f64;
-    let mut any_unc = false;
-    let mut has_intra_sample_shared_key = false;
-
-    for (sname, s) in samples {
-        let Some(u) = &s.unc else {
-            continue;
-        };
-        any_unc = true;
-        let y = s.expected_yield;
-        let nuisances = effective_nuisance_components(s.process.as_deref(), u)?;
-        let mut seen_keys_in_sample: BTreeSet<String> = BTreeSet::new();
-        for nuis in nuisances {
-            let d = y * nuis.down_rel;
-            let u_val = y * nuis.up_rel;
-            if let Some(key) = nuis.correlation_key {
-                if !seen_keys_in_sample.insert(key.clone()) {
-                    has_intra_sample_shared_key = true;
-                }
-                tag_samples
-                    .entry(key.clone())
-                    .or_default()
-                    .insert(sname.clone());
-                let entry = tag_signed.entry(key).or_insert((0.0, 0.0));
-                entry.0 += d;
-                entry.1 += u_val;
-            } else {
-                uncorr_dn2 += d * d;
-                uncorr_up2 += u_val * u_val;
-            }
-        }
-    }
-
-    let denom = total_expected_yield.abs();
-    let mut correlated_yield_shifts = BTreeMap::new();
-    let mut tot_dn2 = uncorr_dn2;
-    let mut tot_up2 = uncorr_up2;
-
-    for (tag, (signed_dn, signed_up)) in &tag_signed {
-        let participating: Vec<String> = tag_samples[tag].iter().cloned().collect();
-        let down_abs = signed_dn.abs();
-        let up_abs = signed_up.abs();
-        tot_dn2 += down_abs * down_abs;
-        tot_up2 += up_abs * up_abs;
-
-        let down_rel = if denom == 0.0 { 0.0 } else { down_abs / denom };
-        let up_rel = if denom == 0.0 { 0.0 } else { up_abs / denom };
-        correlated_yield_shifts.insert(
-            tag.clone(),
-            CorrelatedYieldShift {
-                tag: tag.clone(),
-                samples: participating,
-                nominal_yield: total_expected_yield,
-                down_yield: normalize_zero(total_expected_yield - signed_dn),
-                up_yield: normalize_zero(total_expected_yield + signed_up),
-                down_abs: normalize_zero(down_abs),
-                up_abs: normalize_zero(up_abs),
-                down_rel: normalize_zero(down_rel),
-                up_rel: normalize_zero(up_rel),
-            },
-        );
-    }
-
-    let total_correlated_yield_shift = if !any_unc {
-        None
-    } else if samples.len() == 1 && !has_intra_sample_shared_key {
-        samples.values().next().and_then(|s| s.total_yield_shift)
-    } else {
-        let down_abs = libm::sqrt(tot_dn2);
-        let up_abs = libm::sqrt(tot_up2);
-        let sign = if total_expected_yield < 0.0 {
-            -1.0
-        } else {
-            1.0
-        };
-        let down_rel = if denom == 0.0 { 0.0 } else { down_abs / denom };
-        let up_rel = if denom == 0.0 { 0.0 } else { up_abs / denom };
-        Some(YieldShift {
-            down_yield: normalize_zero(total_expected_yield - sign * down_abs),
-            up_yield: normalize_zero(total_expected_yield + sign * up_abs),
-            down_rel: normalize_zero(down_rel),
-            up_rel: normalize_zero(up_rel),
-        })
-    };
-
-    Ok((correlated_yield_shifts, total_correlated_yield_shift))
-}
-
-/// Build a [`YieldShift`] from relative `(down_rel, up_rel)` magnitudes.
-///
-/// For positive yields, `down_yield = Y * (1 - down_rel) <= Y <= Y * (1 + up_rel) = up_yield`.
-/// For negative signed-interference yields (`AlgebraicSigned`), the same multiplicative scaling
-/// `Y * (1 - down_rel)` / `Y * (1 + up_rel)` scales the signed cross-section magnitude consistently.
-fn yield_shift_from_rel(expected_yield: f64, down_rel: f64, up_rel: f64) -> YieldShift {
-    YieldShift {
-        down_yield: normalize_zero(expected_yield * (1.0 - down_rel)),
-        up_yield: normalize_zero(expected_yield * (1.0 + up_rel)),
-        down_rel: normalize_zero(down_rel),
-        up_rel: normalize_zero(up_rel),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_ledger_lint(
-    report: &mut LintReport,
-    rule: LintRule,
-    sample: Option<&str>,
-    overrides: &BTreeMap<String, LintLevel>,
-    suppressions: &[LintSuppression],
-    used_suppressions: &mut BTreeSet<usize>,
-    strict: bool,
-    message: String,
-) {
-    for (idx, sup) in suppressions.iter().enumerate() {
-        if !rule.matches_token(&sup.rule) || sup.reason.trim().is_empty() {
-            continue;
-        }
-        let sample_matches = match (&sup.sample, sample) {
-            (Some(target), Some(actual)) => target == actual,
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        if sample_matches {
-            used_suppressions.insert(idx);
-            report.suppressed.push(SuppressedLint {
-                code: rule.code().to_string(),
-                rule: rule.name().to_string(),
-                sample: sample.unwrap_or("<ledger>").to_string(),
-                reason: sup.reason.clone(),
-            });
-            return;
-        }
-    }
-    emit_ledger_lint_unsuppressible(report, rule, sample, overrides, strict, message);
-}
-
-fn emit_ledger_lint_unsuppressible(
-    report: &mut LintReport,
-    rule: LintRule,
-    sample: Option<&str>,
-    overrides: &BTreeMap<String, LintLevel>,
-    strict: bool,
-    message: String,
-) {
-    let level = rule.effective_level(overrides, strict, false);
-    if level == LintLevel::Allow {
-        return;
-    }
-    report.diagnostics.push(LintDiagnostic {
-        code: rule.code().to_string(),
-        rule: rule.name().to_string(),
-        level,
-        sample: sample.map(str::to_string),
-        message,
-    });
-}
-
-fn validate_yield_shift(label: &str, shift: &YieldShift) -> Result<()> {
-    if !shift.down_yield.is_finite()
-        || !shift.up_yield.is_finite()
-        || !shift.down_rel.is_finite()
-        || !shift.up_rel.is_finite()
-        || shift.down_rel < 0.0
-        || shift.up_rel < 0.0
-    {
-        return Err(XsecError::InvalidLedger(format!(
-            "invalid yield shift for '{label}': down_rel={}, up_rel={}",
-            shift.down_rel, shift.up_rel
-        )));
-    }
-    Ok(())
-}
-
-fn validate_ledger_semantics(ledger: &NormLedger) -> Result<()> {
-    if !is_valid_sha256(&ledger.payload.lock_sha256) {
-        return Err(XsecError::InvalidLedger(format!(
-            "ledger lock_sha256 '{}' must be a 64-character lowercase hex SHA-256 digest",
-            ledger.payload.lock_sha256
-        )));
-    }
-
-    for (pack_ed, pref) in &ledger.payload.packs {
-        if pref.license.trim().is_empty() {
-            return Err(XsecError::InvalidLedger(format!(
-                "pinned pack '{pack_ed}' has empty license"
-            )));
-        }
-        if !is_valid_sha256(&pref.sha256) {
-            return Err(XsecError::InvalidLedger(format!(
-                "pinned pack '{pack_ed}' has invalid sha256 '{}'",
-                pref.sha256
-            )));
-        }
-    }
-
-    for (era, &lumi) in &ledger.payload.eras_inv_pb {
-        if era.trim().is_empty() || !lumi.is_finite() || lumi <= 0.0 {
-            return Err(XsecError::InvalidLedger(format!(
-                "invalid era luminosity '{era}': {lumi}"
-            )));
-        }
-    }
-
-    if !ledger.payload.total_expected_yield.is_finite() {
-        return Err(XsecError::InvalidLedger(
-            "total_expected_yield must be finite".to_string(),
-        ));
-    }
-
-    for (key, shift) in &ledger.payload.correlated_yield_shifts {
-        if shift.tag.trim().is_empty() || shift.tag != *key {
-            return Err(XsecError::InvalidLedger(format!(
-                "correlated_yield_shifts key '{key}' does not match tag '{}'",
-                shift.tag
-            )));
-        }
-        if !shift.nominal_yield.is_finite()
-            || !shift.down_yield.is_finite()
-            || !shift.up_yield.is_finite()
-            || !shift.down_abs.is_finite()
-            || !shift.up_abs.is_finite()
-            || !shift.down_rel.is_finite()
-            || !shift.up_rel.is_finite()
-            || shift.down_abs < 0.0
-            || shift.up_abs < 0.0
-            || shift.down_rel < 0.0
-            || shift.up_rel < 0.0
-        {
-            return Err(XsecError::InvalidLedger(format!(
-                "correlated_yield_shifts['{key}'] has non-finite or negative shift magnitude"
-            )));
-        }
-    }
-    if let Some(tot_shift) = &ledger.payload.total_correlated_yield_shift {
-        validate_yield_shift("total_correlated_yield_shift", tot_shift)?;
-    }
-
-    for (key, s) in &ledger.payload.samples {
-        if s.name.trim().is_empty() || s.name != *key {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample map key '{key}' does not match sample.name '{}'",
-                s.name
-            )));
-        }
-        if !(50..=200_000).contains(&s.sqrt_s_gev) {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' has out-of-range sqrt_s_gev={}",
-                s.name, s.sqrt_s_gev
-            )));
-        }
-        if !s.lumi_inv_pb.is_finite() || s.lumi_inv_pb <= 0.0 {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' has invalid lumi_inv_pb={}",
-                s.name, s.lumi_inv_pb
-            )));
-        }
-        if s.n_events_raw == 0 {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' has n_events_raw=0",
-                s.name
-            )));
-        }
-        if !s.sum_gen_weights.is_finite() || s.sum_gen_weights == 0.0 {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' has invalid sum_gen_weights={}",
-                s.name, s.sum_gen_weights
-            )));
-        }
-        if !s.xsec_pb.is_finite()
-            || !s.expected_yield.is_finite()
-            || !s.lumi_weight.weight().is_finite()
-        {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' has non-finite cross section, yield, or lumi_weight",
-                s.name
-            )));
-        }
-        if !s.signed
-            && (s.xsec_pb <= 0.0
-                || s.sum_gen_weights <= 0.0
-                || s.expected_yield <= 0.0
-                || s.lumi_weight.weight() <= 0.0
-                || s.lumi_weight.is_signed())
-        {
-            return Err(XsecError::InvalidLedger(format!(
-                "non-signed sample '{}' must have strictly positive xsec_pb, sum_gen_weights, expected_yield, and lumi_weight",
-                s.name
-            )));
-        }
-        if s.signed && s.signed_norm_policy.is_none() {
-            return Err(XsecError::InvalidLedger(format!(
-                "signed sample '{}' must specify signed_norm_policy",
-                s.name
-            )));
-        }
-        let eff_xsec_pb =
-            if s.signed && s.signed_norm_policy == Some(SignedNormPolicy::AbsoluteMagnitude) {
-                s.xsec_pb.abs()
-            } else {
-                s.xsec_pb
-            };
-        let expected_y = normalize_zero(eff_xsec_pb * s.lumi_inv_pb);
-        let y_denom = expected_y.abs().max(s.expected_yield.abs()).max(1e-30);
-        if !expected_y.is_finite() || (s.expected_yield - expected_y).abs() / y_denom > 1e-12 {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' expected_yield ({}) disagrees with xsec_pb * lumi_inv_pb ({expected_y})",
-                s.name, s.expected_yield
-            )));
-        }
-        let expected_w = normalize_zero(s.expected_yield / s.sum_gen_weights);
-        let w_actual = s.lumi_weight.weight();
-        let w_denom = expected_w.abs().max(w_actual.abs()).max(1e-30);
-        if !expected_w.is_finite() || (w_actual - expected_w).abs() / w_denom > 1e-12 {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' lumi_weight ({w_actual}) disagrees with expected_yield / sum_gen_weights ({expected_w})",
-                s.name
-            )));
-        }
-        if let Some(f_neg) = s.f_neg {
-            if !f_neg.is_finite() || !(0.0..=1.0).contains(&f_neg) {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has invalid f_neg={f_neg}",
-                    s.name
-                )));
-            }
-            if f_neg == 1.0 && s.sum_gen_weights > 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has impossible f_neg=1.0 with positive sum_gen_weights={}",
-                    s.name, s.sum_gen_weights
-                )));
-            }
-            if f_neg == 0.0 && s.sum_gen_weights < 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has impossible f_neg=0.0 with negative sum_gen_weights={}",
-                    s.name, s.sum_gen_weights
-                )));
-            }
-        }
-        if let Some(n_eff) = s.n_eff {
-            if !n_eff.is_finite() || n_eff <= 0.0 || n_eff > s.n_events_raw as f64 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' violates Cauchy-Schwarz bound: n_eff={n_eff} > n_events_raw={}",
-                    s.name, s.n_events_raw
-                )));
-            }
-        }
-        if let Some(d) = &s.input_digest {
-            if !is_valid_sha256(d) {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has invalid input_digest '{d}' (must be a 64-character lowercase hex SHA-256 digest)",
-                    s.name
-                )));
-            }
-        }
-        if let Some(s2) = s.sum_gen_weights_sq {
-            if !s2.is_finite() || s2 <= 0.0 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has invalid sum_gen_weights_sq={s2} (must be finite and strictly positive)",
-                    s.name
-                )));
-            }
-            let computed_n_eff = (s.sum_gen_weights * s.sum_gen_weights) / s2;
-            let n_raw_f = s.n_events_raw as f64;
-            if !computed_n_eff.is_finite()
-                || computed_n_eff <= 0.0
-                || computed_n_eff > n_raw_f * (1.0 + 1e-9)
-            {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' violates Cauchy-Schwarz bound: (sum_gen_weights)^2 / sum_gen_weights_sq = {computed_n_eff} > n_events_raw ({})",
-                    s.name, s.n_events_raw
-                )));
-            }
-            match s.n_eff {
-                Some(n_eff) => {
-                    let rel_diff = (n_eff - computed_n_eff).abs() / computed_n_eff.max(1e-30);
-                    if rel_diff > 1e-6 {
-                        return Err(XsecError::InvalidLedger(format!(
-                            "sample '{}' n_eff ({n_eff}) disagrees with (sum_gen_weights)^2 / sum_gen_weights_sq ({computed_n_eff})",
-                            s.name
-                        )));
-                    }
-                }
-                None => {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' has sum_gen_weights_sq but is missing n_eff",
-                        s.name
-                    )));
-                }
-            }
-            let sqrt_s2 = libm::sqrt(s2);
-            let exp_stat_y = normalize_zero(s.lumi_weight.weight().abs() * sqrt_s2);
-            let exp_stat_rel = normalize_zero(sqrt_s2 / s.sum_gen_weights.abs());
-            let Some(stat_y) = s.mc_stat_yield else {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has sum_gen_weights_sq but is missing mc_stat_yield",
-                    s.name
-                )));
-            };
-            let sy_denom = exp_stat_y.abs().max(stat_y.abs()).max(1e-30);
-            if !stat_y.is_finite()
-                || stat_y <= 0.0
-                || !exp_stat_y.is_finite()
-                || (stat_y - exp_stat_y).abs() / sy_denom > 1e-9
-            {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' mc_stat_yield ({stat_y}) disagrees with |w_lumi|*sqrt(sum_gen_weights_sq) ({exp_stat_y})",
-                    s.name
-                )));
-            }
-            let Some(stat_rel) = s.mc_stat_rel else {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' has sum_gen_weights_sq but is missing mc_stat_rel",
-                    s.name
-                )));
-            };
-            let sr_denom = exp_stat_rel.abs().max(stat_rel.abs()).max(1e-30);
-            if !stat_rel.is_finite()
-                || stat_rel <= 0.0
-                || !exp_stat_rel.is_finite()
-                || (stat_rel - exp_stat_rel).abs() / sr_denom > 1e-9
-            {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' mc_stat_rel ({stat_rel}) disagrees with sqrt(sum_gen_weights_sq)/|sum_gen_weights| ({exp_stat_rel})",
-                    s.name
-                )));
-            }
-        } else if s.mc_stat_yield.is_some() || s.mc_stat_rel.is_some() {
-            return Err(XsecError::InvalidLedger(format!(
-                "sample '{}' declares mc_stat_yield or mc_stat_rel without sum_gen_weights_sq",
-                s.name
-            )));
-        }
-        if let Some(era_name) = &s.era {
-            let Some(&era_lumi) = ledger.payload.eras_inv_pb.get(era_name) else {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' references era '{}' which is absent from eras_inv_pb",
-                    s.name, era_name
-                )));
-            };
-            let el_denom = era_lumi.abs().max(s.lumi_inv_pb.abs()).max(1e-30);
-            if (s.lumi_inv_pb - era_lumi).abs() / el_denom > 1e-12 {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' lumi_inv_pb ({}) disagrees with eras_inv_pb['{}'] ({era_lumi})",
-                    s.name, s.lumi_inv_pb, era_name
-                )));
-            }
-        }
-        if let Some(u) = &s.unc {
-            u.validate()
-                .map_err(|e| XsecError::InvalidLedger(format!("sample '{}': {e}", s.name)))?;
-            let tot = u.total()?;
-            let exp_total = yield_shift_from_rel(s.expected_yield, tot.down, tot.up);
-            let Some(actual_total) = &s.total_yield_shift else {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' carries unc but is missing total_yield_shift",
-                    s.name
-                )));
-            };
-            validate_yield_shift(&s.name, actual_total)?;
-            assert_yield_shift_close(
-                &format!("sample '{}' total_yield_shift", s.name),
-                actual_total,
-                &exp_total,
-                s.expected_yield,
-            )?;
-            if s.component_yield_shifts.len() != u.components.len() {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' component_yield_shifts keys disagree with unc.components",
-                    s.name
-                )));
-            }
-            for (cname, comp) in &u.components {
-                let Some(actual_cs) = s.component_yield_shifts.get(cname) else {
-                    return Err(XsecError::InvalidLedger(format!(
-                        "sample '{}' missing component_yield_shifts entry for '{}'",
-                        s.name, cname
-                    )));
-                };
-                validate_yield_shift(&format!("{}.{cname}", s.name), actual_cs)?;
-                let exp_cs = yield_shift_from_rel(s.expected_yield, comp.down, comp.up);
-                assert_yield_shift_close(
-                    &format!("sample '{}' component_yield_shifts['{cname}']", s.name),
-                    actual_cs,
-                    &exp_cs,
-                    s.expected_yield,
-                )?;
-            }
-        } else {
-            if s.total_yield_shift.is_some() {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' declares total_yield_shift without unc",
-                    s.name
-                )));
-            }
-            if !s.component_yield_shifts.is_empty() {
-                return Err(XsecError::InvalidLedger(format!(
-                    "sample '{}' declares component_yield_shifts without unc",
-                    s.name
-                )));
-            }
-        }
-    }
-
-    let sum_expected_yield = normalize_zero(
-        ledger
-            .payload
-            .samples
-            .values()
-            .map(|s| s.expected_yield)
-            .sum::<f64>(),
-    );
-    let tot_denom = sum_expected_yield
-        .abs()
-        .max(ledger.payload.total_expected_yield.abs())
-        .max(1e-30);
-    if !sum_expected_yield.is_finite()
-        || (ledger.payload.total_expected_yield - sum_expected_yield).abs() / tot_denom > 1e-12
-    {
-        return Err(XsecError::InvalidLedger(format!(
-            "total_expected_yield ({}) disagrees with sum of sample expected yields ({sum_expected_yield})",
-            ledger.payload.total_expected_yield
-        )));
-    }
-
-    let all_have_mc_stat = !ledger.payload.samples.is_empty()
-        && ledger
-            .payload
-            .samples
-            .values()
-            .all(|s| s.mc_stat_yield.is_some());
-    match (all_have_mc_stat, ledger.payload.total_mc_stat_yield) {
-        (true, Some(actual)) => {
-            let sum_sq: f64 = ledger
-                .payload
-                .samples
-                .values()
-                .map(|s| {
-                    let sy = s.mc_stat_yield.unwrap();
-                    sy * sy
-                })
-                .sum();
-            let expected = normalize_zero(libm::sqrt(sum_sq));
-            let denom = expected.abs().max(actual.abs()).max(1e-30);
-            if !actual.is_finite()
-                || actual <= 0.0
-                || !expected.is_finite()
-                || (actual - expected).abs() / denom > 1e-9
-            {
-                return Err(XsecError::InvalidLedger(format!(
-                    "total_mc_stat_yield ({actual}) disagrees with quadrature sum of sample mc_stat_yield ({expected})"
-                )));
-            }
-        }
-        (true, None) => {
-            return Err(XsecError::InvalidLedger(
-                "all samples provide mc_stat_yield but total_mc_stat_yield is missing".to_string(),
-            ));
-        }
-        (false, Some(actual)) => {
-            return Err(XsecError::InvalidLedger(format!(
-                "total_mc_stat_yield ({actual}) must be absent when not all samples provide sum_gen_weights_sq"
-            )));
-        }
-        (false, None) => {}
-    }
-
-    // Recompute correlated yield shifts and ledger-wide total shift from validated per-sample
-    // entries and reject any resealed tampering or drift.
-    let (exp_corr_shifts, exp_total_corr_shift) = compute_correlated_yield_shifts(
-        &ledger.payload.samples,
-        ledger.payload.total_expected_yield,
-    )?;
-    if ledger.payload.correlated_yield_shifts.len() != exp_corr_shifts.len() {
-        return Err(XsecError::InvalidLedger(format!(
-            "correlated_yield_shifts entry count ({}) disagrees with recomputed count ({})",
-            ledger.payload.correlated_yield_shifts.len(),
-            exp_corr_shifts.len()
-        )));
-    }
-    for (tag, exp) in &exp_corr_shifts {
-        let Some(actual) = ledger.payload.correlated_yield_shifts.get(tag) else {
-            return Err(XsecError::InvalidLedger(format!(
-                "correlated_yield_shifts is missing expected tag '{tag}'"
-            )));
-        };
-        if actual.tag != exp.tag || actual.samples != exp.samples {
-            return Err(XsecError::InvalidLedger(format!(
-                "correlated_yield_shifts['{tag}'] metadata disagrees with recomputed tag/samples"
-            )));
-        }
-        let y_scale = ledger.payload.total_expected_yield.abs().max(1.0);
-        assert_float_close(
-            &format!("correlated_yield_shifts['{tag}'].nominal_yield"),
-            actual.nominal_yield,
-            exp.nominal_yield,
-            y_scale,
-        )?;
-        assert_float_close(
-            &format!("correlated_yield_shifts['{tag}'].down_yield"),
-            actual.down_yield,
-            exp.down_yield,
-            y_scale,
-        )?;
-        assert_float_close(
-            &format!("correlated_yield_shifts['{tag}'].up_yield"),
-            actual.up_yield,
-            exp.up_yield,
-            y_scale,
-        )?;
-        assert_float_close(
-            &format!("correlated_yield_shifts['{tag}'].down_abs"),
-            actual.down_abs,
-            exp.down_abs,
-            y_scale,
-        )?;
-        assert_float_close(
-            &format!("correlated_yield_shifts['{tag}'].up_abs"),
-            actual.up_abs,
-            exp.up_abs,
-            y_scale,
-        )?;
-        assert_float_close(
-            &format!("correlated_yield_shifts['{tag}'].down_rel"),
-            actual.down_rel,
-            exp.down_rel,
-            1.0,
-        )?;
-        assert_float_close(
-            &format!("correlated_yield_shifts['{tag}'].up_rel"),
-            actual.up_rel,
-            exp.up_rel,
-            1.0,
-        )?;
-    }
-
-    match (
-        &ledger.payload.total_correlated_yield_shift,
-        &exp_total_corr_shift,
-    ) {
-        (Some(actual), Some(exp)) => {
-            validate_yield_shift("total_correlated_yield_shift", actual)?;
-            assert_yield_shift_close(
-                "total_correlated_yield_shift",
-                actual,
-                exp,
-                ledger.payload.total_expected_yield,
-            )?;
-        }
-        (None, None) => {}
-        (Some(_), None) => {
-            return Err(XsecError::InvalidLedger(
-                "total_correlated_yield_shift must be absent when no samples carry uncertainties"
-                    .to_string(),
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(XsecError::InvalidLedger(
-                "total_correlated_yield_shift is missing while samples carry uncertainties"
-                    .to_string(),
-            ));
-        }
-    }
-
-    Ok(())
-}
-
-fn assert_float_close(label: &str, actual: f64, expected: f64, scale: f64) -> Result<()> {
-    if !actual.is_finite() || !expected.is_finite() {
-        return Err(XsecError::InvalidLedger(format!(
-            "{label} has non-finite value (actual={actual}, expected={expected})"
-        )));
-    }
-    let tol = 1e-9 * actual.abs().max(expected.abs()).max(scale).max(1e-30) + 1e-12;
-    if (actual - expected).abs() > tol {
-        return Err(XsecError::InvalidLedger(format!(
-            "{label} ({actual}) disagrees with recomputed value ({expected})"
-        )));
-    }
-    Ok(())
-}
-
-fn assert_yield_shift_close(
-    label: &str,
-    actual: &YieldShift,
-    expected: &YieldShift,
-    nominal_yield: f64,
-) -> Result<()> {
-    let y_scale = nominal_yield.abs().max(1.0);
-    assert_float_close(
-        &format!("{label}.down_yield"),
-        actual.down_yield,
-        expected.down_yield,
-        y_scale,
-    )?;
-    assert_float_close(
-        &format!("{label}.up_yield"),
-        actual.up_yield,
-        expected.up_yield,
-        y_scale,
-    )?;
-    assert_float_close(
-        &format!("{label}.down_rel"),
-        actual.down_rel,
-        expected.down_rel,
-        1.0,
-    )?;
-    assert_float_close(
-        &format!("{label}.up_rel"),
-        actual.up_rel,
-        expected.up_rel,
-        1.0,
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]

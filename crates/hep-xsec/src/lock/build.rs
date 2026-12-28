@@ -10,7 +10,7 @@ use super::{
 };
 use crate::error::{Result, XsecError};
 use crate::glob::{CapturePattern, GlobPattern};
-use crate::lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
+use crate::lint::{LintReport, LintRule};
 use crate::pack::Pack;
 use crate::process::{
     BranchingRatio, ChargeConjugate, EwTreatment, IncludeKind, Order, Process, SqrtSGeV,
@@ -263,9 +263,7 @@ impl<'a> LockBuilder<'a> {
 
     fn lint(&mut self, rule: LintRule, sample: Option<&str>, message: String) {
         let level = rule.effective_level(&self.manifest.lint, self.options.strict, false);
-        if level != LintLevel::Allow {
-            self.push_diagnostic(rule, level, sample, message);
-        }
+        self.report.push(rule, level, sample, message);
     }
 
     /// Emit a lint unless the sample's `allow_lints` accepts it with a reason.
@@ -284,33 +282,13 @@ impl<'a> LockBuilder<'a> {
             .entry(&sample.name)
             .or_default()
             .insert(idx);
-        self.report.suppressed.push(SuppressedLint {
-            code: rule.code().to_string(),
-            rule: rule.name().to_string(),
-            sample: sample.name.clone(),
-            reason: allow.reason.clone(),
-        });
+        self.report.suppress(rule, &sample.name, &allow.reason);
     }
 
     /// Emit a diagnostic that neither `[lint]` nor `allow_lints` can silence.
     fn deny(&mut self, sample: &SampleSpec, rule: LintRule, message: String) {
-        self.push_diagnostic(rule, LintLevel::Deny, Some(&sample.name), message);
-    }
-
-    fn push_diagnostic(
-        &mut self,
-        rule: LintRule,
-        level: LintLevel,
-        sample: Option<&str>,
-        message: String,
-    ) {
-        self.report.diagnostics.push(LintDiagnostic {
-            code: rule.code().to_string(),
-            rule: rule.name().to_string(),
-            level,
-            sample: sample.map(str::to_string),
-            message,
-        });
+        self.report
+            .push(rule, LintLevel::Deny, Some(&sample.name), message);
     }
 
     fn use_pack(&mut self, pack: &'a Pack, is_superseded: bool) {
@@ -998,11 +976,8 @@ impl<'a> LockBuilder<'a> {
             })
             .collect();
 
-        // Sort suppressed lints deterministically so lock_sha256 is invariant under manifest sample reordering.
         let mut lint_report = self.report;
-        lint_report.suppressed.sort_by(|a, b| {
-            (&a.sample, &a.code, &a.rule, &a.reason).cmp(&(&b.sample, &b.code, &b.rule, &b.reason))
-        });
+        lint_report.sort_suppressed();
         let lock = LockFile::from_payload(LockPayload {
             schema: LOCK_SCHEMA.to_string(),
             packs,
