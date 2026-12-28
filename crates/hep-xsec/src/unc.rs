@@ -127,6 +127,18 @@ pub enum TotalRule {
     Given,
 }
 
+impl TotalRule {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quadrature => "quadrature",
+            Self::Linear => "linear",
+            Self::Envelope => "envelope",
+            Self::Given => "given",
+        }
+    }
+}
+
 /// One named relative uncertainty component with an optional correlation tag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

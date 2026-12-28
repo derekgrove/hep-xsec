@@ -10,7 +10,9 @@ use crate::export::bib::cited_keys;
 use crate::export::json::resolve_off_node_sample;
 use crate::lock::{LockFile, PackRegistry};
 use crate::pack::Pack;
-use crate::process::{AxisScale, AxisSpec, InterpMethod, Process, ProcessGrid, SqrtSGeV};
+use crate::process::{
+    AxisScale, AxisSpec, InterpMethod, Process, ProcessGrid, SourceEntry, SqrtSGeV,
+};
 use crate::unc::TheoryUnc;
 use crate::units::XsecUnit;
 
@@ -281,22 +283,9 @@ fn choose_legend_pos(ys: &[f64], is_continuous: bool) -> String {
 }
 
 fn format_primary_citation(pack: &Pack, proc: &Process) -> String {
-    if let Some(src) = pack.sources.get(&proc.source) {
-        let mut tags = Vec::new();
-        if let Some(doi) = &src.doi {
-            tags.push(format!("doi:{doi}"));
-        }
-        if let Some(arxiv) = &src.arxiv {
-            tags.push(format!("arXiv:{arxiv}"));
-        }
-        if tags.is_empty() {
-            src.key.clone()
-        } else {
-            format!("{} ({})", src.key, tags.join(", "))
-        }
-    } else {
-        proc.source.clone()
-    }
+    pack.sources
+        .get(&proc.source)
+        .map_or_else(|| proc.source.clone(), SourceEntry::citation)
 }
 
 fn format_axis_title(axis: &AxisSpec) -> String {

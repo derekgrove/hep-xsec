@@ -24,6 +24,20 @@ pub enum SourceKind {
     Private,
 }
 
+impl SourceKind {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Paper => "paper",
+            Self::Report => "report",
+            Self::Twiki => "twiki",
+            Self::Database => "database",
+            Self::GeneratorLog => "generator_log",
+            Self::Private => "private",
+        }
+    }
+}
+
 /// Mathematical operation describing how a pack entry is derived from other pack entries.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -36,6 +50,21 @@ pub enum DerivedOp {
     Ratio,
     LinearPlusQuadrature,
     Sqrt,
+}
+
+impl DerivedOp {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sum => "sum",
+            Self::Product => "product",
+            Self::Scale => "scale",
+            Self::OneMinus => "one_minus",
+            Self::Ratio => "ratio",
+            Self::LinearPlusQuadrature => "linear_plus_quadrature",
+            Self::Sqrt => "sqrt",
+        }
+    }
 }
 
 /// Machine-readable provenance declaration attached to a process or branching-ratio entry in a pack.
@@ -614,7 +643,7 @@ impl Derivation {
                 ..
             } => {
                 if inputs.is_empty() {
-                    let op_str = derived_op_str(*op);
+                    let op_str = op.as_str();
                     let mut origin = format!("derived ({op_str}) in {pack_id}@{edition}");
                     if let Some(fac) = factor {
                         let _ = write!(&mut origin, ", factor={fac}");
@@ -700,7 +729,7 @@ impl Derivation {
                     value: format_val_with_unit(*value, Some(*unit)),
                     origin: format!(
                         "generator anchor ({source}, matching={}{inc_str})",
-                        matching_scheme_str(*matching)
+                        matching.as_str()
                     ),
                 });
             }
@@ -1666,7 +1695,7 @@ impl ExplainReport {
                 "uncertainty: +{:.2}% / -{:.2}% (total_rule={})",
                 u.total_up_rel * 100.0,
                 u.total_down_rel * 100.0,
-                total_rule_label(u.total_rule)
+                u.total_rule.as_str()
             );
             for (name, (dn, up, corr)) in &u.components {
                 let corr_tag = corr
@@ -1714,27 +1743,12 @@ impl ExplainReport {
             let _ = writeln!(&mut out, "sources:");
             for src in self.sources.values() {
                 let mut meta = Vec::new();
-                if let Some(k) = src.kind {
-                    meta.push(format!("kind={}", source_kind_str(k)));
-                }
-                if let Some(doi) = &src.doi {
-                    meta.push(format!("doi:{doi}"));
-                }
-                if let Some(arxiv) = &src.arxiv {
-                    meta.push(format!("arXiv:{arxiv}"));
-                }
-                if let Some(url) = src.url.as_deref().or(src.see_also.as_deref()) {
-                    meta.push(url.to_string());
-                }
-                if let Some(rev) = &src.revision {
-                    meta.push(format!("rev={rev}"));
-                }
-                if let Some(acc) = &src.accessed {
-                    meta.push(format!("accessed={acc}"));
-                }
-                if let Some(lic) = &src.license {
-                    meta.push(format!("license={lic}"));
-                }
+                meta.extend(src.kind.map(|kind| format!("kind={}", kind.as_str())));
+                meta.extend(src.id_tags());
+                meta.extend(src.url.clone().or_else(|| src.see_also.clone()));
+                meta.extend(src.revision.as_ref().map(|rev| format!("rev={rev}")));
+                meta.extend(src.accessed.as_ref().map(|on| format!("accessed={on}")));
+                meta.extend(src.license.as_ref().map(|id| format!("license={id}")));
                 if meta.is_empty() {
                     let _ = writeln!(&mut out, "  - {}", src.key);
                 } else {
@@ -1834,7 +1848,7 @@ impl ExplainReport {
                 "\\noindent\\textbf{{Uncertainty:}} $+{:.2}\\% / -{:.2}\\%$ (\\texttt{{{}}}).",
                 u.total_up_rel * 100.0,
                 u.total_down_rel * 100.0,
-                total_rule_label(u.total_rule)
+                u.total_rule.as_str()
             );
             if !u.notes.is_empty() {
                 let escaped_notes: Vec<String> =
@@ -2058,16 +2072,6 @@ fn escape_latex_wrappable(raw: &str) -> String {
     out
 }
 
-fn matching_scheme_str(m: MatchingScheme) -> &'static str {
-    match m {
-        MatchingScheme::None => "none",
-        MatchingScheme::Mlm => "mlm",
-        MatchingScheme::Fxfx => "fxfx",
-        MatchingScheme::Ckkw => "ckkw",
-        MatchingScheme::Unknown => "unknown",
-    }
-}
-
 fn missing_locator_note(pack_id: &str) -> String {
     if pack_id.is_empty() {
         "locator: not recorded".to_string()
@@ -2099,38 +2103,6 @@ fn format_val_latex(val: f64, unit: Option<XsecUnit>) -> String {
     match unit {
         Some(u) => format!("{val}\\,\\mathrm{{{u}}}"),
         None => format!("{val}"),
-    }
-}
-
-fn total_rule_label(rule: TotalRule) -> &'static str {
-    match rule {
-        TotalRule::Quadrature => "quadrature",
-        TotalRule::Linear => "linear",
-        TotalRule::Envelope => "envelope",
-        TotalRule::Given => "given",
-    }
-}
-
-fn derived_op_str(op: DerivedOp) -> &'static str {
-    match op {
-        DerivedOp::Sum => "sum",
-        DerivedOp::Product => "product",
-        DerivedOp::Scale => "scale",
-        DerivedOp::OneMinus => "one_minus",
-        DerivedOp::Ratio => "ratio",
-        DerivedOp::LinearPlusQuadrature => "linear_plus_quadrature",
-        DerivedOp::Sqrt => "sqrt",
-    }
-}
-
-fn source_kind_str(kind: SourceKind) -> &'static str {
-    match kind {
-        SourceKind::Paper => "paper",
-        SourceKind::Report => "report",
-        SourceKind::Twiki => "twiki",
-        SourceKind::Database => "database",
-        SourceKind::GeneratorLog => "generator_log",
-        SourceKind::Private => "private",
     }
 }
 

@@ -117,6 +117,45 @@ pub enum XsecError {
     Json(#[from] serde_json::Error),
 }
 
+/// Shorthand constructors for the struct variants raised throughout the crate.
+impl XsecError {
+    pub(crate) fn value(field: &'static str, value: f64, reason: &'static str) -> Self {
+        Self::InvalidValue {
+            field,
+            value,
+            reason,
+        }
+    }
+
+    pub(crate) fn identifier(id: &str, reason: &'static str) -> Self {
+        Self::InvalidIdentifier {
+            id: id.to_string(),
+            reason,
+        }
+    }
+
+    pub(crate) fn pack(pack: &str, reason: impl Into<String>) -> Self {
+        Self::InvalidPack {
+            pack: pack.to_string(),
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn csv(table: &str, reason: impl Into<String>) -> Self {
+        Self::InvalidCsv {
+            table: table.to_string(),
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn import(format: &'static str, reason: impl Into<String>) -> Self {
+        Self::InvalidImport {
+            format,
+            reason: reason.into(),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, XsecError>;
 
 fn format_unknown_process(query: &str, sqrt_s_gev: u32) -> String {

@@ -25,6 +25,19 @@ pub enum MatchingScheme {
     Unknown,
 }
 
+impl MatchingScheme {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Mlm => "mlm",
+            Self::Fxfx => "fxfx",
+            Self::Ckkw => "ckkw",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Independent generator-reported cross-section witness (e.g. `GenXSecAnalyzer`, XSDB, ATLAS PMG).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,6 +282,18 @@ pub enum LintLevel {
     Info,
     Warn,
     Deny,
+}
+
+impl LintLevel {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Deny => "deny",
+        }
+    }
 }
 
 /// Top-level analysis manifest (`xsec-analysis/0`).

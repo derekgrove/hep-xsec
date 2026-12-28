@@ -145,6 +145,18 @@ pub enum QcdOrder {
     N3lo,
 }
 
+impl QcdOrder {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lo => "lo",
+            Self::Nlo => "nlo",
+            Self::Nnlo => "nnlo",
+            Self::N3lo => "n3lo",
+        }
+    }
+}
+
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -155,12 +167,34 @@ pub enum ResumOrder {
     N3ll,
 }
 
+impl ResumOrder {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ll => "ll",
+            Self::Nll => "nll",
+            Self::Nnll => "nnll",
+            Self::N3ll => "n3ll",
+        }
+    }
+}
+
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EwOrder {
     Lo,
     Nlo,
+}
+
+impl EwOrder {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lo => "lo",
+            Self::Nlo => "nlo",
+        }
+    }
 }
 
 /// Perturbative order represented as a structured descriptor (not a total order).
@@ -342,6 +376,25 @@ pub struct SourceEntry {
     pub accessed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
+}
+
+impl SourceEntry {
+    /// The `doi:...` and `arXiv:...` identifiers recorded for this source.
+    pub(crate) fn id_tags(&self) -> Vec<String> {
+        let doi = self.doi.iter().map(|doi| format!("doi:{doi}"));
+        let arxiv = self.arxiv.iter().map(|id| format!("arXiv:{id}"));
+        doi.chain(arxiv).collect()
+    }
+
+    /// The source key, followed by its identifiers when any are recorded.
+    pub(crate) fn citation(&self) -> String {
+        let tags = self.id_tags();
+        if tags.is_empty() {
+            self.key.clone()
+        } else {
+            format!("{} ({})", self.key, tags.join(", "))
+        }
+    }
 }
 
 /// Coordinate scaling along a grid axis.

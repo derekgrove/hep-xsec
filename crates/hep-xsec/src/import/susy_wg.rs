@@ -391,31 +391,36 @@ fn extract_process_ids(
     (primary, raw_ids)
 }
 
+fn invalid(reason: impl Into<String>) -> XsecError {
+    XsecError::import("susy-wg", reason)
+}
+
 fn check_embedded_energy(
     obj: &serde_json::Map<String, serde_json::Value>,
     expected_sqrt_s_tev: f64,
 ) -> Result<()> {
-    let embedded_tev = extract_embedded_energy_tev(obj)?;
-    if let Some((key, found_tev)) = embedded_tev {
+    for (key, energy) in embedded_energies_tev(obj) {
+        let Some(found_tev) = energy? else {
+            continue;
+        };
         let rel_diff =
             (found_tev - expected_sqrt_s_tev).abs() / expected_sqrt_s_tev.abs().max(1e-12);
         if rel_diff > 0.01 {
-            return Err(XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!(
-                    "embedded energy '{key}' ({found_tev} TeV) disagrees with caller sqrt_s_tev={expected_sqrt_s_tev} TeV by {:.2}%",
-                    rel_diff * 100.0
-                ),
-            });
+            return Err(invalid(format!(
+                "embedded energy '{key}' ({found_tev} TeV) disagrees with caller sqrt_s_tev={expected_sqrt_s_tev} TeV by {:.2}%",
+                rel_diff * 100.0
+            )));
         }
+        break;
     }
     Ok(())
 }
 
-fn extract_embedded_energy_tev(
+/// Every embedded energy field of `obj`, most explicit first, with its parsed value in TeV.
+pub(crate) fn embedded_energies_tev(
     obj: &serde_json::Map<String, serde_json::Value>,
-) -> Result<Option<(&str, f64)>> {
-    let gev_keys = [
+) -> impl Iterator<Item = (&'static str, Result<Option<f64>>)> + '_ {
+    const GEV_KEYS: &[&str] = &[
         "energy_GeV",
         "energy_gev",
         "Ecom [GeV]",
@@ -424,15 +429,7 @@ fn extract_embedded_energy_tev(
         "sqrt_s_GeV",
         "sqrt_s_gev",
     ];
-    for &key in &gev_keys {
-        if let Some(val) = obj.get(key) {
-            if let Some(tev) = parse_energy_value_to_tev(val, Some(false))? {
-                return Ok(Some((key, tev)));
-            }
-        }
-    }
-
-    let tev_keys = [
+    const TEV_KEYS: &[&str] = &[
         "energy_TeV",
         "energy_tev",
         "Ecom [TeV]",
@@ -441,98 +438,68 @@ fn extract_embedded_energy_tev(
         "sqrt_s_TeV",
         "sqrt_s_tev",
     ];
-    for &key in &tev_keys {
-        if let Some(val) = obj.get(key) {
-            if let Some(tev) = parse_energy_value_to_tev(val, Some(true))? {
-                return Ok(Some((key, tev)));
-            }
-        }
-    }
+    const UNTAGGED_KEYS: &[&str] = &["energy", "Ecom", "ecom"];
 
-    for &key in &["energy", "Ecom", "ecom"] {
-        if let Some(val) = obj.get(key) {
-            if let Some(tev) = parse_energy_value_to_tev(val, None)? {
-                return Ok(Some((key, tev)));
-            }
-        }
-    }
-
-    Ok(None)
+    let groups = [
+        (GEV_KEYS, Some(EnergyUnit::Gev)),
+        (TEV_KEYS, Some(EnergyUnit::Tev)),
+        (UNTAGGED_KEYS, None),
+    ];
+    groups.into_iter().flat_map(move |(keys, unit)| {
+        keys.iter()
+            .filter_map(move |&key| Some((key, parse_energy_tev(obj.get(key)?, unit))))
+    })
 }
 
-fn parse_energy_value_to_tev(
-    val: &serde_json::Value,
-    assume_tev: Option<bool>,
-) -> Result<Option<f64>> {
-    match val {
-        serde_json::Value::Null => Ok(None),
+#[derive(Clone, Copy)]
+enum EnergyUnit {
+    Gev,
+    Tev,
+}
+
+/// Parse an energy in TeV; without a unit suffix or `key_unit`, values from 500 up are GeV.
+fn parse_energy_tev(val: &serde_json::Value, key_unit: Option<EnergyUnit>) -> Result<Option<f64>> {
+    let (energy, unit, shown) = match val {
+        serde_json::Value::Null => return Ok(None),
         serde_json::Value::Number(n) => {
-            let v = n.as_f64().ok_or_else(|| XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!("non-representable energy value '{n}'"),
-            })?;
-            if !v.is_finite() || v <= 0.0 {
-                return Err(XsecError::InvalidImport {
-                    format: "susy-wg",
-                    reason: format!("invalid embedded energy value '{v}'"),
-                });
-            }
-            let tev = match assume_tev {
-                Some(true) => v,
-                Some(false) => v / 1000.0,
-                None => {
-                    if v >= 500.0 {
-                        v / 1000.0
-                    } else {
-                        v
-                    }
-                }
-            };
-            Ok(Some(tev))
+            let v = n
+                .as_f64()
+                .ok_or_else(|| invalid(format!("non-representable energy value '{n}'")))?;
+            (v, key_unit, format!("value '{v}'"))
         }
         serde_json::Value::String(s) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 return Ok(None);
             }
-            let lc = trimmed.to_ascii_lowercase();
-            let (num_str, is_tev) = if lc.ends_with("tev") {
-                let split = trimmed.len() - 3;
-                (trimmed[..split].trim(), Some(true))
-            } else if lc.ends_with("gev") {
-                let split = trimmed.len() - 3;
-                (trimmed[..split].trim(), Some(false))
+            let lower = trimmed.to_ascii_lowercase();
+            let (number, unit) = if let Some(number) = lower.strip_suffix("tev") {
+                (number, Some(EnergyUnit::Tev))
+            } else if let Some(number) = lower.strip_suffix("gev") {
+                (number, Some(EnergyUnit::Gev))
             } else {
-                (trimmed, assume_tev)
+                (lower.as_str(), key_unit)
             };
-            let v: f64 = num_str.parse().map_err(|_| XsecError::InvalidImport {
-                format: "susy-wg",
-                reason: format!("cannot parse embedded energy '{trimmed}'"),
-            })?;
-            if !v.is_finite() || v <= 0.0 {
-                return Err(XsecError::InvalidImport {
-                    format: "susy-wg",
-                    reason: format!("invalid embedded energy '{trimmed}'"),
-                });
-            }
-            let tev = match is_tev {
-                Some(true) => v,
-                Some(false) => v / 1000.0,
-                None => {
-                    if v >= 500.0 {
-                        v / 1000.0
-                    } else {
-                        v
-                    }
-                }
-            };
-            Ok(Some(tev))
+            let v = number
+                .trim()
+                .parse()
+                .map_err(|_| invalid(format!("cannot parse embedded energy '{trimmed}'")))?;
+            (v, unit, format!("'{trimmed}'"))
         }
-        other => Err(XsecError::InvalidImport {
-            format: "susy-wg",
-            reason: format!("unexpected JSON type for embedded energy: {other}"),
-        }),
+        other => {
+            return Err(invalid(format!(
+                "unexpected JSON type for embedded energy: {other}"
+            )))
+        }
+    };
+    if !energy.is_finite() || energy <= 0.0 {
+        return Err(invalid(format!("invalid embedded energy {shown}")));
     }
+    let is_gev = match unit {
+        Some(unit) => matches!(unit, EnergyUnit::Gev),
+        None => energy >= 500.0,
+    };
+    Ok(Some(if is_gev { energy / 1000.0 } else { energy }))
 }
 
 fn parse_parameters(

@@ -54,6 +54,18 @@ pub enum SupersessionScope {
 }
 
 impl SupersessionScope {
+    /// The spelling used in serialized files, reports, and the CLI and Python APIs.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::ProcessesOnly => "processes_only",
+            Self::BranchingRatiosOnly => "branching_ratios_only",
+            Self::Scoped { .. } => "scoped",
+        }
+    }
+}
+
+impl SupersessionScope {
     /// Whether this scope marks the given process slug at `sqrt_s` as superseded.
     pub fn supersedes_process(&self, slug: &str, sqrt_s: SqrtSGeV) -> bool {
         match self {
