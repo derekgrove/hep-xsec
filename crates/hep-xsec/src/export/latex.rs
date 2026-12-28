@@ -343,7 +343,7 @@ pub fn export_table_resolved(
     registry: Option<&PackRegistry>,
     opts: &LatexOptions,
 ) -> Result<String> {
-    crate::ledger::verify_lock_hash(lock)?;
+    lock.verify_hash()?;
     let resolved = prepare_rows(lock, registry)?;
 
     // Group rows deterministically.

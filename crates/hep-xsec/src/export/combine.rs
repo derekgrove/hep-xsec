@@ -682,7 +682,7 @@ pub fn build_combine_from_lock(
     registry: Option<&PackRegistry>,
     opts: &CombineOptions,
 ) -> Result<CombineExport> {
-    crate::ledger::verify_lock_hash(lock)?;
+    lock.verify_hash()?;
     if let Some(reg) = registry {
         lock.verify_lock_packs(reg)?;
     }

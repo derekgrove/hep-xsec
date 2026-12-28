@@ -9,15 +9,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Result, XsecError};
 use crate::lint::{LintDiagnostic, LintReport, LintRule, SuppressedLint};
-use crate::lock::{LockFile, LockedPackRef, PackRegistry, LOCK_SCHEMA};
+use crate::lock::{LockFile, LockedPackRef, PackRegistry};
 use crate::process::SqrtSGeV;
 use crate::provenance::{Derivation, ExplainReport, ProductFactor};
 use crate::sample::{LintLevel, LintSuppression};
+use crate::sealed::{is_valid_sha256, payload_digest, SealedFormat};
 use crate::unc::{effective_nuisance_components, TheoryUnc};
 use crate::units::{CrossSection, LumiUnit, Luminosity, SignedNormPolicy, XsecUnit};
-use crate::util::{hex, normalize_zero, sha256_hex};
+use crate::util::{hex, normalize_zero};
 
 const LEDGER_SCHEMA: &str = "xsec-ledger/0";
+
+const LEDGER_FORMAT: SealedFormat = SealedFormat {
+    noun: "ledger",
+    schema: LEDGER_SCHEMA,
+    digest_field: "ledger_sha256",
+    invalid: XsecError::InvalidLedger,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -566,23 +574,16 @@ pub struct LedgerBuildResult {
 impl NormLedger {
     /// Serialize the canonical payload bytes and compute its SHA-256 hex digest.
     pub fn from_payload(payload: NormLedgerPayload) -> Result<Self> {
-        if payload.schema != LEDGER_SCHEMA {
-            return Err(XsecError::InvalidLedger(format!(
-                "unsupported ledger payload schema '{}', expected '{LEDGER_SCHEMA}'",
-                payload.schema
-            )));
-        }
+        LEDGER_FORMAT.check_schema(" payload", &payload.schema)?;
         if !is_valid_sha256(&payload.lock_sha256) {
             return Err(XsecError::InvalidLedger(format!(
                 "ledger payload lock_sha256 '{}' must be a 64-character lowercase hex SHA-256 digest",
                 payload.lock_sha256
             )));
         }
-        let canonical_payload = serde_json::to_vec(&payload)?;
-        let hash = sha256_hex(&canonical_payload);
         Ok(Self {
             schema: LEDGER_SCHEMA.to_string(),
-            ledger_sha256: hash,
+            ledger_sha256: payload_digest(&payload)?,
             payload,
             meta: BTreeMap::new(),
         })
@@ -591,33 +592,7 @@ impl NormLedger {
     /// Parse and strictly verify a compiled `xsec-ledger/0` document's schema, SHA-256 digest,
     /// and semantic invariants.
     pub fn from_json_str(input: &str) -> Result<Self> {
-        let val: serde_json::Value = serde_json::from_str(input)
-            .map_err(|e| XsecError::InvalidLedger(format!("invalid ledger JSON: {e}")))?;
-
-        // Peek schema BEFORE strict `deny_unknown_fields` deserialization so future `/1`
-        // schemas always report "unsupported ledger schema" rather than "unknown field".
-        if let Some(schema_str) = val.get("schema").and_then(serde_json::Value::as_str) {
-            if schema_str != LEDGER_SCHEMA {
-                return Err(XsecError::InvalidLedger(format!(
-                    "unsupported ledger schema '{schema_str}', expected '{LEDGER_SCHEMA}'"
-                )));
-            }
-        }
-        if let Some(payload_schema) = val
-            .get("payload")
-            .and_then(|p| p.get("schema"))
-            .and_then(serde_json::Value::as_str)
-        {
-            if payload_schema != LEDGER_SCHEMA {
-                return Err(XsecError::InvalidLedger(format!(
-                    "unsupported ledger payload schema '{payload_schema}', expected '{LEDGER_SCHEMA}'"
-                )));
-            }
-        }
-
-        let ledger: Self = serde_json::from_value(val).map_err(|e| {
-            XsecError::InvalidLedger(format!("strict ledger JSON validation failed: {e}"))
-        })?;
+        let ledger: Self = LEDGER_FORMAT.parse(input)?;
         ledger.verify_hash()?;
         validate_ledger_semantics(&ledger)?;
         Ok(ledger)
@@ -633,33 +608,15 @@ impl NormLedger {
 
     /// Recompute canonical payload SHA-256 and verify it matches `self.ledger_sha256`.
     pub fn verify_hash(&self) -> Result<()> {
-        if self.schema != LEDGER_SCHEMA {
-            return Err(XsecError::InvalidLedger(format!(
-                "unsupported ledger schema '{}', expected '{LEDGER_SCHEMA}'",
-                self.schema
-            )));
-        }
-        if self.payload.schema != LEDGER_SCHEMA {
-            return Err(XsecError::InvalidLedger(format!(
-                "unsupported ledger payload schema '{}', expected '{LEDGER_SCHEMA}'",
-                self.payload.schema
-            )));
-        }
-        let expected = sha256_hex(&serde_json::to_vec(&self.payload)?);
-        if self.ledger_sha256 != expected {
-            return Err(XsecError::InvalidLedger(format!(
-                "ledger_sha256 mismatch: file declares {}, recomputed {expected}",
-                self.ledger_sha256
-            )));
-        }
-        Ok(())
+        LEDGER_FORMAT.check_schemas(&self.schema, &self.payload.schema)?;
+        LEDGER_FORMAT.check_digest(&self.ledger_sha256, &self.payload)
     }
 
     /// Verify this ledger's own cryptographic hash, the target [`LockFile`]'s hash, and that
     /// `self.payload.lock_sha256 == lock.lock_sha256`.
     pub fn verify_against_lock(&self, lock: &LockFile) -> Result<()> {
         self.verify_hash()?;
-        verify_lock_hash(lock)?;
+        lock.verify_hash()?;
         if self.payload.lock_sha256 != lock.lock_sha256 {
             return Err(XsecError::LedgerLockMismatch {
                 expected: self.payload.lock_sha256.clone(),
@@ -951,7 +908,7 @@ pub fn build_ledger(
     opts: LedgerOptions,
 ) -> Result<LedgerBuildResult> {
     manifest.validate()?;
-    verify_lock_hash(lock)?;
+    lock.verify_hash()?;
     if let Some(reg) = registry {
         lock.verify_lock_packs(reg)?;
     }
@@ -2088,37 +2045,10 @@ fn assert_yield_shift_close(
     Ok(())
 }
 
-pub(crate) fn is_valid_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// Verify canonical SHA-256 hash integrity and schema version of a [`LockFile`].
-pub(crate) fn verify_lock_hash(lock: &LockFile) -> Result<()> {
-    if lock.schema != LOCK_SCHEMA {
-        return Err(XsecError::InvalidLock(format!(
-            "unsupported lock schema '{}', expected '{LOCK_SCHEMA}'",
-            lock.schema
-        )));
-    }
-    if lock.payload.schema != LOCK_SCHEMA {
-        return Err(XsecError::InvalidLock(format!(
-            "unsupported lock payload schema '{}', expected '{LOCK_SCHEMA}'",
-            lock.payload.schema
-        )));
-    }
-    let expected = sha256_hex(&serde_json::to_vec(&lock.payload)?);
-    if lock.lock_sha256 != expected {
-        return Err(XsecError::InvalidLock(format!(
-            "lock_sha256 mismatch: file declares {}, recomputed {expected}",
-            lock.lock_sha256
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lock::LOCK_SCHEMA;
     use crate::lock::{LockPayload, LockedSample};
     use crate::unc::{TotalRule, UncComponent};
 

@@ -448,7 +448,7 @@ pub fn audit_table_against_lock_full(
     rel_tol: f64,
     unc_rel_tol: Option<f64>,
 ) -> Result<TableAuditReport> {
-    crate::ledger::verify_lock_hash(lock)?;
+    lock.verify_hash()?;
 
     if !rel_tol.is_finite() || !(0.0..1.0).contains(&rel_tol) {
         return Err(XsecError::value(

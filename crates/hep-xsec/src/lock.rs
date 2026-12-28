@@ -11,18 +11,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::error::{Result, XsecError};
-use crate::ledger::is_valid_sha256;
 use crate::lint::SuppressedLint;
 use crate::pack::Pack;
 use crate::process::{AxisScale, InterpMethod, Order, Process, SourceEntry, SqrtSGeV};
 use crate::sample::{BrTerm, MatchingScheme};
+use crate::sealed::{is_valid_sha256, payload_digest, SealedFormat};
 use crate::unc::TheoryUnc;
 use crate::units::XsecUnit;
-use crate::util::{agrees_within, sha256_hex};
+use crate::util::agrees_within;
 
 pub(crate) const LOCK_SCHEMA: &str = "xsec-lock/0";
 
-fn split_non_empty(text: &str, separator: char) -> Option<(&str, &str)> {
+const LOCK_FORMAT: SealedFormat = SealedFormat {
+    noun: "lock",
+    schema: LOCK_SCHEMA,
+    digest_field: "lock_sha256",
+    invalid: XsecError::InvalidLock,
+};
+
+pub(crate) fn split_non_empty(text: &str, separator: char) -> Option<(&str, &str)> {
     text.split_once(separator)
         .filter(|(head, tail)| !head.is_empty() && !tail.is_empty())
 }
@@ -338,7 +345,7 @@ impl LockFile {
     pub fn from_payload(payload: LockPayload) -> Result<Self> {
         Ok(Self {
             schema: LOCK_SCHEMA.to_string(),
-            lock_sha256: sha256_hex(&serde_json::to_vec(&payload)?),
+            lock_sha256: payload_digest(&payload)?,
             payload,
             meta: BTreeMap::new(),
         })
@@ -378,33 +385,16 @@ impl LockFile {
         Ok(())
     }
 
+    /// Verify the schema version and that `lock_sha256` matches the payload.
+    pub(crate) fn verify_hash(&self) -> Result<()> {
+        LOCK_FORMAT.check_schemas(&self.schema, &self.payload.schema)?;
+        LOCK_FORMAT.check_digest(&self.lock_sha256, &self.payload)
+    }
+
     /// Parse and strictly verify a lockfile's schema, SHA-256 integrity, and semantic invariants.
     pub fn from_json_str(input: &str) -> Result<Self> {
-        let val: serde_json::Value = serde_json::from_str(input)
-            .map_err(|e| XsecError::InvalidLock(format!("invalid lock JSON: {e}")))?;
-
-        // Check the schemas BEFORE strict `deny_unknown_fields` deserialization so future `/1`
-        // schemas always report "unsupported lock schema" rather than "unknown field".
-        for (what, path) in [("lock", "/schema"), ("lock payload", "/payload/schema")] {
-            let schema = val.pointer(path).and_then(serde_json::Value::as_str);
-            if let Some(schema) = schema.filter(|&schema| schema != LOCK_SCHEMA) {
-                return invalid(format!(
-                    "unsupported {what} schema '{schema}', expected '{LOCK_SCHEMA}'"
-                ));
-            }
-        }
-
-        let lock: Self = serde_json::from_value(val).map_err(|e| {
-            XsecError::InvalidLock(format!("strict lock JSON validation failed: {e}"))
-        })?;
-        let expected = sha256_hex(&serde_json::to_vec(&lock.payload)?);
-        if lock.lock_sha256 != expected {
-            return invalid(format!(
-                "lock_sha256 mismatch: file declares {}, recomputed {expected}",
-                lock.lock_sha256
-            ));
-        }
-
+        let lock: Self = LOCK_FORMAT.parse(input)?;
+        lock.verify_hash()?;
         lock.payload.validate()?;
         Ok(lock)
     }

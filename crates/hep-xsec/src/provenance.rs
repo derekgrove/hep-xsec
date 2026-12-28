@@ -122,6 +122,20 @@ impl ProductFactor {
             node,
         }
     }
+
+    /// A factor that is just a number, shown under the same label as the factor itself.
+    pub(crate) fn literal(
+        role: &str,
+        label: impl Into<String>,
+        power: i32,
+        unit: Option<&str>,
+        value: f64,
+        note: impl Into<String>,
+    ) -> Self {
+        let label = label.into();
+        let node = Derivation::literal(label.clone(), unit, value, Some(note.into()));
+        Self::new(role, label, power, node)
+    }
 }
 
 /// Value-space domain in which grid interpolation is performed (`log` for positive cross sections,
@@ -255,6 +269,20 @@ pub enum Derivation {
 }
 
 impl Derivation {
+    pub(crate) fn literal(
+        label: impl Into<String>,
+        unit: Option<&str>,
+        value: f64,
+        note: Option<String>,
+    ) -> Self {
+        Self::Literal {
+            label: label.into(),
+            unit_label: unit.map(str::to_string),
+            value,
+            note,
+        }
+    }
+
     /// Recorded numerical value at this derivation node.
     pub fn value(&self) -> f64 {
         match self {

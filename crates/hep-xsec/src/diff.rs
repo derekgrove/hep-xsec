@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use crate::error::{Result, XsecError};
-use crate::lock::{LockFile, LockedPackRef, LockedSample};
-use crate::reweight::{pair_samples, MatchMode, SamplePairing};
+use crate::lock::{split_non_empty, LockFile, LockedPackRef, LockedSample};
+use crate::pairing::{key_union, pair_by_name, pair_samples, Pairing};
+use crate::reweight::{optional_number, MatchMode};
 use crate::util::short_hash;
 
 /// Output format for [`LockDiff::format`].
@@ -110,177 +111,139 @@ pub fn diff_locks_with_options(
         &old.payload.samples,
         &new.payload.samples,
         match_by,
-        |s| s.dataset.as_deref(),
-        |s| s.campaign.as_deref(),
         XsecError::InvalidLock,
     )?;
-    Ok(diff_locks_from_pairings(old, new, pairings))
+    Ok(diff_paired(old, new, pairings))
 }
 
 /// Compute a deterministic, audit-grade diff between two [`LockFile`] snapshots.
 pub fn diff_locks(old: &LockFile, new: &LockFile) -> LockDiff {
-    let mut all_names: BTreeSet<&str> = BTreeSet::new();
-    for k in old.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
-    for k in new.payload.samples.keys() {
-        all_names.insert(k.as_str());
-    }
-    let pairings: Vec<SamplePairing<'_>> = all_names
-        .into_iter()
-        .map(|name| {
-            match (
-                old.payload.samples.contains_key(name),
-                new.payload.samples.contains_key(name),
-            ) {
-                (true, true) => SamplePairing::Matched {
-                    old_name: name,
-                    new_name: name,
-                },
-                (true, false) => SamplePairing::Removed { old_name: name },
-                (false, true) => SamplePairing::Added { new_name: name },
-                (false, false) => unreachable!(),
-            }
-        })
-        .collect();
-    diff_locks_from_pairings(old, new, pairings)
+    let pairings = pair_by_name(&old.payload.samples, &new.payload.samples);
+    diff_paired(old, new, pairings)
 }
 
-fn diff_locks_from_pairings(
+fn diff_paired(
     old: &LockFile,
     new: &LockFile,
-    pairings: Vec<SamplePairing<'_>>,
+    pairings: Vec<Pairing<'_, LockedSample>>,
 ) -> LockDiff {
-    let pack_changes = diff_pack_editions(&old.payload.packs, &new.payload.packs);
-    let pack_digest_changes = diff_pack_digests(&old.payload.packs, &new.payload.packs);
-    let pack_digest_changed = !pack_digest_changes.is_empty();
-    let suppressed_lints_changed = old.payload.suppressed_lints != new.payload.suppressed_lints;
-
-    let mut changed_source_keys = Vec::new();
-    let mut all_source_keys: BTreeSet<&str> = BTreeSet::new();
-    for k in old.payload.sources.keys() {
-        all_source_keys.insert(k.as_str());
-    }
-    for k in new.payload.sources.keys() {
-        all_source_keys.insert(k.as_str());
-    }
-    for k in all_source_keys {
-        if old.payload.sources.get(k) != new.payload.sources.get(k) {
-            changed_source_keys.push(k.to_string());
-        }
-    }
-    let sources_changed = !changed_source_keys.is_empty();
-
-    let mut samples = Vec::new();
-    for pairing in pairings {
-        match pairing {
-            SamplePairing::Added { new_name } => {
-                let ns = &new.payload.samples[new_name];
-                let must_reskim = sample_has_invalid_weight(ns);
-                let (new_dn, new_up) = extract_unc_pair(ns);
-                samples.push(SampleDiff {
-                    name: new_name.to_string(),
-                    old_name: None,
-                    kind: SampleDiffKind::Added,
-                    old_xsec_pb: None,
-                    new_xsec_pb: ns.xsec_pb,
-                    ratio_new_over_old: None,
-                    unc_changed: false,
-                    old_unc_down_rel: None,
-                    old_unc_up_rel: None,
-                    new_unc_down_rel: new_dn,
-                    new_unc_up_rel: new_up,
-                    old_refs: Vec::new(),
-                    new_refs: ns.refs.clone(),
-                    override_changed: ns.overridden,
-                    old_override_reason: None,
-                    new_override_reason: ns.override_reason.clone(),
-                    must_reskim,
-                });
-            }
-            SamplePairing::Removed { old_name } => {
-                let os = &old.payload.samples[old_name];
-                let must_reskim = sample_has_invalid_weight(os);
-                let (old_dn, old_up) = extract_unc_pair(os);
-                samples.push(SampleDiff {
-                    name: old_name.to_string(),
-                    old_name: None,
-                    kind: SampleDiffKind::Removed,
-                    old_xsec_pb: os.xsec_pb,
-                    new_xsec_pb: None,
-                    ratio_new_over_old: None,
-                    unc_changed: false,
-                    old_unc_down_rel: old_dn,
-                    old_unc_up_rel: old_up,
-                    new_unc_down_rel: None,
-                    new_unc_up_rel: None,
-                    old_refs: os.refs.clone(),
-                    new_refs: Vec::new(),
-                    override_changed: os.overridden,
-                    old_override_reason: os.override_reason.clone(),
-                    new_override_reason: None,
-                    must_reskim,
-                });
-            }
-            SamplePairing::Matched { old_name, new_name } => {
-                let os = &old.payload.samples[old_name];
-                let ns = &new.payload.samples[new_name];
-                if !sample_changed(os, ns) {
-                    continue;
-                }
-                let ratio_new_over_old = match (os.xsec_pb, ns.xsec_pb) {
-                    (Some(o), Some(n)) if o.is_finite() && n.is_finite() && o != 0.0 => Some(n / o),
-                    _ => None,
-                };
-                let unc_changed = os.unc != ns.unc;
-                let (old_dn, old_up) = extract_unc_pair(os);
-                let (new_dn, new_up) = extract_unc_pair(ns);
-                let override_changed =
-                    os.overridden != ns.overridden || os.override_reason != ns.override_reason;
-                let must_reskim = pair_must_reskim(os, ns);
-                samples.push(SampleDiff {
-                    name: new_name.to_string(),
-                    old_name: (old_name != new_name).then(|| old_name.to_string()),
-                    kind: SampleDiffKind::Changed,
-                    old_xsec_pb: os.xsec_pb,
-                    new_xsec_pb: ns.xsec_pb,
-                    ratio_new_over_old,
-                    unc_changed,
-                    old_unc_down_rel: old_dn,
-                    old_unc_up_rel: old_up,
-                    new_unc_down_rel: new_dn,
-                    new_unc_up_rel: new_up,
-                    old_refs: os.refs.clone(),
-                    new_refs: ns.refs.clone(),
-                    override_changed,
-                    old_override_reason: os.override_reason.clone(),
-                    new_override_reason: ns.override_reason.clone(),
-                    must_reskim,
-                });
-            }
-        }
-    }
-
-    let any_must_reskim = samples.iter().any(|s| s.must_reskim);
-
+    let samples: Vec<SampleDiff> = pairings.iter().filter_map(SampleDiff::between).collect();
+    let (old_payload, new_payload) = (&old.payload, &new.payload);
+    let pack_digest_changes = diff_pack_digests(&old_payload.packs, &new_payload.packs);
+    let changed_source_keys: Vec<String> = key_union(&old_payload.sources, &new_payload.sources)
+        .into_iter()
+        .filter(|&key| old_payload.sources.get(key) != new_payload.sources.get(key))
+        .map(str::to_string)
+        .collect();
     LockDiff {
         old_lock_sha256: old.lock_sha256.clone(),
         new_lock_sha256: new.lock_sha256.clone(),
-        pack_changes,
+        pack_changes: diff_pack_editions(&old_payload.packs, &new_payload.packs),
+        pack_digest_changed: !pack_digest_changes.is_empty(),
         pack_digest_changes,
-        pack_digest_changed,
-        suppressed_lints_changed,
-        sources_changed,
+        suppressed_lints_changed: old_payload.suppressed_lints != new_payload.suppressed_lints,
+        sources_changed: !changed_source_keys.is_empty(),
         changed_source_keys,
+        any_must_reskim: samples.iter().any(|sample| sample.must_reskim),
         samples,
-        any_must_reskim,
     }
 }
 
-fn extract_unc_pair(s: &LockedSample) -> (Option<f64>, Option<f64>) {
-    match s.unc.as_ref().and_then(|u| u.total().ok()) {
-        Some(t) => (Some(t.down), Some(t.up)),
-        None => (None, None),
+impl SampleDiff {
+    /// The change record of one pairing, or `None` when the sample did not change.
+    fn between(pairing: &Pairing<'_, LockedSample>) -> Option<Self> {
+        let (kind, old, new) = match *pairing {
+            Pairing::Matched { old, new } if old.1 == new.1 => return None,
+            Pairing::Matched { old, new } => (SampleDiffKind::Changed, Some(old), Some(new)),
+            Pairing::Removed(old) => (SampleDiffKind::Removed, Some(old), None),
+            Pairing::Added(new) => (SampleDiffKind::Added, None, Some(new)),
+        };
+        let name = new.or(old)?.0;
+        let old_name = old.map(|(old_name, _)| old_name);
+        let (old, new) = (old.map(|(_, old)| old), new.map(|(_, new)| new));
+
+        let (unc_changed, override_changed, must_reskim) = match (old, new) {
+            (Some(old), Some(new)) => (
+                old.unc != new.unc,
+                old.overridden != new.overridden || old.override_reason != new.override_reason,
+                pair_must_reskim(old, new),
+            ),
+            _ => {
+                let only = old.or(new)?;
+                (false, only.overridden, has_invalid_weight(only))
+            }
+        };
+        let xsec_pb = |sample: Option<&LockedSample>| sample.and_then(|sample| sample.xsec_pb);
+        let unc = |sample: Option<&LockedSample>| {
+            let total = sample.and_then(|sample| sample.unc.as_ref()?.total().ok());
+            total.map(|total| (total.down, total.up)).unzip()
+        };
+        let refs = |sample: Option<&LockedSample>| {
+            sample.map_or_else(Vec::new, |sample| sample.refs.clone())
+        };
+        let override_reason = |sample: Option<&LockedSample>| {
+            sample.and_then(|sample| sample.override_reason.clone())
+        };
+
+        let (old_xsec_pb, new_xsec_pb) = (xsec_pb(old), xsec_pb(new));
+        let (old_unc_down_rel, old_unc_up_rel) = unc(old);
+        let (new_unc_down_rel, new_unc_up_rel) = unc(new);
+        Some(Self {
+            name: name.to_string(),
+            old_name: old_name.filter(|&old| old != name).map(str::to_string),
+            kind,
+            old_xsec_pb,
+            new_xsec_pb,
+            ratio_new_over_old: old_xsec_pb
+                .zip(new_xsec_pb)
+                .filter(|(old, new)| old.is_finite() && new.is_finite() && *old != 0.0)
+                .map(|(old, new)| new / old),
+            unc_changed,
+            old_unc_down_rel,
+            old_unc_up_rel,
+            new_unc_down_rel,
+            new_unc_up_rel,
+            old_refs: refs(old),
+            new_refs: refs(new),
+            override_changed,
+            old_override_reason: override_reason(old),
+            new_override_reason: override_reason(new),
+            must_reskim,
+        })
+    }
+
+    fn display_name(&self) -> String {
+        match &self.old_name {
+            Some(old_name) => format!("{old_name} -> {}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// Changed uncertainty, references, and override, one line each.
+    fn change_notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.unc_changed {
+            notes.push(format!(
+                "unc: {} -> {}",
+                format_unc_pct(self.old_unc_down_rel, self.old_unc_up_rel),
+                format_unc_pct(self.new_unc_down_rel, self.new_unc_up_rel)
+            ));
+        }
+        if self.old_refs != self.new_refs {
+            notes.push(format!(
+                "refs: [{}] -> [{}]",
+                self.old_refs.join(", "),
+                self.new_refs.join(", ")
+            ));
+        }
+        if self.override_changed {
+            notes.push(format!(
+                "override: {} -> {}",
+                self.old_override_reason.as_deref().unwrap_or("none"),
+                self.new_override_reason.as_deref().unwrap_or("none")
+            ));
+        }
+        notes
     }
 }
 
@@ -296,478 +259,318 @@ impl LockDiff {
             && self.samples.is_empty()
     }
 
-    /// Format this diff as plain text, Markdown, or pretty-printed JSON.
-    pub fn format(&self, fmt: DiffFormat) -> Result<String> {
-        match fmt {
-            DiffFormat::Json => Ok(serde_json::to_string_pretty(self)?),
-            DiffFormat::Text => Ok(self.format_text()),
-            DiffFormat::Markdown => Ok(self.format_markdown()),
-        }
+    /// Whether the locks differ only in a way that no section of the report describes.
+    fn has_no_section(&self) -> bool {
+        self.pack_changes.is_empty()
+            && self.pack_digest_changes.is_empty()
+            && !self.sources_changed
+            && !self.suppressed_lints_changed
+            && self.samples.is_empty()
     }
 
-    fn format_text(&self) -> String {
+    /// Format this diff as plain text, Markdown, or pretty-printed JSON.
+    pub fn format(&self, fmt: DiffFormat) -> Result<String> {
         let mut out = String::new();
-        let _ = writeln!(
-            &mut out,
+        let _ = match fmt {
+            DiffFormat::Json => return Ok(serde_json::to_string_pretty(self)?),
+            DiffFormat::Text => self.write_text(&mut out),
+            DiffFormat::Markdown => self.write_markdown(&mut out),
+        };
+        Ok(out)
+    }
+
+    fn write_text(&self, out: &mut String) -> fmt::Result {
+        writeln!(
+            out,
             "Lock diff: {} -> {}",
             short_hash(&self.old_lock_sha256),
             short_hash(&self.new_lock_sha256)
-        );
+        )?;
         if self.any_must_reskim {
-            let _ = writeln!(
-                &mut out,
+            writeln!(
+                out,
                 "WARNING: MUST RESKIM — one or more samples cannot be reweighted in-place."
-            );
+            )?;
         }
         if self.is_empty() {
-            let _ = writeln!(&mut out, "No differences.");
-            return out;
+            return writeln!(out, "No differences.");
         }
-
-        let mut printed_section = false;
-
         if !self.pack_changes.is_empty() {
-            printed_section = true;
-            let _ = writeln!(&mut out, "\nPack editions:");
-            for pc in &self.pack_changes {
-                match (&pc.old_edition, &pc.new_edition) {
-                    (None, Some(new_ed)) => {
-                        let _ = writeln!(&mut out, "  + {}@{new_ed}", pc.pack);
-                    }
-                    (Some(old_ed), None) => {
-                        let _ = writeln!(&mut out, "  - {}@{old_ed}", pc.pack);
-                    }
-                    (Some(old_ed), Some(new_ed)) => {
-                        let _ = writeln!(&mut out, "  ~ {}: {old_ed} -> {new_ed}", pc.pack);
-                    }
+            writeln!(out, "\nPack editions:")?;
+            for change in &self.pack_changes {
+                let pack = &change.pack;
+                match (&change.old_edition, &change.new_edition) {
+                    (None, Some(new)) => writeln!(out, "  + {pack}@{new}")?,
+                    (Some(old), None) => writeln!(out, "  - {pack}@{old}")?,
+                    (Some(old), Some(new)) => writeln!(out, "  ~ {pack}: {old} -> {new}")?,
                     (None, None) => {}
                 }
             }
         }
-
         if !self.pack_digest_changes.is_empty() {
-            printed_section = true;
-            let _ = writeln!(&mut out, "\nPack digests:");
-            for pd in &self.pack_digest_changes {
-                let _ = writeln!(
-                    &mut out,
+            writeln!(out, "\nPack digests:")?;
+            for change in &self.pack_digest_changes {
+                writeln!(
+                    out,
                     "  ~ {}: sha256 {} -> {} (license: {} -> {})",
-                    pd.pack,
-                    short_hash(&pd.old_sha256),
-                    short_hash(&pd.new_sha256),
-                    pd.old_license,
-                    pd.new_license
-                );
+                    change.pack,
+                    short_hash(&change.old_sha256),
+                    short_hash(&change.new_sha256),
+                    change.old_license,
+                    change.new_license
+                )?;
             }
         }
-
         if self.sources_changed {
-            printed_section = true;
-            let _ = writeln!(
-                &mut out,
-                "\nSources changed: [{}]",
-                self.changed_source_keys.join(", ")
-            );
+            let keys = self.changed_source_keys.join(", ");
+            writeln!(out, "\nSources changed: [{keys}]")?;
         }
-
         if self.suppressed_lints_changed {
-            printed_section = true;
-            let _ = writeln!(&mut out, "\nSuppressed lints changed.");
+            writeln!(out, "\nSuppressed lints changed.")?;
         }
-
         if !self.samples.is_empty() {
-            printed_section = true;
-            let _ = writeln!(&mut out, "\nSamples ({}):", self.samples.len());
-            for s in &self.samples {
-                let tag = match s.kind {
-                    SampleDiffKind::Added => "[+]",
-                    SampleDiffKind::Removed => "[-]",
-                    SampleDiffKind::Changed => "[~]",
-                };
-                let old_str = format_opt_pb(s.old_xsec_pb);
-                let new_str = format_opt_pb(s.new_xsec_pb);
-                let ratio_str = match s.ratio_new_over_old {
-                    Some(r) => {
-                        let pct = (r - 1.0) * 100.0;
-                        format!("  (ratio={r:.6}, {pct:+.2}%)")
-                    }
-                    None => String::new(),
-                };
-                let display_name = match &s.old_name {
-                    Some(prev) => format!("{prev} -> {}", s.name),
-                    None => s.name.clone(),
-                };
-                let reskim_tag = if s.must_reskim { "  [MUST RESKIM]" } else { "" };
-                let _ = writeln!(
-                    &mut out,
-                    "  {tag} {display_name}: {old_str} -> {new_str}{ratio_str}{reskim_tag}",
-                );
-                if s.unc_changed {
-                    let _ = writeln!(
-                        &mut out,
-                        "      unc: {} -> {}",
-                        format_unc_pct(s.old_unc_down_rel, s.old_unc_up_rel),
-                        format_unc_pct(s.new_unc_down_rel, s.new_unc_up_rel)
-                    );
-                }
-                if s.old_refs != s.new_refs {
-                    let _ = writeln!(
-                        &mut out,
-                        "      refs: [{}] -> [{}]",
-                        s.old_refs.join(", "),
-                        s.new_refs.join(", ")
-                    );
-                }
-                if s.override_changed {
-                    let old_ov = s.old_override_reason.as_deref().unwrap_or("none");
-                    let new_ov = s.new_override_reason.as_deref().unwrap_or("none");
-                    let _ = writeln!(&mut out, "      override: {old_ov} -> {new_ov}");
-                }
+            writeln!(out, "\nSamples ({}):", self.samples.len())?;
+        }
+        for sample in &self.samples {
+            let tag = match sample.kind {
+                SampleDiffKind::Added => "[+]",
+                SampleDiffKind::Removed => "[-]",
+                SampleDiffKind::Changed => "[~]",
+            };
+            write!(
+                out,
+                "  {tag} {}: {} -> {}",
+                sample.display_name(),
+                optional_number(sample.old_xsec_pb),
+                optional_number(sample.new_xsec_pb)
+            )?;
+            if let Some(ratio) = sample.ratio_new_over_old {
+                write!(out, "  (ratio={ratio:.6}, {:+.2}%)", percent_change(ratio))?;
+            }
+            if sample.must_reskim {
+                write!(out, "  [MUST RESKIM]")?;
+            }
+            writeln!(out)?;
+            for note in sample.change_notes() {
+                writeln!(out, "      {note}")?;
             }
         }
-
-        if !printed_section {
-            let _ = writeln!(
-                &mut out,
+        if self.has_no_section() {
+            writeln!(
+                out,
                 "\nLock payload digest differs (metadata/structural change)."
-            );
+            )?;
         }
-
-        out
+        Ok(())
     }
 
-    fn format_markdown(&self) -> String {
-        let mut out = String::new();
-        let _ = writeln!(
-            &mut out,
+    fn write_markdown(&self, out: &mut String) -> fmt::Result {
+        writeln!(
+            out,
             "### Lock diff: `{}` -> `{}`\n",
             short_hash(&self.old_lock_sha256),
             short_hash(&self.new_lock_sha256)
-        );
+        )?;
         if self.any_must_reskim {
-            let _ = writeln!(
-                &mut out,
+            writeln!(
+                out,
                 "> **WARNING: MUST RESKIM** — one or more samples have non-positive/non-finite cross sections, sign flips, energy/dataset/campaign changes, or unresolved off-node/exactness changes and cannot be reweighted in-place.\n"
-            );
+            )?;
         }
         if self.is_empty() {
-            let _ = writeln!(&mut out, "No differences.");
-            return out;
+            return writeln!(out, "No differences.");
         }
-
-        let mut printed_section = false;
-
         if !self.pack_changes.is_empty() {
-            printed_section = true;
-            let _ = writeln!(&mut out, "#### Pack edition changes\n");
-            let _ = writeln!(&mut out, "| Pack | Old edition | New edition |");
-            let _ = writeln!(&mut out, "| --- | --- | --- |");
-            for pc in &self.pack_changes {
-                let old_ed = pc.old_edition.as_deref().unwrap_or("-");
-                let new_ed = pc.new_edition.as_deref().unwrap_or("-");
-                let _ = writeln!(
-                    &mut out,
+            writeln!(out, "#### Pack edition changes\n")?;
+            writeln!(out, "| Pack | Old edition | New edition |")?;
+            writeln!(out, "| --- | --- | --- |")?;
+            for change in &self.pack_changes {
+                writeln!(
+                    out,
                     "| `{}` | {} | {} |",
-                    escape_md_cell(&pc.pack),
-                    escape_md_cell(old_ed),
-                    escape_md_cell(new_ed)
-                );
+                    escape_md_cell(&change.pack),
+                    escape_md_cell(change.old_edition.as_deref().unwrap_or("-")),
+                    escape_md_cell(change.new_edition.as_deref().unwrap_or("-"))
+                )?;
             }
-            out.push('\n');
+            writeln!(out)?;
         }
-
         if !self.pack_digest_changes.is_empty() {
-            printed_section = true;
-            let _ = writeln!(&mut out, "#### Pack digest changes\n");
-            let _ = writeln!(&mut out, "| Pack | Old SHA-256 | New SHA-256 | License |");
-            let _ = writeln!(&mut out, "| --- | --- | --- | --- |");
-            for pd in &self.pack_digest_changes {
-                let lic = if pd.old_license == pd.new_license {
-                    pd.new_license.clone()
+            writeln!(out, "#### Pack digest changes\n")?;
+            writeln!(out, "| Pack | Old SHA-256 | New SHA-256 | License |")?;
+            writeln!(out, "| --- | --- | --- | --- |")?;
+            for change in &self.pack_digest_changes {
+                let license = if change.old_license == change.new_license {
+                    change.new_license.clone()
                 } else {
-                    format!("{} -> {}", pd.old_license, pd.new_license)
+                    format!("{} -> {}", change.old_license, change.new_license)
                 };
-                let _ = writeln!(
-                    &mut out,
+                writeln!(
+                    out,
                     "| `{}` | `{}` | `{}` | {} |",
-                    escape_md_cell(&pd.pack),
-                    short_hash(&pd.old_sha256),
-                    short_hash(&pd.new_sha256),
-                    escape_md_cell(&lic)
-                );
+                    escape_md_cell(&change.pack),
+                    short_hash(&change.old_sha256),
+                    short_hash(&change.new_sha256),
+                    escape_md_cell(&license)
+                )?;
             }
-            out.push('\n');
+            writeln!(out)?;
         }
-
         if self.sources_changed {
-            printed_section = true;
-            let _ = writeln!(
-                &mut out,
-                "- **Sources changed:** `{}`\n",
-                self.changed_source_keys.join("`, `")
-            );
+            let keys = self.changed_source_keys.join("`, `");
+            writeln!(out, "- **Sources changed:** `{keys}`\n")?;
         }
-
         if self.suppressed_lints_changed {
-            printed_section = true;
-            let _ = writeln!(&mut out, "- **Suppressed lints changed.**\n");
+            writeln!(out, "- **Suppressed lints changed.**\n")?;
         }
-
         if !self.samples.is_empty() {
-            printed_section = true;
-            let _ = writeln!(&mut out, "#### Sample changes\n");
-            let _ = writeln!(
-                &mut out,
+            writeln!(out, "#### Sample changes\n")?;
+            writeln!(
+                out,
                 "| Status | Sample | Old sigma (pb) | New sigma (pb) | Ratio (new/old) | Notes |"
-            );
-            let _ = writeln!(&mut out, "| --- | --- | ---: | ---: | ---: | --- |");
-            for s in &self.samples {
-                let status = match s.kind {
-                    SampleDiffKind::Added => "Added",
-                    SampleDiffKind::Removed => "Removed",
-                    SampleDiffKind::Changed => "Changed",
-                };
-                let old_str = format_opt_pb(s.old_xsec_pb);
-                let new_str = format_opt_pb(s.new_xsec_pb);
-                let ratio_str = match s.ratio_new_over_old {
-                    Some(r) => {
-                        let pct = (r - 1.0) * 100.0;
-                        format!("{r:.6} ({pct:+.2}%)")
-                    }
-                    None => "-".to_string(),
-                };
-                let mut notes = Vec::new();
-                if s.must_reskim {
-                    notes.push("**MUST RESKIM**".to_string());
-                }
-                if s.unc_changed {
-                    notes.push(format!(
-                        "unc: {} -> {}",
-                        format_unc_pct(s.old_unc_down_rel, s.old_unc_up_rel),
-                        format_unc_pct(s.new_unc_down_rel, s.new_unc_up_rel)
-                    ));
-                }
-                if s.old_refs != s.new_refs {
-                    notes.push(format!(
-                        "refs: [{}] -> [{}]",
-                        s.old_refs.join(", "),
-                        s.new_refs.join(", ")
-                    ));
-                }
-                if s.override_changed {
-                    let old_ov = s.old_override_reason.as_deref().unwrap_or("none");
-                    let new_ov = s.new_override_reason.as_deref().unwrap_or("none");
-                    notes.push(format!("override: {old_ov} -> {new_ov}"));
-                }
-                let notes_cell = if notes.is_empty() {
-                    "-".to_string()
-                } else {
-                    escape_md_cell(&notes.join("; "))
-                };
-                let display_name = match &s.old_name {
-                    Some(prev) => format!("{prev} -> {}", s.name),
-                    None => s.name.clone(),
-                };
-                let _ = writeln!(
-                    &mut out,
-                    "| {status} | `{}` | {old_str} | {new_str} | {ratio_str} | {notes_cell} |",
-                    escape_md_cell(&display_name)
-                );
+            )?;
+            writeln!(out, "| --- | --- | ---: | ---: | ---: | --- |")?;
+        }
+        for sample in &self.samples {
+            let status = match sample.kind {
+                SampleDiffKind::Added => "Added",
+                SampleDiffKind::Removed => "Removed",
+                SampleDiffKind::Changed => "Changed",
+            };
+            let ratio = match sample.ratio_new_over_old {
+                Some(ratio) => format!("{ratio:.6} ({:+.2}%)", percent_change(ratio)),
+                None => "-".to_string(),
+            };
+            let mut notes = sample.change_notes();
+            if sample.must_reskim {
+                notes.insert(0, "**MUST RESKIM**".to_string());
             }
+            if notes.is_empty() {
+                notes.push("-".to_string());
+            }
+            writeln!(
+                out,
+                "| {status} | `{}` | {} | {} | {ratio} | {} |",
+                escape_md_cell(&sample.display_name()),
+                optional_number(sample.old_xsec_pb),
+                optional_number(sample.new_xsec_pb),
+                escape_md_cell(&notes.join("; "))
+            )?;
         }
-
-        if !printed_section {
-            let _ = writeln!(
-                &mut out,
+        if self.has_no_section() {
+            writeln!(
+                out,
                 "Lock payload digest differs (metadata/structural change)."
-            );
+            )?;
         }
-
-        out
+        Ok(())
     }
+}
+
+fn percent_change(ratio: f64) -> f64 {
+    (ratio - 1.0) * 100.0
 }
 
 fn format_unc_pct(down: Option<f64>, up: Option<f64>) -> String {
     match (down, up) {
-        (Some(dn), Some(up)) => format!("+{:.2}%/-{:.2}%", up * 100.0, dn * 100.0),
+        (Some(down), Some(up)) => format!("+{:.2}%/-{:.2}%", up * 100.0, down * 100.0),
         _ => "none".to_string(),
     }
 }
 
-/// Group pack entries by pack ID and emit deterministic added/removed/changed edition entries.
+/// Added, removed, and changed editions of each pack. One edition replaced by exactly one other
+/// is reported as a change.
 fn diff_pack_editions(
     old_packs: &BTreeMap<String, LockedPackRef>,
     new_packs: &BTreeMap<String, LockedPackRef>,
 ) -> Vec<PackEditionChange> {
-    let old_map = parse_pack_editions(old_packs);
-    let new_map = parse_pack_editions(new_packs);
-
-    let mut all_ids: BTreeSet<&str> = BTreeSet::new();
-    for k in old_map.keys() {
-        all_ids.insert(k.as_str());
-    }
-    for k in new_map.keys() {
-        all_ids.insert(k.as_str());
-    }
+    let old = editions_by_pack(old_packs);
+    let new = editions_by_pack(new_packs);
+    let packs: BTreeSet<&str> = old.keys().chain(new.keys()).copied().collect();
+    let none = BTreeSet::new();
 
     let mut changes = Vec::new();
-    for pack_id in all_ids {
-        let old_eds = old_map.get(pack_id);
-        let new_eds = new_map.get(pack_id);
-
-        let removed: Vec<&String> = match (old_eds, new_eds) {
-            (Some(o), Some(n)) => o.difference(n).collect(),
-            (Some(o), None) => o.iter().collect(),
-            _ => Vec::new(),
+    for pack in packs {
+        let old_editions = old.get(pack).unwrap_or(&none);
+        let new_editions = new.get(pack).unwrap_or(&none);
+        let removed: Vec<&str> = old_editions.difference(new_editions).copied().collect();
+        let added: Vec<&str> = new_editions.difference(old_editions).copied().collect();
+        let change = |old: Option<&str>, new: Option<&str>| PackEditionChange {
+            pack: pack.to_string(),
+            old_edition: old.map(str::to_string),
+            new_edition: new.map(str::to_string),
         };
-        let added: Vec<&String> = match (old_eds, new_eds) {
-            (Some(o), Some(n)) => n.difference(o).collect(),
-            (None, Some(n)) => n.iter().collect(),
-            _ => Vec::new(),
-        };
-
-        if removed.is_empty() && added.is_empty() {
-            continue;
-        }
-        if removed.len() == 1 && added.len() == 1 {
-            changes.push(PackEditionChange {
-                pack: pack_id.to_string(),
-                old_edition: Some(removed[0].clone()),
-                new_edition: Some(added[0].clone()),
-            });
+        if let ([old], [new]) = (removed.as_slice(), added.as_slice()) {
+            changes.push(change(Some(old), Some(new)));
         } else {
-            for r in removed {
-                changes.push(PackEditionChange {
-                    pack: pack_id.to_string(),
-                    old_edition: Some(r.clone()),
-                    new_edition: None,
-                });
-            }
-            for a in added {
-                changes.push(PackEditionChange {
-                    pack: pack_id.to_string(),
-                    old_edition: None,
-                    new_edition: Some(a.clone()),
-                });
-            }
+            changes.extend(removed.iter().map(|old| change(Some(old), None)));
+            changes.extend(added.iter().map(|new| change(None, Some(new))));
         }
     }
-
     changes
+}
+
+/// Editions by pack ID. A key without an edition is told apart by its license.
+fn editions_by_pack(packs: &BTreeMap<String, LockedPackRef>) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut editions: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (key, pinned) in packs {
+        let (pack, edition) = split_non_empty(key, '@').unwrap_or((key, &pinned.license));
+        editions.entry(pack).or_default().insert(edition);
+    }
+    editions
 }
 
 fn diff_pack_digests(
     old_packs: &BTreeMap<String, LockedPackRef>,
     new_packs: &BTreeMap<String, LockedPackRef>,
 ) -> Vec<PackDigestChange> {
-    let mut out = Vec::new();
-    for (pack_ed, old_ref) in old_packs {
-        if let Some(new_ref) = new_packs.get(pack_ed) {
-            if old_ref != new_ref {
-                out.push(PackDigestChange {
-                    pack: pack_ed.clone(),
-                    old_sha256: old_ref.sha256.clone(),
-                    new_sha256: new_ref.sha256.clone(),
-                    old_license: old_ref.license.clone(),
-                    new_license: new_ref.license.clone(),
-                });
-            }
-        }
-    }
-    out
+    old_packs
+        .iter()
+        .filter_map(|(key, old)| {
+            let new = new_packs.get(key).filter(|&new| new != old)?;
+            Some(PackDigestChange {
+                pack: key.clone(),
+                old_sha256: old.sha256.clone(),
+                new_sha256: new.sha256.clone(),
+                old_license: old.license.clone(),
+                new_license: new.license.clone(),
+            })
+        })
+        .collect()
 }
 
-fn parse_pack_editions(
-    packs: &BTreeMap<String, LockedPackRef>,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut by_id: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (k, v) in packs {
-        let (id, edition) = match k.split_once('@') {
-            Some((id, ed)) if !id.is_empty() && !ed.is_empty() => (id, ed),
-            _ => (k.as_str(), v.license.as_str()),
-        };
-        by_id
-            .entry(id.to_string())
-            .or_default()
-            .insert(edition.to_string());
-    }
-    by_id
-}
-
-fn sample_changed(old: &LockedSample, new: &LockedSample) -> bool {
-    old != new
-}
-
-fn sample_has_invalid_weight(s: &LockedSample) -> bool {
-    if let Some(x) = s.xsec_pb {
-        if !x.is_finite() || x <= 0.0 {
-            return true;
-        }
-    } else if s.exact_node {
-        // Exact sample without a valid materialized cross section (e.g. failed XS001 / zero-weight).
-        return true;
-    }
-
-    if let Some(g) = s.generator_xsec_pb {
-        if !g.is_finite() || g <= 0.0 {
-            return true;
-        }
-    }
-
-    if let Some(f) = &s.factors {
-        let vals = [
-            f.anchor_pb,
-            f.br,
-            f.filter_eff,
-            f.multiplicity,
-            f.k_factor,
-            f.k_ew,
-        ];
-        if vals.iter().any(|&v| !v.is_finite() || v <= 0.0) {
-            return true;
-        }
-    }
-
-    false
+fn has_invalid_weight(sample: &LockedSample) -> bool {
+    let is_invalid = |value: f64| !value.is_finite() || value <= 0.0;
+    // An on-node sample always has a cross section unless its lookup failed.
+    sample.xsec_pb.map_or(sample.exact_node, is_invalid)
+        || sample.generator_xsec_pb.is_some_and(is_invalid)
+        || sample.factors.as_ref().is_some_and(|factors| {
+            [
+                factors.anchor_pb,
+                factors.br,
+                factors.filter_eff,
+                factors.multiplicity,
+                factors.k_factor,
+                factors.k_ew,
+            ]
+            .into_iter()
+            .any(is_invalid)
+        })
 }
 
 fn pair_must_reskim(old: &LockedSample, new: &LockedSample) -> bool {
-    if sample_has_invalid_weight(old) || sample_has_invalid_weight(new) {
-        return true;
-    }
-    if old.sqrt_s_gev != new.sqrt_s_gev
+    let is_off_node = old.xsec_pb.is_none() && new.xsec_pb.is_none();
+    has_invalid_weight(old)
+        || has_invalid_weight(new)
+        || old.sqrt_s_gev != new.sqrt_s_gev
         || old.dataset != new.dataset
         || old.campaign != new.campaign
-    {
-        return true;
-    }
-    if old.exact_node != new.exact_node {
-        return true;
-    }
-    if old.xsec_pb.is_some() != new.xsec_pb.is_some() {
-        return true;
-    }
-    if old.xsec_pb.is_none()
-        && new.xsec_pb.is_none()
-        && (old.params != new.params
-            || old.process != new.process
-            || old.deferred_recipe != new.deferred_recipe)
-    {
-        return true;
-    }
-    if let (Some(ox), Some(nx)) = (old.xsec_pb, new.xsec_pb) {
-        if (ox > 0.0) != (nx > 0.0) || ox.is_sign_positive() != nx.is_sign_positive() {
-            return true;
-        }
-    }
-    false
-}
-
-fn format_opt_pb(val: Option<f64>) -> String {
-    match val {
-        Some(v) => format!("{v}"),
-        None => "-".to_string(),
-    }
+        || old.exact_node != new.exact_node
+        || old.xsec_pb.is_some() != new.xsec_pb.is_some()
+        || (is_off_node
+            && (old.params != new.params
+                || old.process != new.process
+                || old.deferred_recipe != new.deferred_recipe))
 }
 
 fn escape_md_cell(s: &str) -> String {
