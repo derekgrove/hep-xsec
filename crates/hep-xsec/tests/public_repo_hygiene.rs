@@ -534,7 +534,12 @@ fn v02_release_metadata_and_ledger_schema_exist_and_pass_hygiene() {
         let t = line.trim();
         matches!(
             t,
-            "version: 0.2.0" | "version: \"0.2.0\"" | "version: 0.3.0" | "version: \"0.3.0\""
+            "version: 0.2.0"
+                | "version: \"0.2.0\""
+                | "version: 0.3.0"
+                | "version: \"0.3.0\""
+                | "version: 0.3.1"
+                | "version: \"0.3.1\""
         )
     });
     assert!(
