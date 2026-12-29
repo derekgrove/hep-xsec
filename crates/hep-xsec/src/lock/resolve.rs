@@ -46,7 +46,11 @@ impl LockedSample {
         };
         let implied_k = self.implied_k.or_else(|| {
             let generator_pb = self.generator_xsec_pb?;
-            (generator_pb.is_finite() && generator_pb != 0.0).then(|| xsec_pb / generator_pb)
+            if generator_pb.is_finite() && generator_pb != 0.0 {
+                Some(xsec_pb / generator_pb)
+            } else {
+                None
+            }
         });
         Ok(Some(SampleNumbers {
             xsec_pb,

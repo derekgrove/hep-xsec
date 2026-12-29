@@ -674,7 +674,11 @@ fn parse_uncertainty(
                 .as_f64()
                 .filter(|v| v.is_finite())
                 .ok_or_else(|| format!("non-finite uncertainty '{n}'"))?;
-            Ok((abs_pb > 0.0).then(|| (abs_pb / xsec_pb, abs_pb)))
+            Ok(if abs_pb > 0.0 {
+                Some((abs_pb / xsec_pb, abs_pb))
+            } else {
+                None
+            })
         }
         Value::String(text) => {
             let text = text.trim();
