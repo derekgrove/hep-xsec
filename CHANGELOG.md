@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Internal restructuring, same results.** The CLI, lock, ledger, reweight, provenance, importer, and exporter code and the Python bindings are split into smaller modules that share one implementation of each rule. Lockfiles, digests, exports, and explain reports are byte-for-byte unchanged, and no public Rust or Python name was removed or changed.
 - **Faster:** reading a lockfile, ledger, or reweight plan (1.3 to 1.9 times), interpolated branching ratios (2.2 times), BibTeX export and lock diffs (1.6 times), and correctionlib export (1.4 times). `PackRegistry.bundled()` in Python no longer copies the packs.
 - Python warnings raised by `sum_processes` now point at the calling line.
+- **Stricter grid validation:** pack grids that repeat a column name or specify more than one value column (`xsec`, `br`, `value`) now return an error instead of silently ignoring extra columns.
+- Table auditing now checks one-sided uncertainty columns (`unc_up` or `unc_down` alone) in CSV tables with the same precedence rules as JSON.
+- `hep-xsec import ... -o -` now writes the generated pack to stdout instead of creating a file named `-`.
 
 ### Added
 - `as_str` on `AxisScale`, `DerivedOp`, `EwOrder`, `IncludeKind`, `LintLevel`, `MatchingScheme`, `QcdOrder`, `ResumOrder`, `ReweightKind`, `ReweightStatus`, `SignedNormPolicy`, `SourceKind`, `SupersessionScope`, `SusyWgFormat`, `TableAuditStatus`, `TotalRule`, and `UncKind`; `Display` for `ReskimReason`; and `From<&LockedFactors>` for `ExportFactors`.

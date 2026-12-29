@@ -12,7 +12,7 @@ use hep_xsec::export::{
 };
 use hep_xsec::import::{
     audit_table_against_lock, check_table_str, import_susy_wg_json, parse_xsdb_json, GenXSecReport,
-    PmgDatabase, SusyWgFormat, TableFormat,
+    PmgDatabase, SusyWgFormat, TableAuditStatus, TableFormat,
 };
 use hep_xsec::{
     build_ledger, build_lock, bundled_registry, plan_reweight, sanitize_nuisance_token,
@@ -745,6 +745,106 @@ fn summing_never_drops_a_component_whose_name_is_taken() {
     assert!((total.up - expected).abs() < 1e-12, "{total:?} {expected}");
 }
 
+/// Reject duplicate columns and grids that declare more than one value column.
+#[test]
+fn ambiguous_grid_columns_are_refused() {
+    let load = |columns: &str| {
+        let count = columns.split(',').count();
+        let quoted: Vec<_> = columns.split(',').map(|name| format!("{name:?}")).collect();
+        let row = |mass: f64| format!("[{mass:?}{}]", ", 0.5".repeat(count - 1));
+        let grid = format!(
+            "axes = [{{ name = \"m\", unit = \"GeV\", scale = \"linear\" }}]\ninterp = \"linear\"\n\
+             columns = [{}]\npoints = [{}, {}]\nunc = {{ kind = \"rel\", total_rule = \"quadrature\" }}",
+            quoted.join(", "),
+            row(100.0),
+            row(200.0),
+        );
+        let pack = PACK.split_once("value = 2.5").unwrap().0;
+        Pack::from_toml_str(&format!("{pack}{grid}\n"), |_| None)
+    };
+    load("m,xsec,scale").unwrap();
+    for (columns, reason) in [
+        ("m,xsec,xsec", "more than one column 'xsec'"),
+        ("m,m,xsec", "more than one column 'm'"),
+        ("m,xsec,scale,scale", "more than one column 'scale'"),
+        ("m,xsec,value", "more than one 'xsec' / 'br' / 'value'"),
+        ("m,scale", "missing 'xsec' / 'br' / 'value'"),
+    ] {
+        let err = load(columns).unwrap_err().to_string();
+        assert!(err.contains(reason), "{columns}: {err}");
+    }
+}
+
+/// Audit one-sided uncertainty columns in CSV and JSON with identical precedence over `unc`.
+#[test]
+fn one_sided_uncertainty_columns_are_audited() {
+    let lock = documents().lock;
+    let sample = &lock.payload.samples["TT_2L"];
+    let pb = sample.xsec_pb.unwrap();
+    let lock_unc = sample.unc.as_ref().unwrap().total().unwrap();
+
+    for column in ["unc_up", "unc_down"] {
+        let csv = format!("sample,xsec_pb,{column}\nTT_2L,{pb},0.9\n");
+        let json = format!(r#"{{"TT_2L": {{"xsec_pb": {pb}, "{column}": 0.9}}}}"#);
+        for (text, format) in [(csv, TableFormat::Csv), (json, TableFormat::Json)] {
+            let report = audit_table_against_lock(&text, format, &lock, 1e-6).unwrap();
+            let row = report.rows.iter().find(|row| row.name == "TT_2L").unwrap();
+            assert_eq!(row.status, TableAuditStatus::UncDrift, "{text}");
+        }
+    }
+
+    // When both a one-sided column (`unc_up` or `unc_down`) and a symmetric `unc` column are
+    // present, a populated one-sided value must not be overwritten by `unc`, matching JSON.
+    // When the one-sided cell is blank on a row, both CSV and JSON fall back to `unc`.
+    for (column, lock_side) in [("unc_up", lock_unc.up), ("unc_down", lock_unc.down)] {
+        let csv = format!("sample,xsec_pb,{column},unc\nTT_2L,{pb},0.9,{lock_side}\n");
+        let json =
+            format!(r#"{{"TT_2L": {{"xsec_pb": {pb}, "{column}": 0.9, "unc": {lock_side}}}}}"#);
+        let csv_report = audit_table_against_lock(&csv, TableFormat::Csv, &lock, 1e-6).unwrap();
+        let json_report = audit_table_against_lock(&json, TableFormat::Json, &lock, 1e-6).unwrap();
+        let csv_row = csv_report
+            .rows
+            .iter()
+            .find(|row| row.name == "TT_2L")
+            .unwrap();
+        let json_row = json_report
+            .rows
+            .iter()
+            .find(|row| row.name == "TT_2L")
+            .unwrap();
+        assert_eq!(csv_row.status, TableAuditStatus::UncDrift, "{csv}");
+        assert_eq!(
+            csv_row, json_row,
+            "CSV and JSON audit rows diverged for {column}+unc"
+        );
+        if column == "unc_up" {
+            assert_eq!(csv_row.table_unc_up_rel, Some(0.9));
+            assert_eq!(csv_row.table_unc_down_rel, None);
+        } else {
+            assert_eq!(csv_row.table_unc_down_rel, Some(0.9));
+            assert_eq!(csv_row.table_unc_up_rel, None);
+        }
+
+        let csv_fallback = format!("sample,xsec_pb,{column},unc\nTT_2L,{pb},,0.9\n");
+        let json_fallback =
+            format!(r#"{{"TT_2L": {{"xsec_pb": {pb}, "{column}": "", "unc": 0.9}}}}"#);
+        let csv_fb =
+            audit_table_against_lock(&csv_fallback, TableFormat::Csv, &lock, 1e-6).unwrap();
+        let json_fb =
+            audit_table_against_lock(&json_fallback, TableFormat::Json, &lock, 1e-6).unwrap();
+        let csv_fb_row = csv_fb.rows.iter().find(|row| row.name == "TT_2L").unwrap();
+        let json_fb_row = json_fb.rows.iter().find(|row| row.name == "TT_2L").unwrap();
+        assert_eq!(
+            csv_fb_row.status,
+            TableAuditStatus::UncDrift,
+            "{csv_fallback}"
+        );
+        assert_eq!(csv_fb_row.table_unc_down_rel, Some(0.9));
+        assert_eq!(csv_fb_row.table_unc_up_rel, Some(0.9));
+        assert_eq!(csv_fb_row, json_fb_row);
+    }
+}
+
 // ============================================================================
 // Units
 // ============================================================================
@@ -1163,6 +1263,31 @@ mod command_line {
         assert!(!message.trim().is_empty(), "{args:?}");
         assert!(!message.contains("panicked"), "{args:?}: {message}");
         message
+    }
+
+    #[test]
+    fn import_dash_output_writes_to_stdout() {
+        let table = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/pmg_real_format_mc15_excerpt.txt"
+        );
+        let dir = std::env::temp_dir().join(format!("hep_xsec_import_dash_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = ["import", "pmg", table, "--sqrt-s", "13.6"];
+        let plain = run(&args);
+        let dash = Command::new(env!("CARGO_BIN_EXE_hep-xsec"))
+            .current_dir(&dir)
+            .args([&args[..], &["-o", "-"]].concat())
+            .output()
+            .unwrap();
+        let created_dash = dir.join("-").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(dash.status.success());
+        assert_eq!(plain.stdout, dash.stdout);
+        assert!(
+            !created_dash,
+            "'-o -' must write to stdout, not create a file named '-'"
+        );
     }
 
     #[test]

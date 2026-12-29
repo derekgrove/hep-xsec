@@ -223,12 +223,9 @@ fn parse_csv(input: &str) -> Result<Vec<ParsedRow>> {
         ))
     })?;
     let unit_at = headers.iter().position(|column| is_unit_column(column));
+    let down = find_column(&headers, down_unc_column);
+    let up = find_column(&headers, up_unc_column);
     let symmetric = find_column(&headers, symmetric_unc_column);
-    // One-sided uncertainties only count when both sides have a column.
-    let (down, up) = find_column(&headers, down_unc_column)
-        .zip(find_column(&headers, up_unc_column))
-        .or(symmetric.zip(symmetric))
-        .unzip();
 
     let mut rows = Vec::new();
     for (line, text) in lines {
@@ -280,13 +277,20 @@ fn parse_csv(input: &str) -> Result<Vec<ParsedRow>> {
             let (at, unit) = column?;
             Cell::Text(&cells[at]).relative_unc(unit, xsec_pb)
         };
+        let mut unc_down_rel = relative_unc(down);
+        let mut unc_up_rel = relative_unc(up);
+        // Fall back to a symmetric uncertainty column only when neither one-sided value is set.
+        if unc_down_rel.is_none() && unc_up_rel.is_none() {
+            unc_down_rel = relative_unc(symmetric);
+            unc_up_rel = unc_down_rel;
+        }
         let row = TableRow {
             name,
             xsec_pb,
             raw_value: raw_value.to_string(),
             unit,
-            unc_down_rel: relative_unc(down),
-            unc_up_rel: relative_unc(up),
+            unc_down_rel,
+            unc_up_rel,
             line,
         };
         rows.push((row, problem));

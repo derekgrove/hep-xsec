@@ -2060,7 +2060,7 @@ impl ImportArgs {
         ImportMeta::from_content(name, raw).with_license(self.license.as_str())
     }
 
-    /// Check that the generated pack parses, then write it to `-o` or print it.
+    /// Validate that the generated pack parses, then write it to `-o` (or stdout if omitted or `-`).
     fn emit(
         &self,
         pack_toml: &str,
@@ -2069,7 +2069,7 @@ impl ImportArgs {
         io: &mut CliIo<'_>,
     ) -> CliResult {
         Pack::from_toml_str(pack_toml, |name| tables.get(name).map(String::as_str))?;
-        let Some(out) = &self.output else {
+        let Some(out) = output_file(&self.output) else {
             if !tables.is_empty() {
                 io.err_fmtln(format_args!(
                     "warning: {} companion CSV table(s) were generated; pass -o <pack.toml> to write them to disk",

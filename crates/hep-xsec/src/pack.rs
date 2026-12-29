@@ -750,7 +750,8 @@ where
     }
 
     /// Locate the axis, value, and uncertainty columns (`total_down`/`total_up`,
-    /// `<comp>_down`/`<comp>_up`, or symmetric `<comp>`), rejecting any unknown or misspelled name.
+    /// `<comp>_down`/`<comp>_up`, or symmetric `<comp>`), rejecting duplicate, ambiguous,
+    /// unknown, or misspelled column names.
     fn grid_layout(
         &self,
         id: &ProcessId,
@@ -758,11 +759,12 @@ where
         columns: &[String],
         unc: Option<&RawGridUncSpec>,
     ) -> Result<GridLayout> {
-        let column_index: BTreeMap<&str, usize> = columns
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| (name.as_str(), idx))
-            .collect();
+        let mut column_index = BTreeMap::new();
+        for (idx, name) in columns.iter().enumerate() {
+            if column_index.insert(name.as_str(), idx).is_some() {
+                return Err(self.error(format!("grid '{id}' has more than one column '{name}'")));
+            }
+        }
         let axis_columns = axes
             .iter()
             .map(|axis| {
@@ -774,14 +776,20 @@ where
                 })
             })
             .collect::<Result<_>>()?;
-        let value = VALUE_COLUMNS
+        let values: Vec<usize> = VALUE_COLUMNS
             .iter()
-            .find_map(|name| column_index.get(name).copied())
-            .ok_or_else(|| {
-                self.error(format!(
-                    "grid '{id}' missing 'xsec' / 'br' / 'value' column"
-                ))
-            })?;
+            .filter_map(|name| column_index.get(name).copied())
+            .collect();
+        let [value] = values[..] else {
+            let problem = if values.is_empty() {
+                "missing"
+            } else {
+                "has more than one"
+            };
+            return Err(self.error(format!(
+                "grid '{id}' {problem} 'xsec' / 'br' / 'value' column"
+            )));
+        };
         let mut layout = GridLayout {
             axes: axis_columns,
             value,
