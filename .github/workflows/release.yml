@@ -180,7 +180,7 @@ jobs:
           # manylinux_2_28 is chosen for modern wheel compatibility and free-threaded CPython availability (manylinux2014 is EOL).
           - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28" }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28" }
-          - { os: macos-15, target: universal2-apple-darwin }
+          - { os: macos-latest, target: universal2-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,7 +234,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, target: x86_64, manylinux: "2_28", python: "3.14t" }
           - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28", python: "3.14t" }
-          - { os: macos-15, target: universal2-apple-darwin, python: "3.14t" }
+          - { os: macos-latest, target: universal2-apple-darwin, python: "3.14t" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -308,7 +308,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, macos-15-intel]
         python: ["3.9", "3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -336,7 +336,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, macos-15-intel]
         python: ["3.14t"]
     runs-on: ${{ matrix.os }}
     steps:
